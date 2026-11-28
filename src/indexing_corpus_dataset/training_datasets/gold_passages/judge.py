@@ -3,8 +3,14 @@ TRQA's judge gpt-4o-mini at temperature 0) reads one (fact, passage) pair
 per call (``facts.py``: a fact is an entity, a property, a statement and a
 value) and labels it.
 
-A fact whose value the dataset states gets TRQA's property check
-(mahta-r/total-recall-qa, ``prompt_combined.py``):
+The prompts follow TRQA's property check (mahta-r/total-recall-qa,
+``prompt_combined.py``): ``prompts/judge_fact_passage_system.txt`` with
+the slots of one variant filled from the ``### <slot>`` sections of its
+file, and ``prompts/judge_fact_passage_user.txt`` (the fact as
+``fact_block`` writes it, the passage's title and text).
+
+A fact whose value the dataset states gets the check variant
+(``judge_fact_passage_check.txt``):
 
     YES-SAME       the passage states the fact's value for the entity
     YES-DIFFERENT  it states another value
@@ -12,25 +18,24 @@ A fact whose value the dataset states gets TRQA's property check
     NO-UNRELATED   it states no value, its topic does not fit
 
 A fact whose value is unknown (its statement has a blank, ``facts.BLANK``)
-gets the extract prompt: the judge writes the value the passage states,
-``<value>-RELATED`` (label ``VALUE``, the value kept), else
-``NONE-RELATED`` or ``NONE-UNRELATED``.  The prompts are
-``prompts/judge_{value,extract}_system.txt`` and ``prompts/judge_user.txt``.
+gets the fill variant (``judge_fact_passage_fill.txt``): the judge writes
+the value the passage states, ``YES-[value]`` (label ``VALUE``, the value
+kept), else NO-RELATED or NO-UNRELATED.
 
 A pair is relevant (``relevant``) for YES-SAME or VALUE: the passage states
 the fact.  Every other label (``NO_LABEL`` included) is not relevant;
-NO-UNRELATED and NONE-UNRELATED (``UNRELATED_LABELS``) also say the
-passage's topic does not fit the fact.
+NO-UNRELATED (``UNRELATED_LABELS``) also says the passage's topic does not
+fit the fact.
 
 Memory: ``gold_passages.jsonl`` gets one row per judged pair (``{"fact":
 fact_key, "doc_id", "label", "model", "prompt"}``, plus ``"value"`` for a
 ``VALUE`` label), appended as the judge answers; a pair is judged once,
-whatever question its fact belongs to.  A reply without a label (also
-``<value>-UNRELATED``) is saved with ``label`` null and the reply: the
-judge answers at temperature 0, so after ``MAX_REPLY_FAILURES`` such
-replies (one per run) the pair's label is final, ``NO_LABEL``.  A failed
-call (an API error) is not saved (asked again next run).  A judge or
-prompts other than those of the memory are refused (``check_judge``).
+whatever question its fact belongs to.  A reply without a label is saved
+with ``label`` null and the reply: the judge answers at temperature 0, so
+after ``MAX_REPLY_FAILURES`` such replies (one per run) the pair's label
+is final, ``NO_LABEL``.  A failed call (an API error) is not saved (asked
+again next run).  A judge or prompts other than those of the memory are
+refused (``check_judge``).
 """
 
 import hashlib
@@ -48,41 +53,64 @@ from ..config import DatasetPaths, GoldPassagesConfig
 from ..corpus.texts import passage_texts
 from ..llm import MAX_REPLY_FAILURES, require_api_key
 from ..pipeline.progress import CallBar
+from .facts import BLANK
 
 log = logging.getLogger(__name__)
 
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+# The slots of the system prompt, each a ``### <slot>`` section of a
+# variant's file.
+_SLOTS = ("task_yes", "step_2_yes", "answers", "examples")
 
 
 def _read(name: str) -> str:
     return (_PROMPTS_DIR / name).read_text(encoding="utf-8").strip()
 
 
-VALUE_SYSTEM = _read("judge_value_system.txt")
-EXTRACT_SYSTEM = _read("judge_extract_system.txt")
-JUDGE_USER = _read("judge_user.txt")
+def _sections(name: str) -> Dict[str, str]:
+    """The ``### <slot>`` sections of a variant's file."""
+    parts = re.split(r"^### (\w+)[ \t]*$", _read(name), flags=re.MULTILINE)
+    sections = {parts[k]: parts[k + 1].strip() for k in range(1, len(parts), 2)}
+    if parts[0].strip() or sorted(sections) != sorted(_SLOTS):
+        raise RuntimeError(f"{_PROMPTS_DIR / name}: the sections must be exactly {list(_SLOTS)}, "
+                           f"got {list(sections)}")
+    return sections
 
-VALUE_LABELS = ("YES-SAME", "YES-DIFFERENT", "NO-RELATED", "NO-UNRELATED")
-# The value-prompt label of a passage that states another value.
+
+def _system(name: str) -> str:
+    text = _read("judge_fact_passage_system.txt").format(**_sections(name))
+    if re.search(r"\{(%s)\}" % "|".join(_SLOTS), text):
+        raise RuntimeError(f"{name}: a slot is left in the system prompt")
+    return text
+
+
+CHECK_SYSTEM = _system("judge_fact_passage_check.txt")
+FILL_SYSTEM = _system("judge_fact_passage_fill.txt")
+JUDGE_USER = _read("judge_fact_passage_user.txt")
+
+CHECK_LABELS = ("YES-SAME", "YES-DIFFERENT", "NO-RELATED", "NO-UNRELATED")
+# The check label of a passage that states another value.
 DIFFERENT = "YES-DIFFERENT"
-# The labels of the extract prompt: VALUE is a reply "<value>-RELATED".
+# The labels of the fill variant: VALUE is a reply "YES-[value]".
 VALUE = "VALUE"
-EXTRACT_LABELS = (VALUE, "NONE-RELATED", "NONE-UNRELATED")
 RELEVANT_LABELS = ("YES-SAME", VALUE)
-# The labels of a passage whose topic does not fit the fact (a web page
-# whose every pair has one of them is empty, ``select.page_sources``).
-UNRELATED_LABELS = ("NO-UNRELATED", "NONE-UNRELATED")
+# The label of a passage whose topic does not fit the fact (a web page
+# whose every pair has it is empty, ``select.page_sources``).
+UNRELATED_LABELS = ("NO-UNRELATED",)
 # The final label of a pair whose replies held no label MAX_REPLY_FAILURES
 # times (not relevant).
 NO_LABEL = "NO-LABEL"
 # A label in a reply, the longer ones first ("NO-UNRELATED" holds "RELATED").
 _LABEL_RE = re.compile(r"\b(YES-SAME|YES-DIFFERENT|NO-UNRELATED|NO-RELATED)\b")
-# The "no value" words of an extract reply.
-_NONE = ("NONE", "NO")
+_NO_RE = re.compile(r"\b(NO-UNRELATED|NO-RELATED)\b")
+# A fill reply with a value, its brackets optional.
+_YES_VALUE_RE = re.compile(r"^YES\s*-\s*(.*)$", re.IGNORECASE | re.DOTALL)
+# The words of the check labels: a fill reply "YES-SAME" holds no value.
+_LABEL_WORDS = ("SAME", "DIFFERENT", "RELATED", "UNRELATED")
 
 
 def judge_prompt_hash() -> str:
-    text = "\n".join((VALUE_SYSTEM, EXTRACT_SYSTEM, JUDGE_USER))
+    text = "\n".join((CHECK_SYSTEM, FILL_SYSTEM, JUDGE_USER))
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
 
@@ -99,45 +127,53 @@ def fact_key(fact: dict) -> str:
 
 
 def fact_block(fact: dict) -> str:
-    """The fact lines of the judge's input (the examples' format)."""
+    """The fact lines of the judge's input, as in the prompts' examples (the
+    value is in the statement: its last part in brackets, or the blank)."""
     lines = [f"ENTITY: [{fact['entity']}]"]
     if fact["property"]:
         lines.append(f"PROPERTY: [{fact['property']}]")
-    lines.append(f"STATEMENT: {fact['statement']}")
-    if fact["value"] is not None:
-        lines.append(f"VALUE: [{fact['value']}]")
+    lines += ["STATEMENT:", fact["statement"]]
     return "\n".join(lines)
 
 
+def _reply_line(reply: str) -> str:
+    """The first non-empty line of a reply, without an "Answer:" prefix,
+    quotes and a final period."""
+    lines = [line.strip() for line in (reply or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    text = re.sub(r"^answer\s*:\s*", "", lines[0], flags=re.IGNORECASE)
+    return text.strip().strip("\"'`").rstrip(".").strip()
+
+
 def parse_label(reply: str) -> Optional[str]:
-    """The label of a value-prompt reply: the reply itself, else the first
-    label in it; None without one."""
+    """The label of a check reply: the reply itself, else the first label
+    in it; None without one."""
     text = (reply or "").strip().strip("\"'`.").upper()
-    if text in VALUE_LABELS:
+    if text in CHECK_LABELS:
         return text
     m = _LABEL_RE.search(text)
     return m.group(1) if m else None
 
 
-def parse_extract(reply: str) -> Tuple[Optional[str], Optional[str]]:
-    """``(label, value)`` of an extract-prompt reply, its first non-empty
-    line split at its last dash: ``("VALUE", value)`` for
-    ``<value>-RELATED``, ``("NONE-RELATED" | "NONE-UNRELATED", None)``;
-    ``(None, None)`` for anything else (also ``<value>-UNRELATED``)."""
-    lines = [line.strip() for line in (reply or "").splitlines() if line.strip()]
-    if not lines:
-        return None, None
-    text = re.sub(r"^answer\s*:\s*", "", lines[0], flags=re.IGNORECASE).strip().strip("\"'`").rstrip(".").strip()
-    head, dash, tail = text.rpartition("-")
-    tail = tail.strip().upper()
-    head = head.strip().strip("[]").strip()
-    if not dash or tail not in ("RELATED", "UNRELATED") or not head:
-        return None, None
-    if head.upper() in _NONE:
-        return f"NONE-{tail}", None
-    if tail == "RELATED":
-        return VALUE, head
-    return None, None
+def parse_fill(reply: str) -> Tuple[Optional[str], Optional[str]]:
+    """``(label, value)`` of a fill reply: ``(VALUE, value)`` for
+    ``YES-[value]`` (the first bracketed part; without brackets, the rest
+    of the line), ``("NO-RELATED" | "NO-UNRELATED", None)``; ``(None,
+    None)`` for anything else (also an empty value, the blank, or a check
+    label's word such as "YES-SAME")."""
+    text = _reply_line(reply)
+    m = _YES_VALUE_RE.match(text)
+    if m:
+        value = m.group(1).strip()
+        if value.startswith("["):
+            end = value.find("]")
+            value = value[1:end if end >= 0 else None].strip()
+        if not value or value == BLANK or value.upper() in _LABEL_WORDS:
+            return None, None
+        return VALUE, value
+    m = _NO_RE.search(text.upper())
+    return (m.group(1), None) if m else (None, None)
 
 
 class Judge:
@@ -159,14 +195,14 @@ class Judge:
 
     def label(self, fact: dict, passage: Dict[str, str]) -> Tuple[Optional[str], Optional[str], str]:
         """``(label, value, reply)``: the label None when the reply holds
-        none, the value the extracted one (``VALUE``), else None."""
-        extract = fact["value"] is None
-        system = EXTRACT_SYSTEM if extract else VALUE_SYSTEM
+        none, the value the filled one (``VALUE``), else None."""
+        fill = fact["value"] is None
+        system = FILL_SYSTEM if fill else CHECK_SYSTEM
         user = JUDGE_USER.format(fact=fact_block(fact), title=passage["title"], text=passage["text"])
         reply = self._llm.complete([{"role": "system", "content": system}, {"role": "user", "content": user}],
                                    max_tokens=self._max_tokens, temperature=0.0)
-        if extract:
-            label, value = parse_extract(reply)
+        if fill:
+            label, value = parse_fill(reply)
         else:
             label, value = parse_label(reply), None
         return label, value, reply or ""

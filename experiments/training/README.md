@@ -208,9 +208,11 @@ counts, as for frames and webshaper (see [Gold passages](#gold-passages)).
 The FRAMES questions (`google/frames-benchmark`, `test.tsv`, pinned) without the tabular and post-processing ones
 (tables are stripped from corpus_wiki; post-processing failures are not research failures), over corpus_wiki. A
 question is kept when every gold page is an English Wikipedia page found in the corpus by its title, as in
-infoseek_hard. An LLM (`--fact-model`) writes one fact per gold page from the question, the answer and the
-page titles: the entity is the page title, the property is what the question needs from the page. FRAMES does not say
-which page states which value (its answers are often computed), so the value is unknown and the judge extracts it.
+infoseek_hard. An LLM (`--fact-model`) writes one or more facts per gold page from the question, the answer and
+the page titles: the entity is the page title, the property is what the question needs from the page. When the
+question or the answer states the value, the LLM copies it (kept only when found there, else dropped) and the judge
+checks it; otherwise the value is unknown (FRAMES does not say which page states which value, its answers are often
+computed) and the judge extracts it.
 Each fact is judged on the first 10 chunks of its page (`CHUNK_WINDOW`); see
 [Gold passages](#gold-passages) for the relevant passages and the chunk-1 fallback. The queries are split like every dataset's;
 frames has no gold beliefs (`gold_beliefs` `annotation` without members), so the teacher makes none and training
@@ -249,11 +251,12 @@ relevant passages and the chunk-1 fallback.
 
 The gold passages of infoseek_hard, frames and webshaper come from an LLM judge (`--judge-model`, default
 gpt-4o-mini at temperature 0, as TRQA): one call per (fact, passage) pair, the fact as an entity (a name, or a
-description), a property, a statement and a value. A fact holds only what the dataset states. A fact with a known value
+description), optionally a property, and a statement whose last bracketed part is the value (no brackets: the whole
+statement is the value). A fact holds only what the dataset states. A fact with a known value
 gets TRQA's property check (mahta-r/total-recall-qa): YES-SAME (the passage states the fact's value for the entity),
 YES-DIFFERENT (another value), NO-RELATED (no value, on the fact's topic) or NO-UNRELATED. A fact with an unknown value
-(its statement has a blank) gets the extract prompt: the judge writes the value the passage states, `<value>-RELATED`
-(label `VALUE`, the value saved), else NONE-RELATED or NONE-UNRELATED. A passage is relevant for YES-SAME or VALUE;
+(its statement has a blank) gets the fill variant of the same prompt: the judge writes the value the passage states,
+`YES-[value]` (label `VALUE`, the value saved), else NO-RELATED or NO-UNRELATED. A passage is relevant for YES-SAME or VALUE;
 every other label is not. The qrels are binary for every dataset. The gold pages are given by the dataset; the facts
 only help locate their relevant passages, and every gold page ends with at least one relevant passage. A fact is
 judged on the first passages of its pages, the dataset's `CHUNK_WINDOW` (infoseek_hard 2, frames and webshaper 10:
@@ -261,8 +264,7 @@ most pages state a fact early, and the long web pages are books or reports); a W
 passage is not judged, as that passage is its gold one either way (`facts_not_judged` counts the facts left without a
 judged pair). On webshaper a fact without a page is
 judged on every page, and a page no fact maps to is judged on every fact. A gold page without a judged relevant
-passage gets its first passage, except a web page whose every judged pair is unrelated (NO-UNRELATED or
-NONE-UNRELATED: a blocked, login or error page, or one about nothing the facts state): it gets none and is no gold
+passage gets its first passage, except a web page whose every judged pair is unrelated (NO-UNRELATED: a blocked, login or error page, or one about nothing the facts state): it gets none and is no gold
 page (`empty_web`). A question left with no gold page is dropped (`no_gold_page`); no other question is dropped for a
 lack of judged relevant passages. The `gold_passages` section of `stats.json` counts the pages per
 source (`pages`: `judged`, `chunk_1`, `empty_web`) and the questions whose every page is on chunk 1 (`questions_all_chunk_1`: a
@@ -270,8 +272,9 @@ sign of wrong facts or page assignments), the facts with a known or unknown valu
 the distinct values extracted per fact (`extracted`) and per webshaper variable (`variables`), and the facts with a
 YES-DIFFERENT passage; `gold_passages_report.jsonl` holds the details per question. The judged pairs are kept in `gold_passages.jsonl` (another judge or prompts are
 refused); a pair without a label is judged again by the next data_relevance run, its question left unprocessed until then. The
-prompts are `training_datasets/gold_passages/prompts/judge_*.txt`; the facts' prompts `datasets/{frames,webshaper}/prompts/facts_*.txt`
-(the retry note `gold_passages/prompts/facts_retry_note.txt`).
+prompts are `training_datasets/gold_passages/prompts/judge_fact_passage_*.txt` (one system template, its check and
+fill variants, the user prompt); the facts' prompts `datasets/{frames,webshaper}/prompts/facts_*.txt`
+(the retry note `RETRY_NOTE` in `gold_passages/facts.py`).
 
 ### trqa_val
 

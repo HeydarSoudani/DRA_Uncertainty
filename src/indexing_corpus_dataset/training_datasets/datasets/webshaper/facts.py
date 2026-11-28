@@ -87,16 +87,21 @@ class _Writer:
         self.triples = triples
         self.same = answer_variables(triples)
 
+    def _answer_marks(self, text: str) -> str:
+        """*text* with each answer mark standing alone (``ANSWER``, "V@Y in
+        year ?") written as the answer."""
+        return re.sub(rf"(?<!\S){re.escape(ANSWER)}(?!\S)", lambda m: self.answer, text)
+
     def known(self, term: str) -> Optional[str]:
         """A term the dataset states written out (a constant, the answer, a
-        variable that is the answer, a constant holding such variables);
-        None for a term with another variable."""
+        variable that is the answer, a constant holding such variables or
+        the answer mark); None for a term with another variable."""
         if term == ANSWER or term in self.same:
             return self.answer
         if any(v not in self.same for v in VARIABLE.findall(term)):
             return None
         text = VARIABLE.sub(lambda m: self.answer, term)
-        return text.replace("C@", "").replace("_", " ").strip()
+        return self._answer_marks(text.replace("C@", "").replace("_", " ")).strip()
 
     def unknown_vars(self, term: str) -> List[str]:
         """The variables of *term* that are not the answer."""
@@ -115,7 +120,7 @@ class _Writer:
             out.append(self.answer if m.group(0) in self.same else BLANK)
             end = m.end()
         out.append(term[end:].replace("C@", "").replace("_", " "))
-        text = " ".join("".join(out).split())
+        text = " ".join(self._answer_marks("".join(out)).split())
         known = re.findall(r"\w+", text.replace(BLANK, " "))
         return text if any(w.lower() not in STOPWORDS for w in known) else None
 

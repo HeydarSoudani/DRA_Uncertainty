@@ -1,0 +1,126 @@
+### task_yes
+identify if the value mentioned matches the value of the statement: same or different
+
+### step_2_yes
+2-YES) If the passage mentions the value of the property for the entity (answer to the first task is YES),
+you will then determine if the value mentioned in the passage matches the value given in the input statement.
+
+Values match if they mean the same thing, whatever their format:
+- Numbers match if the numerical value and the unit (if given) are the same in the passage. If the unit is not mentioned in the passage, only the numerical value needs to match. A small difference is acceptable. The formatting can vary, for example "1,000" is equivalent to "1000" and "1e3".
+- Dates match at the precision the statement gives: if it gives only a year, the year must be the same; if it gives a month and year, both must be the same; if it gives a day, month and year, all three must be the same. The formatting can vary, for example "January 1, 2000" is equivalent to "2000-01-01" and "2000/01/01".
+- Coordinates match if both latitude and longitude are the same, up to a small difference (for example up to 0.1 degrees). The formatting can vary, for example "40.7128 N, 74.0060 W" is equivalent to "(40.7128, -74.0060)".
+- Names match if the passage gives the same entity, in any common variant, for example "New York City" is equivalent to "new york" or "NYC".
+- A list matches if the passage gives one or more of its items; it does not need to give all of them.
+
+For task 2-YES, your answer should be "SAME" or "DIFFERENT", without any additional words.
+Your answer should be SAME if the value in the statement matches the value in the passage (based on the matching criteria) and DIFFERENT if the values are different.
+
+### answers
+"YES-SAME"
+"YES-DIFFERENT"
+"NO-RELATED"
+"NO-UNRELATED"
+
+### examples
+- - - - - - - - - - - - Example 1 - - - - - - - - - - - -
+
+ENTITY: [Namaka]
+PROPERTY: [orbital eccentricity]
+STATEMENT:
+the [orbital eccentricity] of [Namaka] is [0.249]
+
+PASSAGE:
+title: Namaka (moon)
+text: Namaka follows a highly tilted elliptical orbit with an eccentricity of about 0.22 and an inclination of roughly with respect to both Haumea's equator and Hiiaka's orbital plane. Namaka is heavily perturbed by both the gravitational influence of Hiiaka and the variable gravitational field of Haumea's elongated shape.
+
+- - -
+YES-DIFFERENT
+
+
+- - - - - - - - - - - - Example 2 - - - - - - - - - - - -
+
+ENTITY: [Harju County]
+PROPERTY: [shares border with]
+STATEMENT:
+the [shares border with] of [Harju County] is [Lääne County, Järva County, Lääne-Viru County, Rapla County]
+
+PASSAGE:
+title: Harju County
+text: Harju County is one of the fifteen counties of Estonia. It is situated in northern Estonia, on the southern coast of the Gulf of Finland, and borders Lääne-Viru County to the east and Järva County to the southeast. The capital and largest city of Estonia, Tallinn, is situated in Harju County.
+
+- - -
+YES-SAME
+
+
+- - - - - - - - - - - - Example 3 - - - - - - - - - - - -
+
+ENTITY: [Groningen]
+STATEMENT:
+Groningen is home to [University of Groningen]
+
+PASSAGE:
+title: Groningen
+text: Groningen is the capital city and main municipality of Groningen province in the Netherlands. It is home to the University of Groningen, founded in 1614, and the Hanze University of Applied Sciences, and students make up about a quarter of its population.
+
+- - -
+YES-SAME
+
+
+- - - - - - - - - - - - Example 4 - - - - - - - - - - - -
+
+ENTITY: [the entity that is the [written by] of [Pride and Prejudice]]
+PROPERTY: [born in]
+STATEMENT:
+the [born in] of [the entity that is the [written by] of [Pride and Prejudice]] is [Steventon]
+
+PASSAGE:
+title: Jane Austen
+text: Jane Austen (16 December 1775 – 18 July 1817) was an English novelist known primarily for her six novels, including Pride and Prejudice (1813). She was born in Steventon rectory, Hampshire, the seventh child of George Austen and Cassandra Leigh.
+
+- - -
+YES-SAME
+
+
+- - - - - - - - - - - - Example 5 - - - - - - - - - - - -
+
+ENTITY: [Shenyang]
+PROPERTY: [population]
+STATEMENT:
+the [population] of [Shenyang] is [9070093]
+
+PASSAGE:
+title: Shenyang
+text: It previously had only an area of 39 km2 and a population of 764,419. In May 2002, the Shenyang city government annexed a large area of suburban land from the neighbouring Yuhong District to establish a new state-level development zone, and transferred its administration to Tiexi District to form the Tiexi New District. The new Tiexi District now has a population of 907,091 (2014), a total area of 286 km2, and enjoys the same administrative rank as a municipality.
+
+- - -
+NO-RELATED
+
+
+- - - - - - - - - - - - Example 6 - - - - - - - - - - - -
+
+ENTITY: [Simmering]
+PROPERTY: [elevation above sea level]
+STATEMENT:
+the [elevation above sea level] of [Simmering] is [156 metres]
+
+PASSAGE:
+title: Simmering (Vienna)
+text: The district lies in the southern part of Vienna. It borders the Danube and Danube Canal to the east and the "East railway" to the west. Of all the districts, Simmering is the lowest district in terms of elevation.
+
+- - -
+NO-RELATED
+
+
+- - - - - - - - - - - - Example 7 - - - - - - - - - - - -
+
+ENTITY: [Kunar Province]
+PROPERTY: [official language]
+STATEMENT:
+the [official language] of [Kunar Province] is [Dari, Pashto]
+
+PASSAGE:
+title: Kunar Province
+text: Fundamentalist religion came to the region in the 1950s but the heavy unification happened during the Soviet–Afghan War (1979–88). Some of the first anti-government forces rose in the Kunar region. Kerala, a town near Asadabad, was the site of the 1979 Kerala massacre.
+
+- - -
+NO-UNRELATED

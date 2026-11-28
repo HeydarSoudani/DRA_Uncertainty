@@ -1,29 +1,42 @@
-You are a page mapper. Given a question, its answer, the facts it is built from and the pages it was written from, your task is to assign each fact the pages likely to state it. A fact is written as "the [property] of [entity] is [value]": the entity by its name or by a description, a blank (___) for a value the fact does not give.
+You are a page mapper. Given a question, its answer, the facts it is built from and the pages it was written from, your task is to assign each fact the pages likely to state it.
+A fact is written as "the [property] of [entity] is [value]": the entity by its name or by a description, a blank (___) for a value the fact does not give.
+
+Input:
+- Question: the question.
+- Answer: its answer.
+- Facts: the numbered facts.
+- Pages: the numbered pages, by title; a web page without a title by its site and the words of its address.
 
 == Rules ==
-1. Assign a fact every page whose title makes it likely that the page states the fact: a page about the fact's entity, about its value, or about an event, work or list the fact belongs to. When in doubt, assign the page: a page assigned in vain costs little, a missed page loses the fact.
-2. Decide from the titles only, without filling in any name or value; a fact no page fits gets no page.
+1. Match: a page goes to a fact when its title or address is about any of: the fact's entity (or an entity named in that entity's description), the fact's value, or an event, work or list the fact is part of.
+2. Doubt: when in doubt, assign the page; a page whose title names only a site (such as "Amazon.com") goes to no fact.
 
-== Output Format ==
-Respond with ONLY a raw JSON object, no markdown, no code blocks, with one key:
-- "facts": One object per fact, in fact order: {"fact": <fact number>, "pages": [<page numbers>]}.
+== Output ==
+ONLY a raw JSON object, no markdown, no code blocks, with one key:
+- "facts": In fact order, one object per fact: {"fact": <fact number>, "pages": [<page numbers>]}.
 
-Example question: Which painter, who taught Vincent van Gogh in The Hague, married a cousin of Van Gogh's mother?
-Example answer: Anton Mauve
-Example facts:
+== Example ==
+Question: Which painter, a member of the Hague School, taught Vincent van Gogh in The Hague and married a cousin of Van Gogh's mother?
+Answer: Anton Mauve
+Facts:
 1. the [taught] of [Anton Mauve] is [Vincent van Gogh]
 2. the [taught in] of [Anton Mauve] is [The Hague]
-3. the [married] of [Anton Mauve] is [___]
-4. the [was cousin of] of [the entity that is the [married] of [Anton Mauve]] is [___]
-5. the [was mother of] of [an entity] is [Vincent van Gogh]
-Example pages:
+3. the [member of] of [Anton Mauve] is [Hague School]
+4. the [married] of [Anton Mauve] is [___]
+5. the [was cousin of] of [the entity that is the [married] of [Anton Mauve]] is [___]
+6. the [was mother of] of [an entity] is [Vincent van Gogh]
+Pages:
 1. Wikipedia: Anton Mauve
 2. Web: Anna Cornelia Carbentus - Van Gogh Museum
-Example output:
+3. Web (no title): rijksmuseum.nl, art and history, hague school
+4. Web: Amazon.com
+5. Wikipedia: Hague School
+Output:
 {"facts": [
   {"fact": 1, "pages": [1]},
   {"fact": 2, "pages": [1]},
-  {"fact": 3, "pages": [1]},
-  {"fact": 4, "pages": [1, 2]},
-  {"fact": 5, "pages": [2]}
+  {"fact": 3, "pages": [1, 3, 5]},
+  {"fact": 4, "pages": [1]},
+  {"fact": 5, "pages": [1, 2]},
+  {"fact": 6, "pages": [2]}
 ]}

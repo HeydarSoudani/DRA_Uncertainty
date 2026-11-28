@@ -1,44 +1,68 @@
-"""frames' fact writer (``gold_passages/facts.py``): one fact per gold page,
-written by an LLM (``prompts/facts_*.txt``) from the question, the answer
-and the page titles; the entity is the page title, the LLM writes the
-property the question needs from the page.  FRAMES does not say which page
-states which value (its answer is often computed from them), so the value
-is unknown: the judge extracts it."""
+"""frames' fact writer (``gold_passages/facts.py``): the facts each gold
+page gives, written by an LLM (``prompts/facts_*.txt``) from the question,
+the answer and the page titles; one or more per page.  The entity is the
+page title, the LLM writes the property the question needs from the page
+and, when the question or the answer states its value, that value copied
+exactly (the judge checks it); else the value is unknown (FRAMES does not
+say which page states which value, its answer is often computed from
+them: the judge extracts it).  A value that is not in the question or the
+answer is dropped (the fact keeps an unknown value); a repeated fact is
+dropped."""
 
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from ...gold_passages.facts import FactSpec, fact, property_statement, read_prompts
+from ...gold_passages.facts import BLANK, FactSpec, fact, property_statement, read_prompts
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _value(item: dict, record: dict) -> Optional[str]:
+    """The value of a reply item when the question or the answer states it
+    (case and spaces aside), else None."""
+    value = item.get("value")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or _norm(value) in ("null", "none", BLANK):
+        return None
+    source = _norm(f"{record['question']} {record['answer']}")
+    return value if re.search(rf"(?<!\w){re.escape(_norm(value))}(?!\w)", source) else None
 
 
 def parse(record: dict, pages: List[dict], data: Dict[str, Any]) -> Tuple[List[dict], List[str]]:
-    """The facts of a reply (one per page), or the problems."""
-    items = [i for i in data.get("facts") or [] if isinstance(i, dict)]
-    by_page: Dict[int, dict] = {}
+    """The facts of a reply (one or more per page), or the problems."""
     problems = []
-    for item in items:
+    found: List[Tuple[int, str, Optional[str]]] = []
+    for item in data.get("facts") or []:
+        if not isinstance(item, dict):
+            problems.append(f"a fact that is not an object: {item}")
+            continue
         try:
             k = int(item.get("page"))
         except (TypeError, ValueError):
             problems.append(f"a fact without a page number: {item}")
             continue
-        if not 1 <= k <= len(pages) or k in by_page:
-            problems.append(f"page {k} is not a page number of the list or has two facts")
+        if not 1 <= k <= len(pages):
+            problems.append(f"page {k} is not a page number of the list")
             continue
-        by_page[k] = item
-    missing = [k for k in range(1, len(pages) + 1) if k not in by_page]
+        prop = str(item.get("property") or "").strip()
+        if not prop:
+            problems.append(f"a fact of page {k} has no property")
+            continue
+        found.append((k, prop, _value(item, record)))
+    missing = [k for k in range(1, len(pages) + 1) if k not in {f[0] for f in found}]
     if missing:
         problems.append(f"no fact for page(s) {missing}")
-    for k, item in sorted(by_page.items()):
-        if not str(item.get("property") or "").strip():
-            problems.append(f"the fact of page {k} has no property")
     if problems:
         return [], problems
     facts = []
-    for k in range(1, len(pages) + 1):
-        item, page = by_page[k], pages[k - 1]
-        prop = str(item["property"]).strip()
-        facts.append(fact(k, page["title"], prop, None, property_statement(page["title"], prop, None),
+    for k, prop, value in sorted(dict.fromkeys(found), key=lambda f: f[0]):
+        page = pages[k - 1]
+        facts.append(fact(len(facts) + 1, page["title"], prop, value, property_statement(page["title"], prop, value),
                           [page["key"]], []))
     return facts, []
 

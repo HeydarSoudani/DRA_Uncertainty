@@ -3,7 +3,8 @@
 labels each pair; a passage that states a fact is gold.
 
 A fact holds only what the dataset states: no LLM names an entity or
-writes a value.  Its value is known when the dataset states it (the judge
+writes a value of its own (frames' LLM copies one from the question or
+the answer, checked in code).  Its value is known when the dataset states it (the judge
 checks it, TRQA's prompt), else None (the judge extracts it).
 
 Fact::
@@ -27,11 +28,13 @@ Each dataset makes its own facts (``datasets/{dataset}/facts.py``):
 infoseek_hard from the claims of its research tree, with no LLM; frames and
 webshaper with one LLM call per question, the dataset's prompts and reply
 parser (``FactSpec``), asked once more with the problems named
-(``prompts/facts_retry_note.txt``) when the reply is invalid.  frames: the
-LLM writes the property each gold page gives (the value stays unknown).
+(``RETRY_NOTE``) when the reply is invalid.  frames: the
+LLM writes the properties each gold page gives, one or more per page, each
+with its value when the question or the answer states it (else unknown).
 webshaper: the facts are its formalization's triples, written by code; the
 LLM only maps each fact to the gold pages likely to state it (from the
-pages' titles).
+pages' titles; a web page without a fetched title by its site and the
+words of its address, ``url_words``).
 
 Memory (frames, webshaper): ``facts.jsonl`` gets one row per question whose
 facts are final (``{"id", "structure", "facts", "ok", "errors", "model",
@@ -50,11 +53,13 @@ memory are refused (``check_fact_writer``).
 import hashlib
 import json
 import logging
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlsplit
 
 from utils.io import drop_partial_line, iter_jsonl
 
@@ -67,8 +72,8 @@ log = logging.getLogger(__name__)
 # Where the value goes in the statement of a fact without a value.
 BLANK = "___"
 
-RETRY_NOTE = "\n\n" + (Path(__file__).resolve().parent / "prompts" / "facts_retry_note.txt").read_text(
-    encoding="utf-8").strip()
+# Added to the end of the user prompt when the first reply is invalid.
+RETRY_NOTE = "\n\nYour earlier reply was invalid: {problems}. Write the whole reply again."
 
 # A reply parser: (record, pages, reply object) -> (facts, problems); the
 # facts are valid only when the problems are empty.
@@ -108,20 +113,49 @@ def property_statement(entity: str, prop: str, value: Optional[str]) -> str:
     return f"the [{prop}] of [{entity}] is [{value if value is not None else BLANK}]"
 
 
+# A path word that is an id: letters mixed with digits, or a number of five
+# or more digits (a year stays).
+_ID_WORD = re.compile(r"(?=.*\d)(?=.*[^\W\d_])\w+|\d{5,}")
+# The path segments of a site's layout, not of the page ("wp-content",
+# "uploads", "stable").
+_LAYOUT_SEGMENTS = {"wp content", "uploads", "content", "files", "sites", "default", "static", "assets", "media",
+                    "html", "htm", "pdf", "pdfs", "doc", "docs", "download", "downloads", "stable", "title", "itm",
+                    "index", "publication", "publications", "article", "articles", "pages", "page", "wiki"}
+
+
+def url_words(url: str) -> str:
+    """A web page's address as words: its site (without ``www.``) and the
+    words of each path segment ("rijksmuseum.nl, art and history, hague
+    school"); no scheme, query, fragment or file extension, no id words
+    (``_ID_WORD``), no segment of two characters or fewer ("en", "dp"), of
+    numbers only ("2013") or of the site's layout (``_LAYOUT_SEGMENTS``)."""
+    parts = urlsplit(url.strip())
+    site = parts.netloc.lower().split("@")[-1].split(":")[0]
+    site = site[4:] if site.startswith("www.") else site
+    out = [site] if site else []
+    for segment in unquote(parts.path).split("/"):
+        segment = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", segment.strip())
+        words = [w for w in re.split(r"[-_+.:,\s]+", segment) if w and not _ID_WORD.fullmatch(w)]
+        text = " ".join(words)
+        if len(text) > 2 and not text.replace(" ", "").isdigit() and text.lower() not in _LAYOUT_SEGMENTS:
+            out.append(text)
+    return ", ".join(out) or url
+
+
 def _pages_block(pages: List[dict]) -> str:
     """The numbered gold pages of a prompt by their title (a web page
-    without a fetched title: its URL)."""
+    without a fetched title: ``url_words``)."""
     return "\n".join(f"{k}. " + (f"Wikipedia: {p['title']}" if p["kind"] == "wiki"
-                                  else f"Web: {p.get('title') or p['url']}")
+                                  else f"Web: {p['title']}" if p.get("title")
+                                  else f"Web (no title): {url_words(p['url'])}")
                      for k, p in enumerate(pages, 1))
 
 
 def user_prompt(spec: FactSpec, record: dict, pages: List[dict]) -> str:
     """The user prompt of a question with its available gold pages *pages*
-    (``{"key", "kind", "title", "url"}``, a wiki page without ``url``),
-    with a ``{retry}`` slot for the retry note."""
+    (``{"key", "kind", "title", "url"}``, a wiki page without ``url``)."""
     return spec.user.format(question=record["question"], answer=record["answer"], pages=_pages_block(pages),
-                            **spec.fields(record), retry="{retry}")
+                            **spec.fields(record))
 
 
 def write_facts(spec: FactSpec, record: dict, pages: List[dict], writer: JsonWriter) -> dict:
@@ -132,7 +166,7 @@ def write_facts(spec: FactSpec, record: dict, pages: List[dict], writer: JsonWri
     errors: List[str] = []
     retry = ""
     for _ in range(2):
-        data = writer.ask(spec.system, prompt.replace("{retry}", retry))
+        data = writer.ask(spec.system, prompt + retry)
         facts, problems = spec.parse(record, pages, data)
         if not problems and not facts:
             problems = ["no fact"]

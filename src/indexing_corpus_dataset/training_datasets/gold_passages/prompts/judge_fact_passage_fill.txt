@@ -1,0 +1,89 @@
+### task_yes
+write the value mentioned: the statement has a blank (___) in place of its value
+
+### step_2_yes
+2-YES) If the passage mentions the value of the property for the entity (answer to the first task is YES),
+you will then write the value mentioned in the passage: the words that fill the blank (___) of the statement, as short as the passage allows.
+If the passage gives a list, write every item it gives, separated by commas.
+
+For task 2-YES, your answer should be the value in brackets, [value], without any additional words.
+
+### answers
+"YES-[value]"
+"NO-RELATED"
+"NO-UNRELATED"
+
+### examples
+- - - - - - - - - - - - Example 1 - - - - - - - - - - - -
+
+ENTITY: [Harju County]
+PROPERTY: [shares border with]
+STATEMENT:
+the [shares border with] of [Harju County] is [___]
+
+PASSAGE:
+title: Harju County
+text: Harju County is one of the fifteen counties of Estonia. It is situated in northern Estonia, on the southern coast of the Gulf of Finland, and borders Lääne-Viru County to the east, Järva County to the southeast, Rapla County to the south, and Lääne County to the southwest.
+
+- - -
+YES-[Lääne-Viru County, Järva County, Rapla County, Lääne County]
+
+
+- - - - - - - - - - - - Example 2 - - - - - - - - - - - -
+
+ENTITY: [the city whose [home to] is [University of Groningen]]
+PROPERTY: [capital of]
+STATEMENT:
+the [capital of] of [the city whose [home to] is [University of Groningen]] is [___]
+
+PASSAGE:
+title: Groningen
+text: Groningen is the capital city and main municipality of Groningen province in the Netherlands. It is home to the University of Groningen, founded in 1614, and the Hanze University of Applied Sciences, and students make up about a quarter of its population.
+
+- - -
+YES-[Groningen province]
+
+
+- - - - - - - - - - - - Example 3 - - - - - - - - - - - -
+
+ENTITY: [Shenyang]
+PROPERTY: [population]
+STATEMENT:
+the [population] of [Shenyang] is [___]
+
+PASSAGE:
+title: Shenyang
+text: It previously had only an area of 39 km2 and a population of 764,419. In May 2002, the Shenyang city government annexed a large area of suburban land from the neighbouring Yuhong District to establish a new state-level development zone, and transferred its administration to Tiexi District to form the Tiexi New District. The new Tiexi District now has a population of 907,091 (2014), a total area of 286 km2, and enjoys the same administrative rank as a municipality.
+
+- - -
+NO-RELATED
+
+
+- - - - - - - - - - - - Example 4 - - - - - - - - - - - -
+
+ENTITY: [Simmering]
+PROPERTY: [elevation above sea level]
+STATEMENT:
+the [elevation above sea level] of [Simmering] is [___]
+
+PASSAGE:
+title: Simmering (Vienna)
+text: The district lies in the southern part of Vienna. It borders the Danube and Danube Canal to the east and the "East railway" to the west. Of all the districts, Simmering is the lowest district in terms of elevation.
+
+- - -
+NO-RELATED
+
+
+- - - - - - - - - - - - Example 5 - - - - - - - - - - - -
+
+ENTITY: [Kunar Province]
+PROPERTY: [official language]
+STATEMENT:
+the [official language] of [Kunar Province] is [___]
+
+PASSAGE:
+title: Kunar Province
+text: Fundamentalist religion came to the region in the 1950s but the heavy unification happened during the Soviet–Afghan War (1979–88). Some of the first anti-government forces rose in the Kunar region. Kerala, a town near Asadabad, was the site of the 1979 Kerala massacre.
+
+- - -
+NO-UNRELATED

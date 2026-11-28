@@ -74,8 +74,9 @@ DEFAULT_JUDGE_MODEL = "openrouter/openai/gpt-4o-mini"
 @dataclass
 class FactsConfig:
     """The fact LLM of frames and webshaper (``gold_passages/facts.py``):
-    one call per question (frames: the property of each gold page;
-    webshaper: the gold pages of each fact).  Its model is
+    one call per question (frames: the properties of each gold page, with
+    their values when the question or the answer states them; webshaper:
+    the gold pages of each fact).  Its model is
     ``--fact-model``."""
     model: str = DEFAULT_FACT_MODEL
     workers: int = 8

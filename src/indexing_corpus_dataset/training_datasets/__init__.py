@@ -48,9 +48,10 @@ infoseek_hard: InfoSeek-Hard questions of the hardness cells; the facts are
 the claims of the research tree, each judged on chunks 1 and 2 of its page
 (InfoSeek writes claims from the first 1024 tokens); binary qrels.
 
-frames: FRAMES questions; one fact per gold page written by an LLM (the
-property the question needs, the value extracted by the judge), judged on
-the first 10 chunks of the page; binary qrels.
+frames: FRAMES questions; one or more facts per gold page written by an
+LLM (the properties the question needs; a value only as the question or
+the answer states it, checked by the judge, else extracted by the judge),
+judged on the first 10 chunks of the page; binary qrels.
 
 webshaper: WebShaper questions; one fact per triple of its formalization,
 written by code, judged on the first 10 passages of the pages an LLM maps

@@ -3,5 +3,3 @@
 PASSAGE:
 title: {title}
 text: {text}
-
-Answer:

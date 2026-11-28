@@ -23,13 +23,13 @@ exception: an empty web page, below).
               either way, ``window_docs``)
     judge     one call per (fact, passage in the window of its routed
               pages) (``judge.judge_pairs``); a passage is relevant when the
-              judge finds the fact in it (YES-SAME, or a value extracted:
+              judge finds the fact in it (YES-SAME, or a value filled in:
               VALUE, ``judge.relevant``); a pair without a label leaves the
               question unfinished (next run)
     pages     the relevant passages of a gold page (``SOURCES``): its
               judged relevant passages, else its first passage, except a
               web page (``web:`` key) whose every judged pair is unrelated
-              (NO-UNRELATED, NONE-UNRELATED: a blocked, login or error
+              (NO-UNRELATED: a blocked, login or error
               page, or one about nothing the facts state), which gets
               none (``empty_web``, not a gold page); a question left with
               no gold page is dropped (``no_gold_page``)

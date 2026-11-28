@@ -74,14 +74,15 @@ def named(question: str, node: dict, nodes) -> bool:
     return any(mentions(question, own, others) for own in entity_names(node["entity"]))
 
 
-def claim_text(claim: str, ends: List[str], name) -> str:
-    """A claim of a research tree with each node id of *ends* (both ends of
-    the claim, in the tree) written as ``name(id)``.  Both ends in one
-    pass: a name put in may contain the other id as a word ("Robert E.
-    Lee", node E).  Node ids are capital letters, so an id after a quote or
-    a period, or before a period and a letter, is text ("an 'A' rating",
-    "B.A."), not the node."""
-    if not ends:
+def claim_text(claim: str, ids: List[str], name) -> str:
+    """A claim of a research tree with each node id of *ids* (the entity
+    nodes of the tree) written as ``name(id)``.  All ids in one pass: a
+    name put in may contain another id as a word ("Robert E. Lee", node
+    E).  Node ids are capital letters, so an id after a quote, a period, a
+    degree sign or a hyphen joined to a word, or before a period and a
+    letter, is text ("an 'A' rating", "B.A.", "40 °C", "Double-A"), not the
+    node."""
+    if not ids:
         return claim
-    return re.sub(rf"(?<![\w'\".])({'|'.join(map(re.escape, ends))})(?!\w|\.\w)",
+    return re.sub(rf"(?<![\w'\".°])(?<!\w-)({'|'.join(map(re.escape, ids))})(?!\w|\.\w)",
                   lambda m: name(m.group(1)), claim)

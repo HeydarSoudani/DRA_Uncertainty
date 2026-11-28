@@ -5,4 +5,4 @@ Answer: {answer}
 Pages:
 {pages}
 
-Write one property per page.{retry}
+Write the facts of each page.

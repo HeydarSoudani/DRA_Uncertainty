@@ -3,15 +3,18 @@ of the prepared FRAMES questions (stage data_prepare: ``prepare.py``; each
 record holds the chunk ids of its gold pages in corpus_wiki,
 ``features.page_chunks``).
 
-    facts      one fact per gold page, written by an LLM from the question,
-               the answer and the page titles (``facts.py``): the property
-               the question needs from the page; its value is unknown
+    facts      one or more facts per gold page, written by an LLM from the
+               question, the answer and the page titles (``facts.py``):
+               the properties the question needs from the page, each with
+               its value when the question or the answer states it, else
+               unknown
     gold       each fact judged on the first ``CHUNK_WINDOW`` chunks of
                its page, one call per (fact, chunk) pair
                (``gold_passages/select.facts_and_gold``), the judge
-               extracting the value; a chunk is relevant when the judge
-               finds the value in it; a page without a judged relevant
-               chunk gets its first chunk
+               checking a known value and extracting an unknown one; a
+               chunk is relevant when the judge finds the value in it
+               (the same one, for a known value); a page without a judged
+               relevant chunk gets its first chunk
     rows       binary qrels (the relevant chunks); the row holds the
                question, the answer and the same chunks (split like every
                dataset, ``pipeline/splits.py``)

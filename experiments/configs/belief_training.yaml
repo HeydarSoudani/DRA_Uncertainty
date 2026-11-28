@@ -54,8 +54,9 @@ data:
     val: 0.1                          # validation of SFT and RL (stage teacher: teacher beliefs)
 
   # Fact LLM of frames and webshaper (--fact-model): one call per question; frames:
-  # the property the question needs from each gold page; webshaper: the gold pages
-  # of each fact (its facts are the formalization's triples, written by code).
+  # the properties the question needs from each gold page (values only as the
+  # question or the answer states them); webshaper: the gold pages of each fact
+  # (its facts are the formalization's triples, written by code).
   # Earlier replies are kept (facts.jsonl of the dataset); new calls need
   # OPENROUTER_API_KEY.  The model (and the prompts) must stay those of the kept
   # ones; to change them, remove that file.
@@ -66,8 +67,8 @@ data:
   # Judge of the gold passages (infoseek_hard, frames, webshaper; --judge-model): one
   # call per (fact, passage) pair.  A fact with a known value: TRQA's property check
   # (YES-SAME / YES-DIFFERENT / NO-RELATED / NO-UNRELATED); a fact with an unknown
-  # value: the judge extracts it (<value>-RELATED / NONE-RELATED / NONE-UNRELATED).
-  # Relevant: YES-SAME or an extracted value.  Earlier judgments are kept
+  # value: the judge fills it in (YES-[value] / NO-RELATED / NO-UNRELATED).
+  # Relevant: YES-SAME or a filled-in value.  Earlier judgments are kept
   # (gold_passages.jsonl of the dataset); the model (and the prompts) must stay
   # theirs; to change them, remove that file.  A fact is judged on the first passages
   # of its pages (CHUNK_WINDOW: infoseek_hard 2, frames and webshaper 10; none on a
