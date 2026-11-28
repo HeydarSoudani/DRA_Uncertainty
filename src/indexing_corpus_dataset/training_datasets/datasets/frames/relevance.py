@@ -27,7 +27,7 @@ from typing import List
 
 from ...annotation import rows as annotation_rows
 from ...config import BuildConfig, DatasetPaths
-from ...gold_passages.select import facts_and_gold, gold_docs, qrels_of
+from ...gold_passages.select import annotations_of, facts_and_gold, gold_docs, qrels_of
 from ...pipeline.relevance import Built
 from .facts import SPEC
 
@@ -42,5 +42,6 @@ def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built
     found = [(record, [dict(g) for g in record["gold"]]) for record in processed]
     kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, CHUNK_WINDOW)
     return Built(rows=[annotation_rows.row(item["record"], gold_docs(item)) for item in kept],
-                 qrels=qrels_of(kept), kept=[item["record"] for item in kept], dropped=dropped, pending=pending,
+                 qrels=qrels_of(kept), annotations=annotations_of(kept),
+                 kept=[item["record"] for item in kept], dropped=dropped, pending=pending,
                  pending_reason="with a failed call (facts or judge)", sections={"gold_passages": section})

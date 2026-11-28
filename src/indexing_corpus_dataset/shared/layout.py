@@ -90,8 +90,9 @@ class DatasetSpec:
                              webshaper question, every requirement of a
                              report request; they are banked as gold) or
                              ``"annotation"`` (from the dataset's
-                             annotation: the members of trqa_val's rows,
-                             none for frames, ``gold_beliefs_path``; TRQA's intermediate
+                             annotation: the members of trqa_val's
+                             annotation lines, ``annotations_path``,
+                             none for frames; TRQA's intermediate
                              info, made on demand into its gold bank,
                              ``belief_model_component/init/trqa_gold.py``).  A query of
                              an annotation dataset without gold beliefs
@@ -328,6 +329,17 @@ def qrels_base(data_path: Path | str, split: str, dataset: str | None = None) ->
     return Path(data_path) / "qrels" / (dataset if dataset in BUILT_DATASETS else f"qrels_{split}")
 
 
+def annotations_path(dataset: str, data_path: Path | str | None = None) -> Path:
+    """The fact annotations of a training *dataset*, one line per query of
+    its queries file: ``{data_path}/annotations/{dataset}.jsonl``
+    (*data_path* None: ``dataset_root``;
+    ``training_datasets/annotation/facts.py``)."""
+    if dataset not in BUILT_DATASETS:
+        raise ValueError(f"fact annotations exist for the training datasets only ({sorted(BUILT_DATASETS)}), "
+                         f"not {dataset!r}")
+    return Path(data_path if data_path is not None else dataset_root(dataset)) / "annotations" / f"{dataset}.jsonl"
+
+
 def nuggets_base(data_path: Path | str, split: str) -> Path:
     """Return the suffix-less nuggets path, e.g. ``.../nuggets/nuggets_2025``."""
     return Path(data_path) / "nuggets" / f"nuggets_{split}"
@@ -382,8 +394,8 @@ def gold_beliefs_path(dataset: str) -> Path:
     per query (every split), e.g.
     ``TRAINING_DATASETS_ROOT/queries/trqa_val.jsonl``
     (``training_datasets/annotation/rows.py``); the gold beliefs of a
-    dataset with ``gold_beliefs == "annotation"`` are made from its
-    members (those of a
+    dataset with ``gold_beliefs == "annotation"`` are made from the rows
+    with their members (``annotations_path``; those of a
     ``"question"`` one are the extractor's, ``belief_bank_path``).  TRQA's gold beliefs are made
     on demand into its gold bank (``belief_bank_path(..., "gold")``,
     ``belief_model_component/init/trqa_gold.py``); the other datasets' are the extractor's."""

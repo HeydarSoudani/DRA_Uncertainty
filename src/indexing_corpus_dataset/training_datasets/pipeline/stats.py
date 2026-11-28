@@ -23,8 +23,10 @@ def distribution(values: List[float]) -> dict:
 
 
 def question_stats(records: List[dict]) -> dict:
-    """Per source (and ``all``): questions, gold pages per question, gold
-    pages by kind."""
+    """Per source (and ``all``): questions, gold entries per question and
+    by kind (the record's ``gold``: its gold pages; trqa_val: its gold
+    documents).  Not the qrels passages: those are in the ``gold_passages``
+    and ``annotations`` sections."""
     groups: Dict[str, List[dict]] = defaultdict(list)
     for record in records:
         groups[record["source"]].append(record)

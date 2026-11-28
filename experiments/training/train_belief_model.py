@@ -171,10 +171,10 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset frames
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset webshaper
 
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 50
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_val
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 30
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 30
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 5
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 5
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 5
 
 # python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 50
 # python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset rl

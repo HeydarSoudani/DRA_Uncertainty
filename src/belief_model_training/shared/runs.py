@@ -119,7 +119,7 @@ def teacher_bank(dataset: str, teacher: str):
         extractor = LLMBeliefSource(llm_client=None, max_beliefs=spec.max_beliefs, model_name=model_id,
                                     query_shape=spec.query_shape, kind=extraction_kind(dataset))
         return BankedBeliefSource(extractor, belief_bank_path(dataset, ALL_SPLIT))
-    return BankedBeliefSource(DatasetGoldBeliefs(gold_beliefs_path(dataset), writer=model_id),
+    return BankedBeliefSource(DatasetGoldBeliefs(dataset, writer=model_id),
                               belief_bank_path(dataset, ALL_SPLIT, GOLD_BELIEFS))
 
 

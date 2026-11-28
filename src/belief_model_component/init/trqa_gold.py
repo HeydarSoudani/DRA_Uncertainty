@@ -9,9 +9,12 @@ belief model first needs them, and banked (the producer of a
     DatasetGoldBeliefs  a query of a training dataset whose gold beliefs
                         are its annotation (trqa_val; frames has none):
                         its row as the dataset build wrote it
-                        (``layout.gold_beliefs_path``)
+                        (``layout.gold_beliefs_path``) with its members,
+                        property and aggregation from its annotation line
+                        (``layout.annotations_path``,
+                        ``training_datasets/annotation/facts.member_rows``)
 
-Per query, the row of the training datasets' format
+Per query, the multi-member row of the training datasets' format
 (``indexing_corpus_dataset.training_datasets.annotation.rows``,
 ``member_row``) with its beliefs (``with_member_beliefs``): one belief per
 member of the set ("<member>: <property>", its value and documents,
@@ -30,7 +33,7 @@ Results:
 - texts failed for good (a leak after the retry, no member): no beliefs,
   banked as final (``FINAL``), so the writer is not asked again; the
   query gets silver beliefs (``FallbackBeliefSource``);
-- no gold annotation (no intermediate info, no row, a row without
+- no gold annotation (no intermediate info, no row, a query without
   members such as FRAMES'), or the writer call failed: no beliefs, not
   banked (asked again next run).
 """
@@ -40,13 +43,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
-from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS, dataset_root, default_corpus_path, qrels_base, queries_base
-from indexing_corpus_dataset.training_datasets.annotation.rows import AGGREGATE, CLOSED, member_row, value_texts
+from indexing_corpus_dataset.shared.layout import (
+    GOLD_BELIEFS, annotations_path, dataset_root, default_corpus_path, gold_beliefs_path, qrels_base, queries_base,
+)
+from indexing_corpus_dataset.training_datasets.annotation.facts import read_member_rows
+from indexing_corpus_dataset.training_datasets.annotation.rows import member_row, value_texts
 from indexing_corpus_dataset.training_datasets.datasets.trqa_val.trqa import docs_of, member_titles
 from indexing_corpus_dataset.training_datasets.llm import JsonWriter
 from utils.io import iter_jsonl
 
-from ..core.types import Belief
+from ..core.types import AGGREGATE, CLOSED, Belief
 from .member_texts import PROMPT_HASH, member_texts
 from .sources import BANK_ONLY, FINAL, GOLD_BELIEF_MODEL, BeliefSource
 
@@ -204,17 +210,19 @@ class TRQAGoldBeliefs(MemberGoldBeliefs):
 
 
 class DatasetGoldBeliefs(MemberGoldBeliefs):
-    """The gold beliefs of a query of a training dataset whose gold beliefs
-    are its annotation: its row of the dataset's queries file *path*
-    (``layout.gold_beliefs_path``), read once.  A row without members
-    (FRAMES') or with another query text has none."""
+    """The gold beliefs of a query of training dataset *dataset* whose gold
+    beliefs are its annotation: its row of the dataset's queries file
+    (``layout.gold_beliefs_path``) with its members, property and
+    aggregation from its annotation line (``layout.annotations_path``),
+    read once.  A query without members (FRAMES') or with another query
+    text has none."""
 
     SOURCE = "training_dataset_rows"
 
-    def __init__(self, path: Path | str, writer: str, llm_client: Any = None, max_tokens: int = 4096) -> None:
+    def __init__(self, dataset: str, writer: str, llm_client: Any = None, max_tokens: int = 4096) -> None:
         super().__init__(writer, llm_client, max_tokens)
-        self.path = Path(path)
-        self._rows = {str(r["id"]): r for r in iter_jsonl(self.path)} if self.path.exists() else {}
+        self.path = gold_beliefs_path(dataset)
+        self._rows = read_member_rows(self.path, annotations_path(dataset))
 
     def row(self, query_id: str, query: str) -> Tuple[Optional[dict], Optional[str]]:
         row = self._rows.get(query_id)

@@ -20,8 +20,10 @@ dataset of dra_inference, built in two stages
 The training datasets share one folder, data/training_datasets, laid out
 like an inference dataset: every training dataset has one row per query in
 queries/D.jsonl (the question, answer, source, split and gold passages,
-``annotation/rows.py``; no beliefs), its qrels in qrels/D.txt and its silver beliefs
-in belief_bank/silver/D.jsonl.  The splits ``sft``, ``rl`` and ``val``
+``annotation/rows.py``; no beliefs), its qrels in qrels/D.txt, the facts of each
+query in annotations/D.jsonl (statement with its value blanked, passages and
+value; TRQA: one per member, with the property and aggregation;
+``annotation/facts.py``) and its silver beliefs in belief_bank/silver/D.jsonl.  The splits ``sft``, ``rl`` and ``val``
 (``pipeline/splits.py``) are views of those files, read by
 ``dataset_loaders``.  Every build file (the LLM memories, the dropped
 questions, stats.json) stays in data/training_datasets_raw/D.
@@ -59,12 +61,12 @@ it to (by title; a fact without a page on every page, a page without a
 fact on every fact); binary qrels.
 
 trqa_val: the TRQA wiki1 + wiki2 validation questions with their members
-from the intermediate info, TRQA's qrels and the split sft /
+from the intermediate info (as facts in the annotations file), TRQA's qrels and the split sft /
 rl / val (no LLM call); it searches TRQA's corpus.
 
 ``stats.json`` holds one section per stage (``prepare`` with the funnel of
 the checks, ``corpus``, ``web``; ``relevance``, ``gold_passages``,
-``split``).
+``annotations``, ``split``).
 
 Layout (each layer imports only the ones above it; nothing imports
 ``datasets/`` but ``registry``):

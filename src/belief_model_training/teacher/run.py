@@ -39,15 +39,17 @@ def bank_teacher_beliefs(dataset: str, teacher: str) -> None:
     (``prepare_beliefs``)."""
     from belief_model_component import build_belief_source, prepare_beliefs
     from indexing_corpus_dataset.shared.dataset_loaders import load_queries
-    from indexing_corpus_dataset.shared.layout import ALL_SPLIT, DATASET_SPECS, QUESTION_GOLD, dataset_root, gold_beliefs_path
+    from indexing_corpus_dataset.shared.layout import (
+        ALL_SPLIT, DATASET_SPECS, QUESTION_GOLD, annotations_path, dataset_root,
+    )
+    from indexing_corpus_dataset.training_datasets.annotation.facts import members_of, read
     from utils.models import BELIEF_MODEL_TO_LLM
-    from utils.io import iter_jsonl
 
     spec = DATASET_SPECS[dataset]
     from_question = spec.gold_beliefs == QUESTION_GOLD
     queries = load_queries(dataset_root(dataset), ALL_SPLIT, spec.query_key, dataset=dataset)
     if not from_question:
-        with_beliefs = {str(r["id"]) for r in iter_jsonl(gold_beliefs_path(dataset)) if r["members"]}
+        with_beliefs = {qid for qid, item in read(annotations_path(dataset)).items() if members_of(item)}
         queries = {qid: q for qid, q in queries.items() if qid in with_beliefs}
         if not queries:
             return

@@ -23,7 +23,8 @@ import yaml
 
 from utils.yaml_config import load_sectioned
 from indexing_corpus_dataset.shared.layout import (
-    ALL_SPLIT, BUILT_DATASETS, TRAINING_SPLITS, dataset_root, default_corpus_path, qrels_base, queries_base,
+    ALL_SPLIT, BUILT_DATASETS, TRAINING_SPLITS, annotations_path, dataset_root, default_corpus_path, qrels_base,
+    queries_base,
 )
 from utils.paths import TRAINING_RAW_ROOT
 
@@ -154,9 +155,11 @@ class DatasetPaths:
     The dataset itself, in the folder shared by every training dataset,
     ``TRAINING_DATASETS_ROOT`` (data/training_datasets, laid out like an
     inference dataset, ``shared/layout.py``): ``queries/{dataset}.jsonl`` (split
-    ``all``: every query, one row per query with its split and gold
-    annotation, ``annotation/rows.py``) and ``qrels/{dataset}.txt``,
-    written by stage data_relevance."""
+    ``all``: every query, one row per query with its split, answer and gold
+    passages, ``annotation/rows.py``), ``qrels/{dataset}.txt`` and
+    ``annotations/{dataset}.jsonl`` (the facts of each query with their
+    passages and values, ``annotation/facts.py``), written by stage
+    data_relevance."""
 
     def __init__(self, dataset: str):
         if dataset not in BUILT_DATASETS:
@@ -227,6 +230,12 @@ class DatasetPaths:
     @property
     def qrels(self) -> Path:
         return qrels_base(self.root, self.split, self.dataset).with_suffix(".txt")
+
+    @property
+    def annotations(self) -> Path:
+        """The fact annotations, one line per query of ``queries``
+        (``annotation/facts.py``)."""
+        return annotations_path(self.dataset, self.root)
 
     @property
     def corpus(self) -> Path:

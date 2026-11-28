@@ -47,7 +47,7 @@ from typing import Any, Dict, Optional
 
 from indexing_corpus_dataset.shared.layout import (
     ANNOTATION_GOLD, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path,
-    effective_belief_source, extraction_kind, gold_beliefs_path,
+    annotations_path, effective_belief_source, extraction_kind, gold_beliefs_path,
 )
 from reasoner_component import create_generator, disable_native_thinking
 from utils.progress import step_iter
@@ -144,9 +144,10 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
     if source != GOLD_BELIEFS or spec.gold_beliefs != ANNOTATION_GOLD:
         print(f"[INFO] beliefs: {extraction_kind(dataset)}, extracted from each query by {belief_model}")
     elif dataset in BUILT_DATASETS:
+        missing = [p for p in (gold_beliefs_path(dataset), annotations_path(dataset)) if not p.exists()]
         path = gold_beliefs_path(dataset)
-        if not path.exists():
-            raise SystemExit(f"belief_source gold: {path} not found; build the dataset with "
+        if missing:
+            raise SystemExit(f"belief_source gold: {missing[0]} not found; build the dataset with "
                              f"experiments/training/train_belief_model.py --stage data_prepare, then "
                              f"--stage data_relevance, --dataset {dataset}"
                              + (", or run with --belief-source silver" if spec.belief_choice else ""))
@@ -193,9 +194,9 @@ def build_belief_source(
 
     gold_bank = belief_bank_path(dataset, split, GOLD_BELIEFS)
     if dataset in BUILT_DATASETS:
-        path = gold_beliefs_path(dataset)
-        gold: BeliefSource = BankedBeliefSource(DatasetGoldBeliefs(path, writer=model_id, llm_client=llm), gold_bank)
-        made_from = f"the rows of {path}"
+        gold: BeliefSource = BankedBeliefSource(DatasetGoldBeliefs(dataset, writer=model_id, llm_client=llm),
+                                                gold_bank)
+        made_from = f"the rows of {gold_beliefs_path(dataset)} with the members of {annotations_path(dataset)}"
     else:
         gold = BankedBeliefSource(TRQAGoldBeliefs(split, writer=model_id, llm_client=llm), gold_bank)
         made_from = "the intermediate info"

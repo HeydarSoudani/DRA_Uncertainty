@@ -37,7 +37,7 @@ from utils.io import iter_jsonl
 
 from ...annotation import rows as annotation_rows
 from ...config import BuildConfig, DatasetPaths
-from ...gold_passages.select import facts_and_gold, gold_docs, qrels_of
+from ...gold_passages.select import annotations_of, facts_and_gold, gold_docs, qrels_of
 from ...pipeline.relevance import Built
 from .facts import SPEC, TRIPLE_COUNTS, build_facts
 
@@ -76,6 +76,7 @@ def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built
     section["web_pages_without_title"] = len({p["url"] for item in kept for p in item["record"]["features"]["pages"]
                                               if p["kind"] == "web" and not titles.get(p["url"])})
     rows = [annotation_rows.row(item["record"], gold_docs(item)) for item in kept]
-    return Built(rows=rows, qrels=qrels_of(kept), kept=[item["record"] for item in kept], dropped=no_facts + dropped,
+    return Built(rows=rows, qrels=qrels_of(kept), annotations=annotations_of(kept),
+                 kept=[item["record"] for item in kept], dropped=no_facts + dropped,
                  pending=pending, pending_reason="with facts or judgments not final",
                  sections={"gold_passages": section})

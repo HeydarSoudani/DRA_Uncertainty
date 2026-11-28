@@ -13,8 +13,10 @@ teacher).
                (the dataset's ``FACTS`` and ``JUDGE`` say which it uses)
     build      the dataset's rows and qrels (``datasets/{dataset}/relevance.py``,
                ``build``: a ``Built``)
-    finish     the split (``splits.py``), the queries and qrels files, the
-               ``relevance`` and dataset sections of ``stats.json`` and the
+    finish     the split (``splits.py``), the queries, qrels and annotations
+               files (``annotation/facts.py``: one line per query, its facts'
+               passages checked against its qrels), the ``relevance``,
+               ``annotations`` and dataset sections of ``stats.json`` and the
                questions dropped here
 
 Incremental: with a *limit* it processes the next N prepared questions not
@@ -33,6 +35,7 @@ from typing import Dict, List, Optional, Tuple
 from utils.io import atomic_write_text, iter_jsonl, read_jsonl
 
 from .. import registry
+from ..annotation import facts as annotation_facts
 from ..annotation import rows as annotation_rows
 from ..config import BuildConfig, DatasetPaths
 from ..gold_passages.facts import check_fact_writer
@@ -53,6 +56,9 @@ class Built:
     rows: List[dict]
     # The qrels lines of each kept question, by id.
     qrels: Dict[str, List[str]]
+    # The annotation line of each kept question, by id
+    # (``annotation/facts.py``).
+    annotations: Dict[str, dict]
     # The kept records (for the ``relevance`` stats).
     kept: List[dict]
     # The dropped questions: ``{"id", "source", "reasons"}``.
@@ -121,7 +127,7 @@ def _summary(paths: DatasetPaths, records: List[dict], n_processed: int, built: 
           + (f"; gold pages: {', '.join(f'{k} {v}' for k, v in pages.items())}, "
              f"{gold['questions_all_chunk_1']} questions with every page on chunk 1"
              if isinstance(pages, dict) else "")
-          + f" -> {paths.qrels}")
+          + f" -> {paths.qrels}; facts -> {paths.annotations}")
 
 
 def finish(cfg: BuildConfig, paths: DatasetPaths, records: List[dict], processed: List[dict], built: Built) -> None:
@@ -133,6 +139,13 @@ def finish(cfg: BuildConfig, paths: DatasetPaths, records: List[dict], processed
     rows = split_rows(paths, cfg.split, built.rows)
     annotation_rows.write(paths.queries, rows)
     atomic_write_text(paths.qrels, "".join(line for row in rows for line in built.qrels[row["id"]]))
+    lines = [built.annotations[row["id"]] for row in rows]
+    annotation_facts.write(paths.annotations, lines, rows)
+    mismatched = annotation_facts.check_against_qrels(lines, built.qrels)
+    if mismatched:
+        print(f"[relevance] {len(mismatched)} queries whose facts' passages are not their qrels "
+              f"(e.g. {mismatched[:3]})")
+    write_stats(paths.stats, "annotations", annotation_facts.stats(lines, mismatched))
 
     n_processed = len(processed) - len(built.pending)
     write_relevance(paths, records, n_processed, built.kept, built.dropped)

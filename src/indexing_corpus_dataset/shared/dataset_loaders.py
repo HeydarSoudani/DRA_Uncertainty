@@ -23,6 +23,7 @@ import json
 from .layout import (  # noqa: F401
     ALL_SPLIT,
     BUILT_DATASETS,
+    annotations_path,
     is_split_view,
     queries_base,
     qrels_base,
@@ -224,10 +225,11 @@ def load_query_intermediate_info(data_path: Path | str, data_set: str,
     Reads ``queries/queries_{split}_intermediate_info.jsonl`` and returns
     ``{query_id: record}``, where a record is ``{"qid", "entity_values":
     [{"entity", "value", "passage_ids"}], "property": {"label", ...}, "aggregation",
-    "answer"}``.  A training *dataset* has no such file: its query rows hold the
-    information (``members``, ``property``, ``aggregation``;
-    ``training_datasets/annotation/rows.py``), returned in the same record format
-    for the rows with members.  Empty for datasets without either.
+    "answer"}``.  A training *dataset* has no such file: its annotations file
+    holds the information (the facts of a multi-member query with their
+    ``entity``, its ``property`` and ``aggregation``;
+    ``training_datasets/annotation/facts.py``), returned in the same record
+    format for the queries with members.  Empty for datasets without either.
     """
     if dataset in BUILT_DATASETS:
         return _dataset_intermediate_info(data_path, data_set, dataset)
@@ -245,30 +247,38 @@ def load_query_intermediate_info(data_path: Path | str, data_set: str,
 
 
 def _dataset_intermediate_info(data_path: Path | str, data_set: str, dataset: str) -> dict[str, dict]:
-    """The intermediate information of the query rows of a training dataset
-    (``load_query_intermediate_info``)."""
+    """The intermediate information of the multi-member queries of a
+    training dataset (``load_query_intermediate_info``), from its
+    annotations file: a line with members (trqa_val, its facts with their
+    ``entity``; ``training_datasets/annotation/facts.py``)."""
     view = _split_view_ids(data_path, data_set, dataset)
-    file_path = queries_base(data_path, ALL_SPLIT, dataset).with_suffix(".jsonl")
+    file_path = annotations_path(dataset, data_path)
     if not file_path.exists():
         return {}
+    answers = {}
+    queries = queries_base(data_path, ALL_SPLIT, dataset).with_suffix(".jsonl")
+    if queries.exists():
+        with open(queries, "r", encoding="utf-8") as f:
+            answers = {str(r["id"]): r.get("answer") for r in map(json.loads, filter(str.strip, f))}
     info: dict[str, dict] = {}
     with open(file_path, "r", encoding="utf-8") as f:
         for line in f:
             if not line.strip():
                 continue
-            row = json.loads(line)
-            if not row.get("members"):
+            item = json.loads(line)
+            facts = item.get("facts") or []
+            if not facts or "entity" not in facts[0]:
                 continue
-            qid = str(row["id"])
+            qid = str(item["id"])
             if view is not None and qid not in view:
                 continue
             info[qid] = {
                 "qid": qid,
                 "entity_values": [{"entity": m["entity"], "value": m["value"], "passage_ids": m["doc_ids"]}
-                                  for m in row["members"]],
-                "property": {"label": row.get("property")},
-                "aggregation": row.get("aggregation"),
-                "answer": row.get("answer"),
+                                  for m in facts],
+                "property": {"label": item.get("property")},
+                "aggregation": item.get("aggregation"),
+                "answer": answers.get(qid),
             }
     return info
 

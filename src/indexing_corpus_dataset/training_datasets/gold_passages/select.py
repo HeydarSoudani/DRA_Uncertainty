@@ -35,6 +35,15 @@ exception: an empty web page, below).
               no gold page is dropped (``no_gold_page``)
     qrels     binary: every relevant passage (relevance 1); the row's
               ``doc_ids`` are the same passages in page order
+    facts     the query's line of the annotations file
+              (``annotation/facts.py``, ``annotation_line``): each fact
+              with its statement (value blanked), its passages
+              (``fact_docs``: its judged relevant ones, the first passage of
+              each of its pages without a judged relevant one, and, for a
+              gold page no fact is judged on, its first passage to the
+              facts whose value is that page's entity, ``value_pages``:
+              infoseek_hard's last hop), so that the facts' passages are
+              the qrels; and its value (``fact_value``)
 
 Report: ``gold_passages_report.jsonl`` (``DatasetPaths.gold_report``),
 rewritten each run, one row per kept question: each fact with its routed
@@ -54,6 +63,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from utils.io import atomic_write_text
 
+from ..annotation import facts as annotation_facts
 from ..config import BuildConfig, DatasetPaths, GoldPassagesConfig
 from .facts import FactSpec, fill_facts
 from .judge import DIFFERENT, UNRELATED_LABELS, fact_key, judge_pairs, label_counts, relevant
@@ -130,6 +140,54 @@ def page_sources(chunks: Dict[str, List[str]], docs: Set[str],
     return sources
 
 
+def fact_docs(item: dict) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
+    """The passages of each fact of a finished item (``judged``,
+    ``sources``, ``routes``), by fact id, in page order: its judged
+    relevant passages and the first passage of each of its routed pages
+    whose source is ``FIRST``; the first passage of a ``FIRST`` page no
+    fact is routed to goes to the facts with that page among their
+    ``value_pages`` (the page of the entity that is their value).  Returns
+    them and the counts of the passages added either way."""
+    chunks, sources, routes = item["chunks"], item["sources"], item["routes"]
+    order = {d: i for i, d in enumerate(d for ids in chunks.values() for d in ids)}
+    docs = {f["id"]: set(item["judged"][f["id"]]) for f in item["facts"]}
+    counts = {"first_passage": 0, "value_page": 0}
+    for f in item["facts"]:
+        for key in routes[f["id"]]:
+            if sources.get(key) == FIRST:
+                docs[f["id"]].add(chunks[key][0])
+                counts["first_passage"] += 1
+    routed = {key for keys in routes.values() for key in keys}
+    for key, source in sources.items():
+        if source != FIRST or key in routed:
+            continue
+        for f in item["facts"]:
+            if key in (f.get("value_pages") or []):
+                docs[f["id"]].add(chunks[key][0])
+                counts["value_page"] += 1
+    return {fid: sorted(ids, key=lambda d: order.get(d, len(order))) for fid, ids in docs.items()}, counts
+
+
+def fact_value(fact: dict, report: dict) -> Optional[str]:
+    """The value of a fact in its annotation line: the dataset's (None for a
+    claim that is its own value, an InfoSeek attribute claim); else the
+    value the judge extracted from its relevant passages (*report*: the
+    fact's report row) when every extraction agrees; else None."""
+    if fact["value"] is not None:
+        return None if fact["value"] == fact["statement"] else fact["value"]
+    extracted = [r["value"] for r in report["relevant"] if r.get("value")]
+    return extracted[0] if len({normalize_value(v) for v in extracted}) == 1 else None
+
+
+def annotation_line(item: dict, docs: Dict[str, List[str]]) -> dict:
+    """The annotation line of a finished item (``annotation/facts.line``)
+    with *docs* the passages of each fact (``fact_docs``)."""
+    return annotation_facts.line(item["record"]["id"], [
+        {"statement": annotation_facts.blank_statement(f["statement"], f["value"]), "doc_ids": docs[f["id"]],
+         "value": fact_value(f, row)}
+        for f, row in zip(item["facts"], item["report"])])
+
+
 def normalize_value(value: str) -> str:
     """A value for counting distinct ones: lower case, single spaces, no
     surrounding punctuation."""
@@ -150,7 +208,8 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
     ``docs``: its relevant passages, the first passages of the pages
     without a judged one included, ``judged``: fact id -> its judged
     relevant passages, ``sources``: page key -> ``SOURCES``, ``routes``:
-    fact id -> its pages, ``report``: the facts as in the report), the
+    fact id -> its pages, ``report``: the facts as in the report,
+    ``annotation``: its line of the annotations file), the
     dropped questions (``no_gold_page``), the ids of the unfinished ones
     and the stats of the judgments."""
     for item in items:
@@ -164,6 +223,8 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
     # one-passage Wikipedia pages only).
     per_fact: List[int] = []
     not_judged = 0
+    # The passages given to facts besides their judged ones (``fact_docs``).
+    fact_docs_added: Dict[str, int] = defaultdict(int)
     for item in items:
         record, chunks = item["record"], item["chunks"]
         judged: Dict[str, List[str]] = {}
@@ -201,7 +262,11 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
                 per_fact.append(len(judged[f["id"]]))
             else:
                 not_judged += 1
-        kept.append({**item, "docs": docs, "judged": judged, "sources": sources, "report": report})
+        done = {**item, "docs": docs, "judged": judged, "sources": sources, "report": report}
+        per_fact_docs, added = fact_docs(done)
+        for k, v in added.items():
+            fact_docs_added[k] += v
+        kept.append({**done, "annotation": annotation_line(done, per_fact_docs)})
     unique = {(fact_key(f), d) for f, d in pairs}
     facts = [f for i in kept for f in i["facts"]]
     reported = [f for i in kept for f in i["report"]]
@@ -227,7 +292,8 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
              "pages": {s: sum(src == s for i in kept for src in i["sources"].values()) for s in SOURCES},
              "questions_all_chunk_1": sum(bool(i["sources"]) and all(src == FIRST for src in i["sources"].values())
                                           for i in kept),
-             "unfinished_questions": len(pending)}
+             "unfinished_questions": len(pending),
+             "fact_docs_added": {k: fact_docs_added[k] for k in ("first_passage", "value_page")}}
     if variables:
         stats["variables"] = _distinct_counts(variables.values())
     return kept, dropped, pending, stats
@@ -245,6 +311,11 @@ def gold_docs(item: dict) -> List[str]:
 def qrels_of(kept: List[dict]) -> Dict[str, List[str]]:
     """The binary qrels lines of each finished item, by question id."""
     return {item["record"]["id"]: [f"{item['record']['id']} 0 {d} 1\n" for d in gold_docs(item)] for item in kept}
+
+
+def annotations_of(kept: List[dict]) -> Dict[str, dict]:
+    """The annotation line of each finished item, by question id."""
+    return {item["record"]["id"]: item["annotation"] for item in kept}
 
 
 def write_report(paths: DatasetPaths, kept: List[dict]) -> None:

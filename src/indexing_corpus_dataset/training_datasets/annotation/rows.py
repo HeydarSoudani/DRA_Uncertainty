@@ -1,14 +1,17 @@
 """The rows of a training dataset: one per query, in its queries file
 (``queries/{dataset}.jsonl`` of ``TRAINING_DATASETS_ROOT``), with the query,
 its answer, its split and its gold passages (stage data_relevance).  The
-rows hold no beliefs: the belief model makes its gold beliefs when it first
-needs them, as at inference (``belief_model_component/init``): from the
-question (infoseek_hard, webshaper, frames: multi-clue), or, for a
-multi-member row (trqa_val), from the row's members
-(``init/trqa_gold.py``).
+facts of each query (their statements, passages and values; TRQA's
+members, property and aggregation) are in its line of the annotations file
+(``facts.py``).  The rows hold no beliefs: the belief model makes its gold
+beliefs when it first needs them, as at inference
+(``belief_model_component/init``): from the question (infoseek_hard,
+webshaper, frames: multi-clue), or, for a multi-member query (trqa_val),
+from its members (``init/trqa_gold.py``, the row with its annotation
+line, ``facts.member_rows``).
 
 Every row has the same keys, whatever the source; what the source does not
-state is an empty value (``[]`` or ``None``), never a missing key.
+state is an empty value (``[]``), never a missing key.
 
 Query row::
 
@@ -17,21 +20,18 @@ Query row::
      "text", "answer",          the question and its final answer
      "doc_ids": [...],          the query's gold passages (its qrels,
                                 binary)
-     "members": [{"entity", "value", "doc_ids"}],   multi-member queries; else []
-     "entity_names": [...],     every entity name of the source structure
+     "entity_names": [...]}     every entity name of the source structure
                                 (InfoSeek's tree, TRQA's members;
                                 ``names.mentions`` skips an answer inside a
                                 longer one); else []
-     "property": str | None,    the property of a multi-member query; else None
-     "aggregation": str | None} how a multi-member query's answer follows from
-                                the members' values (TRQA, e.g.
-                                ``AVG_TOP_K``); else None
 
-A multi-member row (trqa_val, ``member_row``) has TRQA's
-``entity_values`` as ``members``, each with its value and documents
-(``passage_ids``), named by the Wikipedia title of its first document
-("San Fernando, La Union", not TRQA's label "San Fernando"; the label stays
-among ``entity_names``).  The split sets ``split``
+A multi-member query (TRQA, ``member_row``) is read as its row with
+``members`` (TRQA's ``entity_values``, each with its value and documents,
+``passage_ids``, named by the Wikipedia title of its first document: "San
+Fernando, La Union", not TRQA's label "San Fernando"; the label stays among
+``entity_names``), ``property`` (the label) and ``aggregation``; the
+trqa_val build writes the row without them (``query_row``) and them as the
+query's annotation line (``facts.member_line``).  The split sets ``split``
 (``pipeline/relevance.finish``).
 
 The prepared records keep the source's entity names
@@ -39,27 +39,21 @@ The prepared records keep the source's entity names
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from utils.io import write_jsonl
 
 from .names import entity_names
 
-# The keys of a query row and of a member, in their order.
-QUERY_KEYS = ("id", "source", "split", "text", "answer", "doc_ids", "members", "entity_names", "property",
-              "aggregation")
-MEMBER_KEYS = ("entity", "value", "doc_ids")
+# The keys of a query row, in their order, and those a multi-member row
+# adds (``member_row``).
+QUERY_KEYS = ("id", "source", "split", "text", "answer", "doc_ids", "entity_names")
+MEMBER_ROW_KEYS = ("members", "property", "aggregation")
 
 
 def problems(row: dict) -> List[str]:
     """What breaks the row format in *row* (``[]``: none)."""
-    out = []
-    if tuple(row) != QUERY_KEYS:
-        out.append(f"query keys {sorted(row)}")
-    for m in row.get("members") or []:
-        if tuple(m) != MEMBER_KEYS:
-            out.append(f"member keys {sorted(m)}")
-    return out
+    return [] if tuple(row) == QUERY_KEYS else [f"query keys {sorted(row)}"]
 
 
 def check(rows: List[dict]) -> None:
@@ -80,10 +74,9 @@ def _dedup(items) -> list:
     return list(dict.fromkeys(items))
 
 
-def _row(qid: str, source: str, text: str, answer: str, doc_ids: List[str], members: List[dict],
-         names: List[str], prop: Optional[str], aggregation: Optional[str]) -> dict:
+def _row(qid: str, source: str, text: str, answer: str, doc_ids: List[str], names: List[str]) -> dict:
     return {"id": qid, "source": source, "split": None, "text": text, "answer": answer, "doc_ids": doc_ids,
-            "members": members, "entity_names": names, "property": prop, "aggregation": aggregation}
+            "entity_names": names}
 
 
 # ── Rows ─────────────────────────────────────────────────────────────────────
@@ -91,8 +84,8 @@ def _row(qid: str, source: str, text: str, answer: str, doc_ids: List[str], memb
 def row(record: dict, doc_ids: List[str]) -> dict:
     """The row of a kept question with its gold passages *doc_ids*."""
     names = (record.get("annotation") or {}).get("entity_names") or []
-    return _row(record["id"], record["source"], record["question"], record["answer"], _dedup(doc_ids), [],
-                list(names), None, None)
+    return _row(record["id"], record["source"], record["question"], record["answer"], _dedup(doc_ids),
+                list(names))
 
 
 def value_texts(value: Any) -> List[str]:
@@ -109,11 +102,12 @@ def value_texts(value: Any) -> List[str]:
 
 def member_row(qid: str, source: str, query: str, answer: str, info: dict, qrels: List[str],
                titles: Dict[str, str]) -> dict:
-    """The row of a TRQA query from its intermediate info
-    (``entity_values``, ``property``, ``aggregation``): its members with
-    their values and documents (``passage_ids``).  A member is named by the
-    title of its first document (*titles*: doc id -> page title), or by
-    TRQA's label when it has none."""
+    """The multi-member row of a TRQA query from its intermediate info
+    (``entity_values``, ``property``, ``aggregation``): its row with its
+    members (their values and documents, ``passage_ids``), property label
+    and aggregation (``MEMBER_ROW_KEYS``).  A member is named by the title
+    of its first document (*titles*: doc id -> page title), or by TRQA's
+    label when it has none."""
     labels, members = [], []
     for v in info.get("entity_values") or []:
         doc_ids = _dedup(v.get("passage_ids") or [])
@@ -124,4 +118,11 @@ def member_row(qid: str, source: str, query: str, answer: str, info: dict, qrels
     prop = (info.get("property") or {}).get("label") or None
     names = _dedup(n for m, label in zip(members, labels) for name in (m["entity"], label)
                    for n in entity_names(name))
-    return _row(qid, source, query, answer, qrels, members, names, prop, info.get("aggregation"))
+    return {**_row(qid, source, query, answer, qrels, names), "members": members, "property": prop,
+            "aggregation": info.get("aggregation")}
+
+
+def query_row(row: dict) -> dict:
+    """The query row of a multi-member row (``member_row``): without its
+    members, property and aggregation (the annotation line's)."""
+    return {k: row[k] for k in QUERY_KEYS}

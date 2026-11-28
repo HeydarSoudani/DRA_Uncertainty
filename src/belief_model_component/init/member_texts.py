@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from indexing_corpus_dataset.training_datasets.annotation.names import mentions
-from indexing_corpus_dataset.training_datasets.annotation.rows import AGGREGATE, CLOSED
 from indexing_corpus_dataset.training_datasets.llm import JsonWriter
+
+from ..core.types import AGGREGATE, CLOSED
 
 _PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts" / "trqa_gold"
 

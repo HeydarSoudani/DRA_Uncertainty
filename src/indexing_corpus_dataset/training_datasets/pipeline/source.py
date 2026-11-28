@@ -23,7 +23,7 @@ Wikipedia links; TRQA: the documents of its qrels, by corpus id).
 ``annotation`` holds the entity names the source states (InfoSeek: those
 of its research tree; WebShaper, FRAMES: none), the row's
 ``entity_names`` (``annotation/rows.py``); TRQA has none (its row takes
-them from its members).  No beliefs: the belief model makes them (stage
+them from its members, ``rows.member_row``).  No beliefs: the belief model makes them (stage
 teacher).  ``meta`` keeps what the facts of the
 gold passages are made from (``datasets/{dataset}/facts.py``): InfoSeek's
 research tree (``root``), WebShaper's triples (``formalization``).

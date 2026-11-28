@@ -28,7 +28,7 @@ from typing import List
 from ...annotation import rows as annotation_rows
 from ...config import BuildConfig, DatasetPaths
 from ...corpus.pages import wiki_gold
-from ...gold_passages.select import gold_and_report, gold_docs, qrels_of
+from ...gold_passages.select import annotations_of, gold_and_report, gold_docs, qrels_of
 from ...pipeline.relevance import Built
 from .facts import claim_facts
 
@@ -44,5 +44,6 @@ def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built
               "facts": claim_facts(r, lambda href: wiki_gold(href)["key"])} for r in processed]
     kept, dropped, pending, section = gold_and_report(cfg, paths, items, CHUNK_WINDOW, spread=False)
     return Built(rows=[annotation_rows.row(item["record"], gold_docs(item)) for item in kept],
-                 qrels=qrels_of(kept), kept=[item["record"] for item in kept], dropped=dropped, pending=pending,
+                 qrels=qrels_of(kept), annotations=annotations_of(kept),
+                 kept=[item["record"] for item in kept], dropped=dropped, pending=pending,
                  pending_reason="with a claim the judge gave no label", sections={"gold_passages": section})
