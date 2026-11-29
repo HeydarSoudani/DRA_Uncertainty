@@ -19,8 +19,7 @@ record holds the chunk ids of its gold pages in corpus_wiki,
                page's lead)
     pages      a question is dropped when no gold page has a judged
                relevant chunk (``no_judged_page``) or fewer than half of
-               them have a verified one, judged or the chunk of a
-               one-chunk page (``few_verified_pages``,
+               them have a judged one (``few_verified_pages``,
                ``MIN_VERIFIED_SHARE``, ``select.pages_check``); FRAMES'
                pages are those the question needs
     rows       binary qrels (the relevant chunks); the row holds the
@@ -48,7 +47,7 @@ CHUNK_WINDOW = None
 WINDOW_QUANTILE = 0.95
 # The pages rule (``select.pages_check``): a question is dropped when no
 # gold page has a judged relevant passage, or fewer than this share of its
-# gold pages have a verified one (judged, or a one-passage Wikipedia page).
+# gold pages have a judged one (a one-passage page is judged too).
 MIN_VERIFIED_SHARE = 0.5
 
 

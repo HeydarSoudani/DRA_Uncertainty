@@ -21,8 +21,8 @@ Wikipedia gold page without a judged relevant passage gets its first one
               infoseek_hard 2, as InfoSeek writes its claims from the first
               1024 tokens of a page; else its ``WINDOW_QUANTILE`` of the
               passages per gold page over every prepared question, frames
-              and webshaper p95); none on a Wikipedia page of one passage
-              (it is the page's gold passage either way, ``window_docs``)
+              and webshaper p95); a one-passage page is judged too
+              (``window_docs``)
     judge     one call per (fact, passage in the window of its routed
               pages) (``judge.judge_pairs``); a passage is relevant when the
               judge finds the fact in it (YES-SAME, or a value filled in:
@@ -31,7 +31,7 @@ Wikipedia gold page without a judged relevant passage gets its first one
     pages     the relevant passages of a gold page (``SOURCES``): its
               judged relevant passages (``judged``); else, a Wikipedia
               page: its passage (one passage, ``one_chunk``) or its first
-              passage (``chunk_1``); else, a web page (``web:`` key): none,
+              passage (``chunk_1``), both unverified; else, a web page (``web:`` key): none,
               ``empty_web`` when its fetch shows no page text (*empty*:
               ``corpus/web.redirected_home``), else ``not_found``; a
               question left with no relevant passage is dropped
@@ -39,9 +39,8 @@ Wikipedia gold page without a judged relevant passage gets its first one
     pages rule frames, webshaper (the dataset's ``MIN_VERIFIED_SHARE``):
               a question is dropped when no gold page has a judged
               relevant passage (``no_judged_page``), or when fewer than
-              that share of its gold pages have a verified one
-              (``VERIFIED``: judged, or the passage of a one-passage
-              Wikipedia page; ``few_verified_pages``); an ``empty_web``
+              that share of its gold pages have a judged one
+              (``few_verified_pages``); an ``empty_web``
               page is no gold page there (a failed fetch, as a page lost
               at data_prepare)
     qrels     binary: every relevant passage (relevance 1); the row's
@@ -56,8 +55,8 @@ Wikipedia gold page without a judged relevant passage gets its first one
 
 Report: ``gold_passages_report.jsonl`` (``DatasetPaths.gold_report``),
 rewritten each run, one row per kept question: each fact with its routed
-pages, the number of passages judged (0: only one-passage Wikipedia
-pages, ``facts_not_judged`` in the stats), its relevant passages (label,
+pages, the number of passages judged (0: no routed page in the corpus,
+``facts_not_judged`` in the stats), its relevant passages (label,
 extracted value) and, for a known value, the passages that state another
 value (YES-DIFFERENT); the
 ``gold_passages`` section of ``stats.json`` counts them (``extracted``:
@@ -91,9 +90,6 @@ JUDGED, ONE_CHUNK, FIRST, EMPTY_WEB, NOT_FOUND = "judged", "one_chunk", "chunk_1
 SOURCES = (JUDGED, ONE_CHUNK, FIRST, EMPTY_WEB, NOT_FOUND)
 # The sources whose page gives its first passage to the facts judged on it.
 GIVEN = (ONE_CHUNK, FIRST)
-# The sources whose relevant passage is verified: judged, or the whole page
-# (a one-passage Wikipedia page).  ``chunk_1`` is an unchecked lead.
-VERIFIED = (JUDGED, ONE_CHUNK)
 # The page keys of web pages (``corpus/pages.py``).
 WEB_KEY_PREFIX = "web:"
 
@@ -140,16 +136,11 @@ def chunk_window(paths: DatasetPaths, fixed: Optional[int], quantile: Optional[f
 
 def window_docs(keys: List[str], chunks: Dict[str, List[str]], window: int) -> List[Tuple[str, str]]:
     """``(page key, passage id)`` of the passages judged on the pages
-    *keys*, in page order: the first *window* of each, none of a Wikipedia
-    page whose window holds one passage (its first passage is its gold
-    one, judged or not; a web page gets no passage without a judged one,
-    so it is always judged)."""
+    *keys*, in page order: the first *window* of each (a one-passage page
+    included: only the judge verifies a passage)."""
     out = []
     for key in keys:
-        ids = chunks.get(key, [])[:window]
-        if len(ids) == 1 and not key.startswith(WEB_KEY_PREFIX):
-            continue
-        out += [(key, d) for d in ids]
+        out += [(key, d) for d in chunks.get(key, [])[:window]]
     return list(dict.fromkeys(out))
 
 
@@ -177,14 +168,14 @@ def pages_check(sources: Dict[str, str], min_verified: Optional[float]) -> Optio
     """The pages rule on the gold pages of a question (*sources*: page key
     -> ``SOURCES``, the pages found in the corpus): the drop reason when
     no page is ``judged`` (``no_judged_page``) or fewer than *min_verified*
-    of the pages are ``VERIFIED`` (``few_verified_pages``); an
+    of the pages are ``judged`` (``few_verified_pages``); an
     ``empty_web`` page is not counted (its fetch failed).  None when it
     passes or without a rule (*min_verified* None)."""
     if min_verified is None:
         return None
     counts = {"pages": sum(s != EMPTY_WEB for s in sources.values()),
               "judged": sum(s == JUDGED for s in sources.values()),
-              "verified": sum(s in VERIFIED for s in sources.values())}
+              "verified": sum(s == JUDGED for s in sources.values())}
     if not counts["judged"]:
         return {"status": NO_JUDGED_PAGE, **counts}
     if counts["verified"] < min_verified * counts["pages"]:
@@ -264,8 +255,8 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
     values: Dict[Tuple[str, str], str] = {}
     labels = judge_pairs(gc, paths, pairs, values=values) if pairs else {}
     kept, dropped, pending = [], [], []
-    # The relevant passages of each judged fact; the facts with no pair (on
-    # one-passage Wikipedia pages only).
+    # The relevant passages of each judged fact; the facts with no pair (no
+    # routed page in the corpus).
     per_fact: List[int] = []
     not_judged = 0
     # The passages given to facts besides their judged ones, per page source

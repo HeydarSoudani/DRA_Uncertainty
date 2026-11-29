@@ -172,17 +172,20 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset webshaper
 
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_val
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 5
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 5
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 5
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 50
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 50
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 50
 
-# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 50
+# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 2
 # python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset rl
+
 # python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset sft
 # python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset val
+
 # python experiments/training/train_belief_model.py --stage filter
-# torchrun --nproc_per_node 4 experiments/training/train_belief_model.py --stage sft
+
 # python experiments/training/train_belief_model.py --stage rl
 # python experiments/training/train_belief_model.py --stage rl --beliefs own
+
 # python experiments/training/train_belief_model.py --stage evaluate --belief-model qwen3.5_4b_rl --dataset infoseek_hard --subset val
 # python experiments/training/train_belief_model.py --stage evaluate --belief-model qwen3.5_4b_rl --dataset browsecomp_plus
