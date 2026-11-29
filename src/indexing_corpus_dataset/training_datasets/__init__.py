@@ -37,26 +37,30 @@ user merges the two for the index).  trqa_val searches TRQA's corpus.
 Gold passages (``gold_passages/``): a gold page is found by its title;
 the gold passages (chunks) of a page are found by an LLM judge, one call
 per (fact, passage) pair, TRQA's property check, on the first passages
-of the page (the dataset's ``CHUNK_WINDOW``).  The gold pages are given;
-the facts only help locate their gold passages: a passage is gold when
-the judge finds a fact in it, and every gold page ends with at least one
-gold passage (its first one when the judge finds none), except a web page
-whose every pair is unrelated (``empty_web``: a blocked or error page, not
-a gold page).  Beliefs are not part of the build: the belief model makes
-its gold beliefs when it first needs them (stage teacher;
+of the page (``select.chunk_window``: infoseek_hard 2, frames and
+webshaper the p95 passages per gold page).  The gold pages are given; the
+facts only help locate their gold passages: a passage is gold when the
+judge finds a fact in it.  A Wikipedia page where the judge finds none
+gets its first passage (its lead); a web page gets none (``not_found``, or
+``empty_web`` when its fetch landed on a site's home page); a question
+without any gold passage is dropped.  Beliefs are not part of the build:
+the belief model makes its gold beliefs when it first needs them (stage
+teacher;
 ``belief_model_component/init``).
 
 infoseek_hard: InfoSeek-Hard questions of the hardness cells; the facts are
 the claims of the research tree, each judged on chunks 1 and 2 of its page
-(InfoSeek writes claims from the first 1024 tokens); binary qrels.
+and of the leaf page it targets (InfoSeek writes claims from the first 1024
+tokens); binary qrels.
 
 frames: FRAMES questions; one or more facts per gold page written by an
 LLM (the properties the question needs; a value only as the question or
 the answer states it, checked by the judge, else extracted by the judge),
-judged on the first 10 chunks of the page; binary qrels.
+judged on the first chunks of the page, as many as the p95 length of its
+gold pages; binary qrels.
 
 webshaper: WebShaper questions; one fact per triple of its formalization,
-written by code, judged on the first 10 passages of the pages an LLM maps
+written by code, judged on the first passages (the p95 page length) of the pages an LLM maps
 it to (by title; a fact without a page on every page, a page without a
 fact on every fact); binary qrels.
 

@@ -42,6 +42,7 @@ from .trqa import docs_of, member_titles
 FACTS = None
 JUDGE = False
 CHUNK_WINDOW = None
+WINDOW_QUANTILE = None
 
 
 def annotation_line(row: dict) -> dict:

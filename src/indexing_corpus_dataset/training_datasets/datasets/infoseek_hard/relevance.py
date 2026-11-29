@@ -7,13 +7,14 @@ corpus_wiki, InfoSeek's wiki-25-512, ``features.page_chunks``).
                (``facts.claim_facts``, no LLM): the claim with its node ids
                as the entities' names, the value the target entity
     gold       each claim judged on the first ``CHUNK_WINDOW`` chunks of
-               the page of the node it expands, one call per (claim, chunk)
-               (``gold_passages/select.gold_and_report``): InfoSeek writes
-               every claim from the first 1024 tokens of that page, chunk 1
-               or chunk 2.  Every chunk that states the claim (YES-SAME) is
-               relevant; a page without one (a page without claims too: a
-               leaf node) gets its first chunk.  Claims stay on their own
-               page (no spread)
+               the page of the node it expands and of the page of the leaf
+               node it targets (a node without claims), one call per
+               (claim, chunk) (``gold_passages/select.gold_and_report``):
+               InfoSeek writes every claim from the first 1024 tokens of
+               its page, chunk 1 or chunk 2.  Every chunk that states the
+               claim (YES-SAME) is relevant; a page without one gets its
+               first chunk (every page is a Wikipedia page).  Claims stay on
+               their pages (no spread)
     rows       binary qrels (the relevant chunks); the row's ``doc_ids``
                the same chunks in page order (``annotation/rows.row``)
 
@@ -37,6 +38,7 @@ JUDGE = True
 # The chunks of a page each claim is judged on (InfoSeek's first 1024
 # tokens: two 512-token chunks).
 CHUNK_WINDOW = 2
+WINDOW_QUANTILE = None
 
 
 def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built:

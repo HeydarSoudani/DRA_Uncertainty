@@ -6,9 +6,10 @@ the statement ("Groningen is home to [University of Groningen]", the
 judge's value); an attribute claim ("A has won seven Goya Awards": its
 target is no entity) has no brackets, it states the whole fact, its value
 is the claim, as is that of a claim that does not write its target (by
-node id or by name).  ``value_pages``: the page of the target node (the
-entity that is the value), for the gold page no claim is judged on (the
-last hop's, ``gold_passages/select.fact_docs``)."""
+node id or by name).  The pages of a claim: its own node's page and, when
+its target is a leaf (an entity node with a page and no claims of its
+own, whose page no claim is written from), the leaf's page, so every gold
+page is judged."""
 
 import re
 from typing import List
@@ -61,7 +62,8 @@ def claim_facts(record: dict, page_key) -> List[dict]:
             else:
                 # No brackets: the judge reads the whole claim as the value.
                 text = value = text.replace("[", "(").replace("]", ")")
-            f = fact(len(facts) + 1, str(n["entity"]).strip(), None, value, text, [page_key(n["href"])], ends)
-            f["value_pages"] = [page_key(target["href"])] if target_id is not None and target.get("href") else []
-            facts.append(f)
+            pages = [page_key(n["href"])]
+            if target_id is not None and target.get("href") and not target.get("claims"):
+                pages = list(dict.fromkeys(pages + [page_key(target["href"])]))
+            facts.append(fact(len(facts) + 1, str(n["entity"]).strip(), None, value, text, pages, ends))
     return facts

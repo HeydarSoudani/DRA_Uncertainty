@@ -8,13 +8,15 @@ record holds the chunk ids of its gold pages in corpus_wiki,
                the properties the question needs from the page, each with
                its value when the question or the answer states it, else
                unknown
-    gold       each fact judged on the first ``CHUNK_WINDOW`` chunks of
-               its page, one call per (fact, chunk) pair
-               (``gold_passages/select.facts_and_gold``), the judge
-               checking a known value and extracting an unknown one; a
-               chunk is relevant when the judge finds the value in it
-               (the same one, for a known value); a page without a judged
-               relevant chunk gets its first chunk
+    gold       each fact judged on the first chunks of its page, as many
+               as the p95 page length of the gold pages
+               (``WINDOW_QUANTILE``, ``select.chunk_window``), one call per
+               (fact, chunk) pair (``gold_passages/select.facts_and_gold``),
+               the judge checking a known value and extracting an unknown
+               one; a chunk is relevant when the judge finds the value in
+               it (the same one, for a known value); a page without a
+               judged relevant chunk gets its first chunk (a Wikipedia
+               page's lead)
     rows       binary qrels (the relevant chunks); the row holds the
                question, the answer and the same chunks (split like every
                dataset, ``pipeline/splits.py``)
@@ -27,20 +29,23 @@ from typing import List
 
 from ...annotation import rows as annotation_rows
 from ...config import BuildConfig, DatasetPaths
-from ...gold_passages.select import annotations_of, facts_and_gold, gold_docs, qrels_of
+from ...gold_passages.select import annotations_of, chunk_window, facts_and_gold, gold_docs, qrels_of
 from ...pipeline.relevance import Built
 from .facts import SPEC
 
 FACTS = SPEC
 JUDGE = True
-# The passages of a page each fact is judged on (its first ones: most
-# pages state a fact early; a long web page is a book or a report).
-CHUNK_WINDOW = 10
+# The passages of a page each fact is judged on: its first ones, as many
+# as the p95 page length of the dataset's gold pages (``chunk_window``;
+# a longer page is a book or a report).
+CHUNK_WINDOW = None
+WINDOW_QUANTILE = 0.95
 
 
 def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built:
     found = [(record, [dict(g) for g in record["gold"]]) for record in processed]
-    kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, CHUNK_WINDOW)
+    window = chunk_window(paths, CHUNK_WINDOW, WINDOW_QUANTILE)
+    kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, window)
     return Built(rows=[annotation_rows.row(item["record"], gold_docs(item)) for item in kept],
                  qrels=qrels_of(kept), annotations=annotations_of(kept),
                  kept=[item["record"] for item in kept], dropped=dropped, pending=pending,

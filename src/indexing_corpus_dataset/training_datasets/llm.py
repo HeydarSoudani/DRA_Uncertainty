@@ -2,11 +2,11 @@
 a client that answers with a JSON object (``JsonWriter``: the fact LLM,
 ``gold_passages/facts.py``; the writer of TRQA's gold belief texts,
 ``belief_model_component/init/member_texts.py``), the cap on replies
-without a usable answer and the API key check.
+without a usable answer, the request timeout and the API key check.
 
 The judge of the gold passages (``gold_passages/judge.py``) answers with a
-label, not a JSON object; it shares ``MAX_REPLY_FAILURES`` and
-``require_api_key``.
+label, not a JSON object; it shares ``MAX_REPLY_FAILURES``,
+``REQUEST_TIMEOUT`` and ``require_api_key``.
 """
 
 import os
@@ -18,6 +18,10 @@ from utils.json_parse import parse_json_object
 # after which a call's failure is final: the writers and the judge answer at
 # temperature 0, the next run would get the same.
 MAX_REPLY_FAILURES = 2
+# Seconds a call may take before it fails (an API error: retried by the
+# client, else asked again next run); the API default (100 minutes) lets one
+# stalled call hold a whole stage.
+REQUEST_TIMEOUT = 60.0
 
 
 class ReplyError(ValueError):
@@ -47,7 +51,7 @@ class JsonWriter:
         """The reply as a JSON object; a reply that is none raises
         ``ReplyError``."""
         raw = self._llm.complete([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                 max_tokens=self._max_tokens, temperature=0.0)
+                                 max_tokens=self._max_tokens, temperature=0.0, timeout=REQUEST_TIMEOUT)
         data = parse_json_object(raw or "")
         if not isinstance(data, dict):
             raise ReplyError(f"reply is not a JSON object: {(raw or '')[:200]!r}")

@@ -51,7 +51,7 @@ from utils.io import drop_partial_line, iter_jsonl
 
 from ..config import DatasetPaths, GoldPassagesConfig
 from ..corpus.texts import passage_texts
-from ..llm import MAX_REPLY_FAILURES, require_api_key
+from ..llm import MAX_REPLY_FAILURES, REQUEST_TIMEOUT, require_api_key
 from ..pipeline.progress import CallBar
 from .facts import BLANK
 
@@ -200,7 +200,7 @@ class Judge:
         system = FILL_SYSTEM if fill else CHECK_SYSTEM
         user = JUDGE_USER.format(fact=fact_block(fact), title=passage["title"], text=passage["text"])
         reply = self._llm.complete([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                   max_tokens=self._max_tokens, temperature=0.0)
+                                   max_tokens=self._max_tokens, temperature=0.0, timeout=REQUEST_TIMEOUT)
         if fill:
             label, value = parse_fill(reply)
         else:

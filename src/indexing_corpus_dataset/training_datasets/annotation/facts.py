@@ -35,8 +35,9 @@ claims, the facts of FRAMES' and WebShaper's LLM, TRQA's members.
   None.  TRQA's value as TRQA gives it (a number, a text or a list).
 - doc_ids: the union over a line's facts is the query's qrels
   (``check_against_qrels``).  A fact gets its judged relevant passages and
-  the first passage of each of its pages without a judged relevant one
-  (``gold_passages/select.fact_docs``); TRQA: the member's documents.
+  the passage given to each of its pages without one (a one-passage
+  Wikipedia page's; infoseek_hard: the page's first passage;
+  ``gold_passages/select.fact_docs``); TRQA: the member's documents.
 """
 
 import re

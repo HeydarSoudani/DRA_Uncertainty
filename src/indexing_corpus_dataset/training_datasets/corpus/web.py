@@ -13,7 +13,10 @@ its Wayback Machine snapshot closest to ``web.wayback_timestamp``
 failed transiently (transport error, HTTP 429 / 5xx, the archive not
 reachable) is fetched again by the next builds, ``MAX_ATTEMPTS`` fetches in
 all; then its failure is final.  ``web.refetch_failed`` fetches every failed
-page once more (e.g. after a block was lifted); its new row wins.
+page once more (e.g. after a block was lifted); its new row wins.  A fetch
+that landed on a site's home page instead of the page (``redirected_home``:
+a removed article, a consent or regional page) holds none of the page's
+text.
 
 corpus_web: every fetched page cut into passages of at most
 ``MAX_PASSAGE_TOKENS`` tokens (``utils.documents.PASSAGE_TOKENIZER``),
@@ -33,6 +36,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
 
 from tqdm import tqdm
 
@@ -56,6 +60,33 @@ WEB_ID_PREFIX = "web_"
 MAX_ATTEMPTS = 3
 # Sentence ends inside a paragraph.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[\"'“(\[A-Z0-9])")
+
+
+# A Wayback Machine address around an archived URL.
+_WAYBACK_PREFIX = re.compile(r"^https?://web\.archive\.org/web/\d+[a-z_]*/", re.IGNORECASE)
+
+
+def _address(url: str):
+    """``(path segments, query)`` of *url*, its Wayback Machine wrapping
+    removed."""
+    url = _WAYBACK_PREFIX.sub("", url.strip())
+    parts = urlsplit(url if "://" in url else "https://" + url)
+    return [s for s in parts.path.split("/") if s], parts.query
+
+
+def _is_home(segments: List[str], query: str) -> bool:
+    """A site's home page: no path (or only a language code, "/nl") and no
+    query."""
+    return not query and (not segments or (len(segments) == 1 and len(segments[0]) <= 3))
+
+
+def redirected_home(url: str, final_url: Optional[str]) -> bool:
+    """The fetch of *url*, a page below a site's home page, ended on a
+    site's home page (*final_url*, the fetch's last address): the page is
+    gone or hidden (a removed article, a consent or regional page)."""
+    if not final_url:
+        return False
+    return not _is_home(*_address(url)) and _is_home(*_address(final_url))
 
 
 def web_corpus_path() -> Path:

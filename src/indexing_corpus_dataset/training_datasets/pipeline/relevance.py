@@ -39,6 +39,7 @@ from ..annotation import facts as annotation_facts
 from ..annotation import rows as annotation_rows
 from ..config import BuildConfig, DatasetPaths
 from ..gold_passages.facts import check_fact_writer
+from ..gold_passages.select import chunk_window
 from ..llm import require_api_key
 from ..gold_passages.judge import check_judge, require_judge_key
 from .splits import check_shares, split_rows
@@ -125,7 +126,7 @@ def _summary(paths: DatasetPaths, records: List[dict], n_processed: int, built: 
     pages = gold.get("pages")
     print(f"[{paths.dataset}] qrels: {n_qrels} relevant passages"
           + (f"; gold pages: {', '.join(f'{k} {v}' for k, v in pages.items())}, "
-             f"{gold['questions_all_chunk_1']} questions with every page on chunk 1"
+             f"{gold['questions_without_judged']} questions without a judged passage"
              if isinstance(pages, dict) else "")
           + f" -> {paths.qrels}; facts -> {paths.annotations}")
 
@@ -154,8 +155,9 @@ def finish(cfg: BuildConfig, paths: DatasetPaths, records: List[dict], processed
     _summary(paths, records, n_processed, built)
 
 
-def _phases(cfg: BuildConfig, dataset, name: str, n_todo: int) -> None:
+def _phases(cfg: BuildConfig, dataset, paths: DatasetPaths, n_todo: int) -> None:
     """The phases of the run, before they start."""
+    name = paths.dataset
     if not dataset.JUDGE:
         print(f"[relevance] {name}: no LLM call (the source's qrels); rows, split and files")
         return
@@ -163,7 +165,10 @@ def _phases(cfg: BuildConfig, dataset, name: str, n_todo: int) -> None:
     if dataset.FACTS is not None:
         steps.append(f"facts ({cfg.facts.model})")
     steps.append(f"judge ({cfg.gold_passages.model}, {cfg.gold_passages.workers} workers, "
-                 f"first {dataset.CHUNK_WINDOW} passages of each page)")
+                 f"first {chunk_window(paths, dataset.CHUNK_WINDOW, dataset.WINDOW_QUANTILE)} passages of each "
+                 "page" + (f", the p{round(dataset.WINDOW_QUANTILE * 100)} page length" if dataset.CHUNK_WINDOW is None
+                           else "")
+                 + "; a Wikipedia page without a relevant one: its first passage)")
     steps.append("rows, split and files")
     print(f"[relevance] {name}: {n_todo} new questions; phases: " + " -> ".join(steps))
 
@@ -177,7 +182,7 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
         check_judge(cfg.gold_passages, paths)
     check_shares(paths, cfg.split)
     todo, processed = pick(paths, records, limit)
-    _phases(cfg, dataset, paths.dataset, len(todo))
+    _phases(cfg, dataset, paths, len(todo))
     if todo:
         if dataset.FACTS is not None:
             require_api_key(cfg.facts.model, "the facts of the new questions", "--fact-model")

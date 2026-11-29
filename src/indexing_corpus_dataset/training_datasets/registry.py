@@ -10,9 +10,11 @@ module per stage, imported when the stage runs:
                 data_relevance (``pipeline/relevance.py``, a ``Built``);
                 ``FACTS`` the dataset's fact LLM (a ``FactSpec``, None
                 without one), ``JUDGE`` whether it calls the judge of
-                the gold passages and ``CHUNK_WINDOW`` the passages of a
-                page the judge reads (its first ones; None without a
-                judge)
+                the gold passages, ``CHUNK_WINDOW`` the passages of a page
+                the judge reads (its first ones) or None, with
+                ``WINDOW_QUANTILE`` the quantile of the passages per gold
+                page that sets them (None without a judge,
+                ``gold_passages/select.chunk_window``)
 
 A new dataset is a package with these modules, listed in ``DATASETS`` and
 in ``layout.BUILT_DATASETS`` (its folders and corpus)."""
