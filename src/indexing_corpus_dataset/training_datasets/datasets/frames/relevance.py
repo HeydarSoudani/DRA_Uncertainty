@@ -17,6 +17,12 @@ record holds the chunk ids of its gold pages in corpus_wiki,
                it (the same one, for a known value); a page without a
                judged relevant chunk gets its first chunk (a Wikipedia
                page's lead)
+    pages      a question is dropped when no gold page has a judged
+               relevant chunk (``no_judged_page``) or fewer than half of
+               them have a verified one, judged or the chunk of a
+               one-chunk page (``few_verified_pages``,
+               ``MIN_VERIFIED_SHARE``, ``select.pages_check``); FRAMES'
+               pages are those the question needs
     rows       binary qrels (the relevant chunks); the row holds the
                question, the answer and the same chunks (split like every
                dataset, ``pipeline/splits.py``)
@@ -40,12 +46,17 @@ JUDGE = True
 # a longer page is a book or a report).
 CHUNK_WINDOW = None
 WINDOW_QUANTILE = 0.95
+# The pages rule (``select.pages_check``): a question is dropped when no
+# gold page has a judged relevant passage, or fewer than this share of its
+# gold pages have a verified one (judged, or a one-passage Wikipedia page).
+MIN_VERIFIED_SHARE = 0.5
 
 
 def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built:
     found = [(record, [dict(g) for g in record["gold"]]) for record in processed]
     window = chunk_window(paths, CHUNK_WINDOW, WINDOW_QUANTILE)
-    kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, window)
+    kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, window,
+                                                      min_verified=MIN_VERIFIED_SHARE)
     return Built(rows=[annotation_rows.row(item["record"], gold_docs(item)) for item in kept],
                  qrels=qrels_of(kept), annotations=annotations_of(kept),
                  kept=[item["record"] for item in kept], dropped=dropped, pending=pending,

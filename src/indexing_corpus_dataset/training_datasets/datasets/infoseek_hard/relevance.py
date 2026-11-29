@@ -44,7 +44,7 @@ WINDOW_QUANTILE = None
 def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built:
     items = [{"record": r, "chunks": r["features"]["page_chunks"],
               "facts": claim_facts(r, lambda href: wiki_gold(href)["key"])} for r in processed]
-    kept, dropped, pending, section = gold_and_report(cfg, paths, items, CHUNK_WINDOW, spread=False)
+    kept, dropped, pending, section = gold_and_report(cfg, paths, items, CHUNK_WINDOW)
     return Built(rows=[annotation_rows.row(item["record"], gold_docs(item)) for item in kept],
                  qrels=qrels_of(kept), annotations=annotations_of(kept),
                  kept=[item["record"] for item in kept], dropped=dropped, pending=pending,

@@ -26,6 +26,14 @@ qrels of the prepared WebShaper questions (stage data_prepare:
                ``corpus/web.redirected_home``, else ``not_found``); a
                question left with no relevant passage is dropped
                (``no_gold_passage``)
+    pages      a question is dropped when no gold page has a judged
+               relevant passage (``no_judged_page``) or fewer than 30% of
+               its gold pages in the corpus (``empty_web`` ones not
+               counted) have a verified one, judged or the passage of a
+               one-passage Wikipedia page (``few_verified_pages``,
+               ``MIN_VERIFIED_SHARE``, ``select.pages_check``).  Lower than
+               frames: WebShaper's pages are those its question builder
+               visited, not only those the question needs
     rows       binary qrels (the relevant passages); the row holds the
                question, the answer and the same passages
 
@@ -52,6 +60,12 @@ JUDGE = True
 # a longer page is a book or a report).
 CHUNK_WINDOW = None
 WINDOW_QUANTILE = 0.95
+# The pages rule (``select.pages_check``): a question is dropped when no
+# gold page has a judged relevant passage, or fewer than this share of its
+# gold pages have a verified one (judged, or a one-passage Wikipedia page).
+# WebShaper's pages are those its question builder visited on the way, so
+# many are not needed: a lower share than frames.
+MIN_VERIFIED_SHARE = 0.3
 # Why a question is dropped when none of its triples makes a fact.
 NO_FACTS = "no_facts"
 
@@ -80,8 +94,9 @@ def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built
     found = [(record, [{**p, "title": titles.get(p["url"])} if p["kind"] == "web" else p
                        for p in record["features"]["pages"]]) for record in processed if built[record["id"]][0]]
     window = chunk_window(paths, CHUNK_WINDOW, WINDOW_QUANTILE)
-    kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, window,
-                                                      empty=_empty_pages(processed, fetches))
+    kept, dropped, pending, section = facts_and_gold(cfg, paths, SPEC, found, window, spread=True,
+                                                      empty=_empty_pages(processed, fetches),
+                                                      min_verified=MIN_VERIFIED_SHARE)
     triples = Counter()
     for item in kept:
         triples.update(built[item["record"]["id"]][1])

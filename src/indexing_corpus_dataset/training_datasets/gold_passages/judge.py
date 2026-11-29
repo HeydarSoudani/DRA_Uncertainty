@@ -23,9 +23,8 @@ the value the passage states, ``YES-[value]`` (label ``VALUE``, the value
 kept), else NO-RELATED or NO-UNRELATED.
 
 A pair is relevant (``relevant``) for YES-SAME or VALUE: the passage states
-the fact.  Every other label (``NO_LABEL`` included) is not relevant;
-NO-UNRELATED (``UNRELATED_LABELS``) also says the passage's topic does not
-fit the fact.
+the fact.  Every other label (``NO_LABEL`` and ``MISSING`` included) is
+not relevant.
 
 Memory: ``gold_passages.jsonl`` gets one row per judged pair (``{"fact":
 fact_key, "doc_id", "label", "model", "prompt"}``, plus ``"value"`` for a
@@ -34,8 +33,10 @@ whatever question its fact belongs to.  A reply without a label is saved
 with ``label`` null and the reply: the judge answers at temperature 0, so
 after ``MAX_REPLY_FAILURES`` such replies (one per run) the pair's label
 is final, ``NO_LABEL``.  A failed call (an API error) is not saved (asked
-again next run).  A judge or prompts other than those of the memory are
-refused (``check_judge``).
+again next run).  A pair whose passage is not in the corpus gets
+``MISSING`` without a call (not saved: a later run with the passage judges
+it).  A judge or prompts other than those of the memory are refused
+(``check_judge``).  The memory is read once per run (``_memory_rows``).
 """
 
 import hashlib
@@ -94,12 +95,12 @@ DIFFERENT = "YES-DIFFERENT"
 # The labels of the fill variant: VALUE is a reply "YES-[value]".
 VALUE = "VALUE"
 RELEVANT_LABELS = ("YES-SAME", VALUE)
-# The label of a passage whose topic does not fit the fact (a web page
-# whose every pair has it is empty, ``select.page_sources``).
-UNRELATED_LABELS = ("NO-UNRELATED",)
 # The final label of a pair whose replies held no label MAX_REPLY_FAILURES
 # times (not relevant).
 NO_LABEL = "NO-LABEL"
+# The label of a pair whose passage is not in the corpus (not relevant, not
+# saved in the memory).
+MISSING = "MISSING"
 # A label in a reply, the longer ones first ("NO-UNRELATED" holds "RELATED").
 _LABEL_RE = re.compile(r"\b(YES-SAME|YES-DIFFERENT|NO-UNRELATED|NO-RELATED)\b")
 _NO_RE = re.compile(r"\b(NO-UNRELATED|NO-RELATED)\b")
@@ -208,11 +209,22 @@ class Judge:
         return label, value, reply or ""
 
 
+# The rows of a memory file as last read: (path, size, mtime) -> rows.
+_MEMORY_CACHE: Dict[Tuple[str, int, int], List[dict]] = {}
+
+
 def _memory_rows(paths: DatasetPaths) -> List[dict]:
+    """The rows of the memory, read once while the file is unchanged
+    (``check_judge`` and ``judge_pairs`` share them)."""
     if not paths.judgments.exists():
         return []
     drop_partial_line(paths.judgments)
-    return list(iter_jsonl(paths.judgments))
+    st = paths.judgments.stat()
+    key = (str(paths.judgments.resolve()), st.st_size, st.st_mtime_ns)
+    if key not in _MEMORY_CACHE:
+        _MEMORY_CACHE.clear()
+        _MEMORY_CACHE[key] = list(iter_jsonl(paths.judgments))
+    return _MEMORY_CACHE[key]
 
 
 def _read_memory(paths: DatasetPaths) -> Tuple[Dict[Tuple[str, str], str], Counter, Dict[Tuple[str, str], str]]:
@@ -257,9 +269,10 @@ def judge_pairs(gc: GoldPassagesConfig, paths: DatasetPaths, pairs: List[Tuple[d
                 values: Optional[Dict[Tuple[str, str], str]] = None) -> Dict[Tuple[str, str], Optional[str]]:
     """The label of every (fact, doc id) pair of *pairs*, by
     ``(fact_key, doc_id)``: the memory's, the judge's for the others (added
-    to the memory); None for a pair not labelled yet (a failed call, a
-    reply without a label before the last allowed one: asked again next
-    run) or whose passage is not in the corpus.  *judge*: None, a
+    to the memory); ``MISSING`` for a pair whose passage is not in the
+    corpus; None for a pair not labelled yet (a failed call, a reply
+    without a label before the last allowed one: asked again next run).
+    *judge*: None, a
     ``Judge`` for ``gold_passages.model``; *texts*: doc ids -> passages;
     *values*: a dict that gets the extracted value of each pair of *pairs*
     labelled ``VALUE``."""
@@ -279,7 +292,8 @@ def judge_pairs(gc: GoldPassagesConfig, paths: DatasetPaths, pairs: List[Tuple[d
     passages = texts({doc_id for _, doc_id in todo})
     missing = sorted({doc_id for _, doc_id in todo if doc_id not in passages})
     if missing:
-        log.warning("%d passages not in the corpus (e.g. %s): their pairs stay unjudged", len(missing), missing[:3])
+        print(f"[judge] {len(missing)} passages not in the corpus (e.g. {missing[:3]}): their pairs are "
+              f"{MISSING} (not relevant)")
     judge = judge or Judge(gc.model, gc.max_tokens)
 
     def one(key: Tuple[str, str]) -> Tuple[Tuple[str, str], Optional[str], Optional[str], Optional[str]]:
@@ -290,7 +304,7 @@ def judge_pairs(gc: GoldPassagesConfig, paths: DatasetPaths, pairs: List[Tuple[d
             return key, None, None, None
 
     asked = [k for k in todo if k[1] in passages]
-    out.update({k: None for k in todo if k[1] not in passages})
+    out.update({k: MISSING for k in todo if k[1] not in passages})
     paths.judgments.parent.mkdir(parents=True, exist_ok=True)
     pool = ThreadPoolExecutor(max_workers=max(1, gc.workers))
     prompt = judge_prompt_hash()

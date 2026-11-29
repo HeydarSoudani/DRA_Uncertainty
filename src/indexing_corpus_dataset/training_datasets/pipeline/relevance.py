@@ -39,9 +39,9 @@ from ..annotation import facts as annotation_facts
 from ..annotation import rows as annotation_rows
 from ..config import BuildConfig, DatasetPaths
 from ..gold_passages.facts import check_fact_writer
+from ..gold_passages.judge import check_judge, require_judge_key
 from ..gold_passages.select import chunk_window
 from ..llm import require_api_key
-from ..gold_passages.judge import check_judge, require_judge_key
 from .splits import check_shares, split_rows
 from .stats import drop_stats, processed_ids, question_stats, write_dropped, write_stats
 
@@ -168,7 +168,9 @@ def _phases(cfg: BuildConfig, dataset, paths: DatasetPaths, n_todo: int) -> None
                  f"first {chunk_window(paths, dataset.CHUNK_WINDOW, dataset.WINDOW_QUANTILE)} passages of each "
                  "page" + (f", the p{round(dataset.WINDOW_QUANTILE * 100)} page length" if dataset.CHUNK_WINDOW is None
                            else "")
-                 + "; a Wikipedia page without a relevant one: its first passage)")
+                 + "; a Wikipedia page without a relevant one: its first passage"
+                 + (f"; dropped: no judged page, or under {dataset.MIN_VERIFIED_SHARE:.0%} of the pages verified"
+                    if getattr(dataset, "MIN_VERIFIED_SHARE", None) is not None else "") + ")")
     steps.append("rows, split and files")
     print(f"[relevance] {name}: {n_todo} new questions; phases: " + " -> ".join(steps))
 

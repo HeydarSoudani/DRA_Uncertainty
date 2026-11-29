@@ -14,7 +14,9 @@ module per stage, imported when the stage runs:
                 the judge reads (its first ones) or None, with
                 ``WINDOW_QUANTILE`` the quantile of the passages per gold
                 page that sets them (None without a judge,
-                ``gold_passages/select.chunk_window``)
+                ``gold_passages/select.chunk_window``);
+                ``MIN_VERIFIED_SHARE`` (optional) the pages rule of a
+                judged dataset (``gold_passages/select.pages_check``)
 
 A new dataset is a package with these modules, listed in ``DATASETS`` and
 in ``layout.BUILT_DATASETS`` (its folders and corpus)."""

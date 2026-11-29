@@ -5,10 +5,11 @@ facts of each query (their statements, passages and values; TRQA's
 members, property and aggregation) are in its line of the annotations file
 (``facts.py``).  The rows hold no beliefs: the belief model makes its gold
 beliefs when it first needs them, as at inference
-(``belief_model_component/init``): from the question (infoseek_hard,
-webshaper, frames: multi-clue), or, for a multi-member query (trqa_val),
-from its members (``init/trqa_gold.py``, the row with its annotation
-line, ``facts.member_rows``).
+(``belief_model_component/init``), as the dataset's ``gold_beliefs``
+(``layout.DATASET_SPECS``) says: from the question (infoseek_hard,
+webshaper: multi-clue), or, for a multi-member query (trqa_val), from its
+members (``init/trqa_gold.py``, the row with its annotation line,
+``facts.member_rows``); frames (multi-hop, ``annotation``) gets none yet.
 
 Every row has the same keys, whatever the source; what the source does not
 state is an empty value (``[]``), never a missing key.
@@ -65,8 +66,8 @@ def check(rows: List[dict]) -> None:
 
 
 def write(path: Path, rows: List[dict]) -> None:
-    """Write the rows of the dataset (``check``ed)."""
-    check(rows)
+    """Write the rows of the dataset (``check``ed by the caller before the
+    split, ``pipeline/relevance.finish``)."""
     write_jsonl(path, rows)
 
 
