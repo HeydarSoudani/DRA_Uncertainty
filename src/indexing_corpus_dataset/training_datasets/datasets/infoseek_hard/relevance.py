@@ -21,7 +21,7 @@ corpus_wiki, InfoSeek's wiki-25-512, ``features.page_chunks``).
 A question with a claim the judge gave no label yet stays unprocessed and
 is taken first by the next run.  The split: ``pipeline/relevance.finish``
 (no belief texts: the belief model writes the gold beliefs from the
-facts, ``belief_model_component/init/fact_gold.py``).
+facts, ``uncertainty_quantification/methods/belief_model/init/fact_gold.py``).
 """
 
 from typing import List

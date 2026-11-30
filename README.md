@@ -13,7 +13,7 @@ The project has two parts:
 
 | Part | What it does | README |
 |---|---|---|
-| Inference | runs an agent on a dataset and saves its trajectories (`--stage generate`), runs the belief model over them (`--stage belief`), and evaluates retrieval, answers or reports, the belief and the trajectory | [experiments/inference/README.md](experiments/inference/README.md) |
+| Inference | runs an agent on a dataset and saves its trajectories (`--stage generate`), runs uncertainty quantification methods over them (`--stage uq`: the belief model, the verbal confidence, ...), and evaluates retrieval, answers or reports, each method's uncertainty, the belief and the trajectory | [experiments/inference/README.md](experiments/inference/README.md) |
 | Training | trains the belief model with the agent frozen: training datasets, teacher runs, SFT, then RL | [experiments/training/README.md](experiments/training/README.md) |
 
 ## Supported agents, datasets and retrievers
@@ -39,9 +39,10 @@ src/
 ├── deep_research_agents/     agents and their prompts
 ├── searcher_component/       retrievers, rerankers, fusion
 ├── reasoner_component/       LLM generators (API, vLLM) + vLLM servers
-├── pipeline/                 wiring of agent, searcher and belief model; multi-GPU workers
-├── belief_model_component/   beliefs, belief state, signals, judges
-├── belief_model_training/    teacher runs, filtering, SFT and RL of the belief model
+├── pipeline/                 wiring of agent, searcher and the uq methods; multi-GPU workers
+├── uncertainty_quantification/  uncertainty methods (registry UQ_METHODS): methods/belief_model/ (beliefs,
+│                             belief state, signals, judges), methods/verbal/; shared/ (the saved run)
+├── belief_model_training/    teacher runs, filtering, SFT and RL of the belief model (not yet adapted to the uq stage)
 ├── evaluation/               scoring of a run, one package per metrics.md group
 ├── indexing_corpus_dataset/  dataset download and index building
 └── utils/                    shared leaf helpers (imports no other package): paths, models, documents,

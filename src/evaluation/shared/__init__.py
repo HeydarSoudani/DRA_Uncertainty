@@ -1,6 +1,6 @@
 """What every evaluation group uses.
 
-    result     Row, Section, GroupResult, NO_MODEL: what an evaluator returns
+    result     Row, Section, GroupResult, NO_RUN: what an evaluator returns
     context    EvalSetup (what evaluators are built from), EvalContext (what they read)
     files      the eval/ files: metrics.md, per_query.csv, their paths and readers
     log        the terminal block and the helpers the groups' log lines use

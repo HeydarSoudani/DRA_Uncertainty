@@ -5,7 +5,7 @@ GPUs are named by their real ids (``CUDA_VISIBLE_DEVICES`` / ``nvidia-smi
 -i`` values; ``--gpu-ids`` too), never by their position among the visible
 ones: with ``CUDA_VISIBLE_DEVICES=2,3`` the first GPU is ``"2"``.
 
-The belief and eval stages use no GPU (they run on a CPU machine), so
+The uq and eval stages use no GPU (they run on a CPU machine), so
 nothing here is called for them.
 """
 
@@ -161,7 +161,7 @@ def offload_encoder(retriever) -> None:
 def release_gpus(vllm_manager, total_gpus_on_machine: int, visible_before: Optional[str]) -> None:
     """Return the GPU memory to CUDA, restore ``CUDA_VISIBLE_DEVICES`` as it
     was before :func:`plan_generate_workers`, then stop the vLLM servers and
-    check every GPU of the run is free (the next stage, e.g. a vLLM belief
+    check every GPU of the run is free (the next stage, e.g. a vLLM-served uq
     model, sees the GPUs as the run started with them).
 
     The caller drops every reference to a GPU-resident object (agent,

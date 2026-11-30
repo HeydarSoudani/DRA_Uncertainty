@@ -1,21 +1,20 @@
-"""Uncertainty evaluation: the ``uncertainty`` group of ``metrics.md``.
+"""Uncertainty evaluation: the ``uncertainty`` group of ``metrics.md``, once
+per uq run (``uq/{run}/``).
 
-    verbal.py    VerbalConfidenceEvaluator: the agent's verbal confidence vs
-                 correctness (AUROC, Brier); QA, once per run
-    qa.py        UncertaintyEvaluator: the belief rule-based score and the
-                 belief LLM score (s_T) vs correctness (AUROC, Brier); QA,
-                 once per belief model
-    report.py    ReportUncertaintyEvaluator: a report's s_T vs its nugget
-                 coverage (Kendall's tau-b, Brier); reports, once per belief model
-    metrics.py   metric names and the log lines
+    qa.py        UncertaintyEvaluator: the run's scores (its method's
+                 ``UQMethod.scores``: e.g. the verbal confidence, the belief
+                 rule-based score and LLM score) vs correctness (AUROC,
+                 Brier); QA
+    report.py    ReportUncertaintyEvaluator: a report's score (the method's
+                 ``report_field``, the belief model's s_T) vs its nugget
+                 coverage (Kendall's tau-b, Brier); reports
+    metrics.py   metric names and the log line
 
 Every score here is read against the generation group's output (the answer
 verdicts or the Auto-ARGUE records), never judged again.
 """
 
-from .qa import UncertaintyEvaluator, belief_scores
+from .qa import UncertaintyEvaluator, uq_scores
 from .report import ReportUncertaintyEvaluator, report_scores
-from .verbal import VerbalConfidenceEvaluator, verbal_confidence_scores
 
-__all__ = ["ReportUncertaintyEvaluator", "UncertaintyEvaluator", "VerbalConfidenceEvaluator",
-           "belief_scores", "report_scores", "verbal_confidence_scores"]
+__all__ = ["ReportUncertaintyEvaluator", "UncertaintyEvaluator", "report_scores", "uq_scores"]

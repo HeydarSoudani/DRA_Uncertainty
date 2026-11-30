@@ -14,7 +14,7 @@ from utils.documents import doc_id as _doc_id, unique_docs
 from .core.types import Belief
 from .init.sources import BeliefSource
 from .eval_signals.retrieval_gain import RetrievalGainSignal
-from .text.agent_turn import split_answer_turn
+from uncertainty_quantification.shared.agent_turn import split_answer_turn
 from .update.final_score import LLMFinalScorer
 from .update.signal import BeliefUpdateSignal
 from .update.updater import LLMBeliefUpdater
@@ -137,7 +137,7 @@ class BeliefModel:
         return {k: now[k] - self._tokens_at_reset[k] for k in now}
 
     def finish(self, answer_turn: Optional[str]) -> None:
-        """Read the agent's answer turn (``text.agent_turn.agent_turn_text``
+        """Read the agent's answer turn (``uncertainty_quantification.shared.agent_turn.agent_turn_text``
         with the answer), in two calls on a short-answer query.  First the
         final belief update on its reasoning, the final answer left out
         (``final_update``; labelled "t<last step + 1>", with the turns still
@@ -155,7 +155,7 @@ class BeliefModel:
 
     def finish_answer(self, reasoning: str, answer: Optional[str]) -> None:
         """``finish`` on the answer turn's *reasoning* and the final
-        *answer* given apart (the belief stage: no parsing of a joined
+        *answer* given apart (the uq stage: no parsing of a joined
         turn).  Nothing without an answer."""
         if not self._tracks_state or not answer or not answer.strip():
             return
@@ -171,7 +171,7 @@ class BeliefModel:
         self._step = step
         if update["called"] and update["reply"] is None:
             # The call raised before any reply (API, server): no final
-            # record; the belief stage reruns the query.
+            # record; the uq stage reruns the query.
             return
         self.final = self._score_final(step, answer)
 
@@ -255,7 +255,7 @@ class BeliefModel:
             iter_num: The agent's own iteration number (saved as
                 ``agent_iteration``).
             agent_turn: The agent's turn of the iteration
-                (``text.agent_turn.agent_turn_text``); the turn observations are
+                (``uncertainty_quantification.shared.agent_turn.agent_turn_text``); the turn observations are
                 read from it.  None: no turn to read.
         """
         self._step += 1

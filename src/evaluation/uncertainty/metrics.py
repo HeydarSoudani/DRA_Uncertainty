@@ -7,21 +7,18 @@ from ..shared.result import Row
 
 GROUP = "uncertainty"
 
-#: The score of a judged query without a stated verbal confidence
-#: (``verbal.py``): unknown, neither confident nor unconfident.
-MISSING_CONFIDENCE = 0.5
-
-# Scores (each has an AUROC and a Brier row).
-VERBAL = "verbal"
-RULE_BASED = "belief rule-based"
-LLM_SCORE = "belief LLM score"
-
-VERBAL_MISSING = f"verbal: missing (scored {MISSING_CONFIDENCE:g})"
+# A score's rows are named by its label (``UQMethod.scores``, e.g. "verbal",
+# "belief LLM score"): see the functions below.
 
 # Report targets s_T is compared with (``report.py``).
 QUERIES_SCORED = "queries scored"
 COVERAGE = "nugget coverage"
 COVERAGE_WEIGHTED = "nugget coverage (weighted)"
+
+
+def missing_row(score: str, value: float) -> str:
+    """``"{score}: missing (scored {value})"``: the judged queries without the score."""
+    return f"{score}: missing (scored {value:g})"
 
 
 def auroc_row(score: str) -> str:
@@ -44,25 +41,26 @@ def brier_vs(target: str) -> str:
     return f"s_T Brier vs {target}"
 
 
-def log_line(rows: List[Row]) -> Optional[str]:
-    """The verbal confidence line of the generation; None without it."""
-    if not get(rows, GROUP, auroc_row(VERBAL)):
-        return None
-    return (f"uncertainty  verbal AUROC {ci(rows, GROUP, auroc_row(VERBAL))}"
-            f" Brier {val(rows, GROUP, brier_row(VERBAL))}"
-            f" (n {n(rows, GROUP, auroc_row(VERBAL))},"
-            f" missing {val(rows, GROUP, VERBAL_MISSING)})")
+def _scores(rows: List[Row]) -> List[str]:
+    """The labels of the scores with an AUROC row, in row order."""
+    suffix = auroc_row("")
+    return [r.metric[:-len(suffix)] for r in rows if r.group == GROUP and r.metric.endswith(suffix)]
 
 
-def model_log_line(rows: List[Row]) -> Optional[str]:
-    """A belief model's line: the rule-based and LLM scores (QA), or s_T
-    against nugget coverage (reports); None without either."""
-    if get(rows, GROUP, auroc_row(LLM_SCORE)):
-        return (f"uncertainty  rule-based AUROC {ci(rows, GROUP, auroc_row(RULE_BASED))}"
-                f" Brier {val(rows, GROUP, brier_row(RULE_BASED))}"
-                f" | LLM score AUROC {ci(rows, GROUP, auroc_row(LLM_SCORE))}"
-                f" Brier {val(rows, GROUP, brier_row(LLM_SCORE))}"
-                f" (n {n(rows, GROUP, auroc_row(LLM_SCORE))})")
+def run_log_line(rows: List[Row]) -> Optional[str]:
+    """A uq run's line: each score's AUROC and Brier (QA; with the missing
+    count of a score that has one), or s_T against nugget coverage
+    (reports); None without either."""
+    labels = _scores(rows)
+    if labels:
+        parts = []
+        for label in labels:
+            missing = next((r for r in rows if r.group == GROUP and r.metric.startswith(f"{label}: missing")), None)
+            parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}"
+                         f" Brier {val(rows, GROUP, brier_row(label))}"
+                         f" (n {n(rows, GROUP, auroc_row(label))}"
+                         + (f", missing {val(rows, GROUP, missing.metric)}" if missing else "") + ")")
+        return "uncertainty  " + " | ".join(parts)
     if get(rows, GROUP, tau_vs(COVERAGE)):
         return (f"uncertainty  s_T tau-b vs coverage {ci(rows, GROUP, tau_vs(COVERAGE))}"
                 f" Brier {val(rows, GROUP, brier_vs(COVERAGE))}"

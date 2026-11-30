@@ -32,7 +32,7 @@ def quiet_logging() -> None:
     the component packages' and utils loggers at ERROR (their modules log
     under ``__name__``), no HF/datasets progress bars."""
     for name in ("deep_research_agents", "searcher_component", "reasoner_component",
-                 "belief_model_component", "utils"):
+                 "uncertainty_quantification", "utils"):
         logging.getLogger(name).setLevel(logging.ERROR)
     # The retriever's from_pretrained() draws a 398-step "Loading weights"
     # tqdm bar per process.  Under sbatch stdout is not a TTY, so every

@@ -1,11 +1,9 @@
-"""A query's saved run as the belief model reads it.
+"""A query's saved run as the uncertainty quantification methods read it.
 
 The generate stage saves each query's trajectory (``trajectory/{qid}.jsonl``)
-and generation (``generation/{qid}.md``).  The belief stage
-(``pipeline.belief_stage``) and the belief training
-(``belief_model_training.shared.runs``) read them back with
-:func:`read_saved_query`, which gives, per query, what the agent's turns
-showed:
+and generation (``generation/{qid}.md``).  The uq stage
+(``pipeline.uq_stage``) reads them back with :func:`read_saved_query`, which
+gives, per query, what the agent's turns showed:
 
 * per search iteration (the trajectory lines that share a ``search_step``,
   ``BasicAgent._record_iteration``): its queries, the documents it showed
@@ -17,9 +15,9 @@ showed:
 * the answer turn (``answer_turn``): the reasoning after the last search and
   the generation as the agent returned it (the meta line's
   ``agent_generation``; ``generation/{qid}.md`` has the References section
-  the pipeline appends, and its docid citations renumbered).  The final
-  update reads the reasoning (``answer_reasoning``; none for
-  :data:`NO_TURN_AGENTS`) and the final scorer the generation, passed apart
+  the pipeline appends, and its docid citations renumbered).  The belief
+  model's final update reads the reasoning (``answer_reasoning``; none for
+  :data:`NO_TURN_AGENTS`) and its final scorer the generation, passed apart
   (``BeliefModel.finish_answer``).
 """
 
@@ -31,8 +29,8 @@ from utils.run_files.trajectory import read_trajectory
 
 from .agent_turn import agent_turn_text, answer_reasoning, answer_turn
 
-#: Agents that passed no turn to the belief model (their reasoning is a
-#: plan or a section, not a turn on the search results).
+#: Agents whose turns are not read (their reasoning is a plan or a section,
+#: not a turn on the search results).
 NO_TURN_AGENTS = ("cpm_report",)
 
 #: Retrievers that return a stored document with its first line as the
@@ -53,7 +51,7 @@ class SearchIteration:
 
 @dataclass
 class SavedQuery:
-    """What the belief model reads of one query's saved run."""
+    """What an uncertainty method reads of one query's saved run."""
     qid: str
     question: str
     iterations: List[SearchIteration]
@@ -83,7 +81,7 @@ def corpus_doc(doc_id: str, contents: str, retriever_name: str) -> Dict[str, Any
 
 
 def read_saved_query(run_dir: Path, qid: str, policy_model: str) -> Optional[SavedQuery]:
-    """The belief model's input of one query (see the module docstring), or
+    """The saved run of one query (see the module docstring), or
     None when its trajectory is not finished (no meta line).  A trajectory
     written before the stages (no ``agent_generation`` in its meta line)
     raises ValueError: its search iterations are not marked."""

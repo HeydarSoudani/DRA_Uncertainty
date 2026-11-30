@@ -23,7 +23,7 @@ first line) of its first document in trqa_test's corpus
 qrels are TRQA's.  No corpus and no index of its own: the dataset searches
 trqa_test's (``layout._CORPUS_OF``).  No LLM call: the gold belief texts are made
 by the belief model when it first needs them (stage teacher,
-``belief_model_component/init/trqa_gold.py``, as trqa_test's at inference).
+``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``, as trqa_test's at inference).
 The split: ``pipeline/relevance.finish``.
 """
 

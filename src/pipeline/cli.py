@@ -64,10 +64,12 @@ FILE_BACKED_DEFAULTS = {
     "max_extend_steps": 5,
     "hard_mode": True,
     "max_passage_tokens": MAX_PASSAGE_TOKENS,
-    # Belief model (the belief stage; the model itself is --belief-model)
+    # Uncertainty quantification (the uq stage; the methods are --uq-method,
+    # their LLM --uq-model)
+    "uq_workers": 8,
+    # The belief model method's settings
     "max_beliefs": None,
     "belief_source": "gold",
-    "belief_workers": 8,
     # Evaluation
     "judge_model": "openrouter/qwen/qwen3-32b",
     # Execution & output
@@ -190,11 +192,12 @@ def assemble_pipeline_kwargs(args, llm_client, retriever, workers: int, verbose:
     pipeline_kwargs["hard_mode"] = args.hard_mode
     pipeline_kwargs["max_passage_tokens"] = args.max_passage_tokens
 
-    pipeline_kwargs["belief_model"] = args.belief_model
-    pipeline_kwargs["belief_model_name"] = args.belief_model_name
+    pipeline_kwargs["uq_methods"] = args.uq_methods
+    pipeline_kwargs["uq_model"] = args.uq_model
+    pipeline_kwargs["uq_model_name"] = args.uq_model_name
+    pipeline_kwargs["uq_workers"] = args.uq_workers
     pipeline_kwargs["max_beliefs"] = args.max_beliefs
     pipeline_kwargs["belief_source"] = args.belief_source
-    pipeline_kwargs["belief_workers"] = args.belief_workers
 
     # Keys named as the CLI args: a worker rebuilds its LLM client and
     # retriever with setup_llm / setup_retriever_from_args on this dict.

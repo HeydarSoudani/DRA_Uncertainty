@@ -2,7 +2,7 @@
 
 This is the layer that assembles the component packages
 (``deep_research_agents``, ``searcher_component``, ``reasoner_component``,
-``belief_model_component``, ``evaluation``) into a run; the components never
+``uncertainty_quantification``, ``evaluation``) into a run; the components never
 import each other through it, and ``utils`` stays below it.  Its entry point
 is ``experiments/inference/dra_inference.py`` (the CLI); the belief training
 runs that script as a child process.
@@ -13,8 +13,8 @@ Modules:
     runner          run_pipeline: the stages of --stage, then the evaluation
     generate_stage  the agent on the queries, sequential or one process per GPU
     workers         run_query (one query, its files saved) and the GPU workers
-    belief_stage    the belief model over the saved trajectories
-    factories       retriever, rerankers, search tool, agent, belief model
+    uq_stage        the uncertainty methods (--uq-method) over the saved trajectories
+    factories       retriever, rerankers, search tool, agent
     resources       the generate stage's GPUs: worker plan, vLLM start, release
     logging_setup   the --quiet logging of a process
     cli             the CLI's run config (dra_inference.yaml), dataset defaults

@@ -49,11 +49,11 @@ POLICY_MODEL_TO_LLM: Dict[str, str] = {
 }
 
 
-# CLI --belief-model value → the LLM of the belief model's calls (belief init,
+# CLI --uq-model value → the LLM of the uq methods' calls (the belief model: belief init,
 # belief update, final score); the models differ in size (the belief model
 # size study), all run with the same prompts and settings.  The full id is
 # what the belief bank and run_config.json record.  A "vllm/<HF name>" LLM is
-# served locally by the belief stage (reasoner_component.vllm_server.serve, its spec
+# served locally by the uq stage (reasoner_component.vllm_server.serve, its spec
 # in reasoner_component/vllm_server/registry.py; needs a GPU); the others go through OpenRouter.
 #
 # The trained belief models (experiments/training/train_belief_model.py) are
@@ -97,7 +97,7 @@ DEFAULT_BELIEF_MODEL = "qwen3.6_27b"
 # precision, so every call of a model runs the same weights.  qwen3.5-9b:
 # bf16, as the local qwen3.5_4b (its fp8 and fp4 hosts left out); qwen3.6-27b:
 # fp8, the only precision its hosts state (2026-11-18).  Recorded in the run's
-# belief_models entry; a changed pin makes that model's beliefs again.
+# uq_methods entry; a changed pin makes that run's files again.
 BELIEF_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
     "openrouter/qwen/qwen3.5-9b":  {"quantizations": ["bf16"]},
     "openrouter/qwen/qwen3.6-27b": {"quantizations": ["fp8"]},

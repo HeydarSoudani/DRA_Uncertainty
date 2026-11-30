@@ -1,91 +1,104 @@
-"""A belief model's certainty against the correctness of the agent's answer:
-does it rank correct answers above wrong ones, and is it calibrated?
+"""A uq run's confidence against the correctness of the agent's answer: does
+it rank correct answers above wrong ones, and is it calibrated?
 
-QA datasets, once per belief model.  Per query: y is the correctness of the
-final answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``; a
-judge error leaves the query out); the scores:
+QA datasets, once per uq run.  Per query: y is the correctness of the final
+answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``; a judge
+error leaves the query out); the scores are those the run's method declares
+(``UQMethod.scores``), read from each query's final line:
 
-    belief rule-based   the fixed function of the final beliefs' statuses
-                        (``certainty_formula``: the mean status probability)
-    belief LLM score    the belief model's final scorer, s_T (``certainty``
-                        of the ``final`` line), the headline; only when the
-                        scorer ran (``final_score`` set)
+    belief_model   belief rule-based (the fixed function of the final
+                   beliefs' statuses, ``certainty_formula``) and the belief
+                   LLM score (the final scorer's s_T, ``certainty``, only
+                   when the scorer ran), the headline
+    verbal         the agent's stated confidence (``confidence``); a query
+                   without one is scored 0.5 (``Score.missing``) and counted
 
-Both are measured on the queries with y and the LLM score; the rule-based
-score on those of them where it has a value, with its own n.  The queries
-left out are logged.
+Every score is measured on the judged queries with the headline score (a
+score with ``missing`` has one for every query); a score without
+``missing`` on those of them where it has a value, with its own n.  The
+queries left out are logged.
 
-Rows (``uncertainty`` group), per score: ``{score} AUROC`` (bootstrap CI over
-queries) and ``{score} Brier``.  Per query: ``belief_llm_score``,
-``belief_llm_score_label``, ``belief_rule_based``.  No LLM call.  The
-baseline, the agent's verbal confidence, is ``verbal.py``.
+Rows (``uncertainty`` group), per score: ``{label}: missing (scored m)``
+(a score with ``missing``), ``{label} AUROC`` (bootstrap CI over queries)
+and ``{label} Brier``.  Per query: each score's column (the raw value,
+blank when missing) and its ``_label`` column when it has one.  No LLM call.
 """
 
 import logging
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from ..shared.context import BELIEF_MODEL, EvalContext, EvalSetup
+from ..shared.context import UQ_RUN, EvalContext, EvalSetup
 from ..shared.measures import auroc, bootstrap_ci, brier
 from ..shared.result import GroupResult
 from . import metrics as m
 
 logger = logging.getLogger(__name__)
 
-#: The scores, in report order: (row name, per-query column, the final line's field).
-SCORES = ((m.RULE_BASED, "belief_rule_based", "certainty_formula"),
-          (m.LLM_SCORE, "belief_llm_score", "certainty"))
-#: The headline score (the queries scored are those with it).
-HEADLINE = "belief_llm_score"
+
+def _value(final: Dict[str, Any], score) -> Optional[float]:
+    """The raw value of *score* in a *final* line: None without it, or when
+    its ``requires`` field is not set."""
+    if score.requires is not None and final.get(score.requires) is None:
+        return None
+    return final.get(score.field)
 
 
-def belief_scores(finals: Dict[str, Optional[Dict[str, Any]]],
-                  accuracy_per_query: List[Dict[str, Any]]) -> GroupResult:
-    """The rows and per-query values from the accuracy records (``correct``,
-    ``judge_error``) and each query's ``final`` belief line (*finals*, by
-    query id); empty without any LLM score."""
+def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
+              scores: Sequence[Any], headline: Any) -> GroupResult:
+    """The rows and per-query values of *scores* (``UQMethod.scores``) from
+    the accuracy records (``correct``, ``judge_error``) and each query's
+    final line (*finals*, by query id); empty when no query has the
+    *headline* score."""
     per_query: Dict[str, Dict[str, Any]] = {}
+    effective: Dict[str, Dict[str, Optional[float]]] = {}
     for rec in accuracy_per_query:
         qid = rec["query_id"]
         final = finals.get(qid) or {}
-        row = {
-            "y": None if rec.get("judge_error") else int(bool(rec.get("correct"))),
-            "belief_llm_score_label": final.get("certainty_label"),
-        }
-        has_scorer = final.get("final_score") is not None
-        for _, column, fld in SCORES:
-            row[column] = final.get(fld) if (has_scorer or column != HEADLINE) else None
+        row: Dict[str, Any] = {}
+        eff: Dict[str, Optional[float]] = {}
+        for s in scores:
+            raw = _value(final, s)
+            row[s.column] = raw
+            if s.label_field:
+                row[f"{s.column}_label"] = final.get(s.label_field)
+            eff[s.column] = raw if raw is not None else (s.missing if qid in finals else None)
         per_query[qid] = row
-    if not any(r[HEADLINE] is not None for r in per_query.values()):
+        effective[qid] = {"y": None if rec.get("judge_error") else int(bool(rec.get("correct"))), **eff}
+    if not any(r[headline.column] is not None for r in per_query.values()):
         return GroupResult()
 
-    judged = [r for r in per_query.values() if r["y"] is not None]
-    common = [r for r in judged if r[HEADLINE] is not None]
-    left_out = {"judge error": len(per_query) - len(judged), "no LLM score": len(judged) - len(common)}
+    judged = [r for r in effective.values() if r["y"] is not None]
+    common = [r for r in judged if r[headline.column] is not None]
+    left_out = {"judge error": len(effective) - len(judged), "no headline score": len(judged) - len(common)}
     if any(left_out.values()):
-        logger.info("uncertainty evaluation: queries left out %s", left_out)
+        logger.info("uncertainty evaluation (%s): queries left out %s", headline.label, left_out)
 
-    def stat(fn, name):
+    def stat(fn, column):
         return lambda rs: fn(np.array([r["y"] for r in rs], dtype=float),
-                             np.array([r[name] for r in rs], dtype=float)) if rs else math.nan
+                             np.array([r[column] for r in rs], dtype=float)) if rs else math.nan
 
-    columns = ("belief_llm_score", "belief_llm_score_label", "belief_rule_based")
-    res = GroupResult(per_query={q: {c: r[c] for c in columns} for q, r in per_query.items()})
-    for name, column, _ in SCORES:
-        scored = [r for r in common if r[column] is not None]
-        res.add(m.GROUP, m.auroc_row(name), stat(auroc, column)(scored),
-                *bootstrap_ci(scored, stat(auroc, column)), len(scored))
-        res.add(m.GROUP, m.brier_row(name), stat(brier, column)(scored), n=len(scored))
+    res = GroupResult(per_query=per_query)
+    for s in scores:
+        scored = [r for r in common if r[s.column] is not None]
+        if s.missing is not None:
+            missing = sum(1 for qid, r in effective.items() if r["y"] is not None and r[headline.column] is not None
+                          and per_query[qid][s.column] is None)
+            res.add(m.GROUP, m.missing_row(s.label, s.missing), missing, n=len(scored))
+        res.add(m.GROUP, m.auroc_row(s.label), stat(auroc, s.column)(scored),
+                *bootstrap_ci(scored, stat(auroc, s.column)), len(scored))
+        res.add(m.GROUP, m.brier_row(s.label), stat(brier, s.column)(scored), n=len(scored))
     return res
 
 
 class UncertaintyEvaluator:
-    """:func:`belief_scores` of each belief model; QA datasets whose answers are scored."""
+    """:func:`uq_scores` of each uq run; QA datasets whose answers are scored."""
 
     name = "uncertainty"
-    scope = BELIEF_MODEL
+    scope = UQ_RUN
+    methods = None
     provides = None
 
     @classmethod
@@ -93,6 +106,6 @@ class UncertaintyEvaluator:
         return cls() if setup.task == "qa" and setup.has_accuracy else None
 
     def evaluate(self, ctx: EvalContext) -> GroupResult:
-        if not ctx.accuracy:
+        if not ctx.accuracy or ctx.method is None or not ctx.method.scores:
             return GroupResult()
-        return belief_scores(ctx.finals, ctx.accuracy["per_query"])
+        return uq_scores(ctx.finals, ctx.accuracy["per_query"], ctx.method.scores, ctx.method.headline())

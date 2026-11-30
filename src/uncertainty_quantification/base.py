@@ -1,0 +1,183 @@
+"""The contract every uncertainty quantification method meets.
+
+A method scores one finished generation of a run: it reads each query's
+saved run (``shared.read_saved_query``; no agent, no retrieval) and returns
+a confidence that the agent's answer is correct, with whatever records it
+keeps.  The uq stage (``pipeline.uq_stage``) runs it and saves its files;
+the evaluation scores them.  A method is:
+
+* a :class:`UQMethod` subclass, registered by its ``name`` in
+  ``uncertainty_quantification.UQ_METHODS``: its class attributes say what
+  it needs (an LLM, the documents' text, the tasks it applies to), the
+  schema of its files and which fields of its final line are scores
+  (:class:`Score`); an instance is built per stage from a
+  :class:`UQContext` and gives the settings recorded in ``run_config.json``,
+  an optional batch step before the queries (``prepare``) and an optional
+  server (``serve``);
+* a :class:`UQScorer` per worker thread (``new_scorer``), whose ``score``
+  turns one saved query into a :class:`UQOutput`.
+
+The files: ``uq/{run}/{qid}.jsonl`` (``utils.run_files.uq``), *run* being
+``{method}/{model}`` for a method calling an LLM and ``{method}`` for one
+calling none (:meth:`UQMethod.run_name`).
+"""
+
+import contextlib
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, ClassVar, ContextManager, Dict, List, Optional, Tuple
+
+from .shared.saved_query import SavedQuery
+
+#: The documents of a search iteration by id, shaped as the run's retriever
+#: returns them (``shared.corpus_doc``); given to a method that reads them.
+DocsOf = Callable[[List[str]], List[Dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class Score:
+    """One score a method's final line carries, as the evaluation reads it.
+
+    Attributes:
+        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} Brier``).
+        column:      Its per-query column (``per_query.csv``, prefixed with the run).
+        field:       The final line's field holding it, in [0, 1].
+        headline:    The method's main score: the queries scored are those
+                     with it (one per method).
+        requires:    A final-line field that must be set for the score to
+                     count (e.g. the belief model's ``final_score``: the
+                     scorer ran); None: none.
+        missing:     The value of a query without the score (counted in a
+                     ``{label}: missing`` row); None: such a query is left out.
+        label_field: A final-line field copied to the per-query column
+                     ``{column}_label`` (e.g. the WEP of the score); None: none.
+    """
+    label: str
+    column: str
+    field: str
+    headline: bool = False
+    requires: Optional[str] = None
+    missing: Optional[float] = None
+    label_field: Optional[str] = None
+
+
+@dataclass
+class UQContext:
+    """What a method of one uq stage is built from.
+
+    Attributes:
+        dataset, split: The run's dataset and file-level split.
+        run_dir:        The generation's run directory.
+        run_config:     Its saved ``run_config.json`` (the agent, searcher
+                        and dataset sections of the generate stage).
+        qrels:          Thresholded relevance judgements of the split.
+        corpus_path:    The run's corpus (the documents' text by id).
+        data_path:      The dataset directory.
+        uq_model:       The LLM of the method's calls (its full id), None
+                        for a method calling none.
+        uq_model_name:  Its short ``--uq-model`` name (the run's folder).
+        workers:        Queries run at once (``--uq-workers``).
+        verbose:        Print each query's output.
+        options:        The method-specific CLI settings (e.g. the belief
+                        model's ``belief_source`` and ``max_beliefs``).
+    """
+    dataset: str
+    split: str
+    run_dir: Path
+    run_config: Dict[str, Any]
+    qrels: Dict[str, Dict[str, int]]
+    corpus_path: str
+    data_path: Optional[str]
+    uq_model: Optional[str]
+    uq_model_name: Optional[str]
+    workers: int = 1
+    verbose: bool = False
+    options: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class UQOutput:
+    """One query's output: the lines of its file (``utils.run_files.uq``),
+    its readable view (None: none) and ``failed``: what failed for a reason
+    other than the method's own reply (an API error, an exception); the
+    query is then not saved and the next uq stage runs it again."""
+    meta: Dict[str, Any] = field(default_factory=dict)
+    steps: List[Dict[str, Any]] = field(default_factory=list)
+    final: Optional[Dict[str, Any]] = None
+    md: Optional[str] = None
+    failed: Optional[str] = None
+
+
+class UQScorer(ABC):
+    """Scores queries one at a time; one per worker thread (its own client)."""
+
+    @abstractmethod
+    def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
+              progress: Callable[[str], None]) -> UQOutput:
+        """The output of one saved query.  *docs_of* is None unless the
+        method reads documents; *progress* takes a short status (the step
+        being run)."""
+
+
+class UQMethod(ABC):
+    """An uncertainty quantification method (see the module docstring)."""
+
+    #: Its registry name (``--uq-method``), the first part of its run name.
+    name: ClassVar[str]
+    #: One line for the CLI help.
+    description: ClassVar[str] = ""
+    #: The tasks of the datasets it applies to (``layout.DATASET_SPECS[...].task``).
+    tasks: ClassVar[Tuple[str, ...]] = ("qa", "report")
+    #: It calls an LLM (``--uq-model``): its runs are ``{method}/{model}``.
+    uses_llm: ClassVar[bool] = True
+    #: It reads the text of the documents the agent was shown (the corpus).
+    reads_documents: ClassVar[bool] = False
+    #: The schema of its files; a file of another schema is run again.
+    schema_version: ClassVar[int] = 1
+    #: The oldest schema the evaluation still reads.
+    eval_min_schema: ClassVar[int] = 1
+    #: The scores of its final line (QA datasets).
+    scores: ClassVar[Tuple[Score, ...]] = ()
+    #: The final-line field compared with a report's nugget coverage (report
+    #: datasets); None: not scored on reports.
+    report_field: ClassVar[Optional[str]] = None
+
+    def __init__(self, ctx: UQContext) -> None:
+        self.ctx = ctx
+
+    @classmethod
+    def run_name(cls, uq_model_name: Optional[str]) -> str:
+        """The run's name, its folder under ``uq/`` and its key in
+        ``run_config.json``: ``{method}/{model}`` or ``{method}``."""
+        return f"{cls.name}/{uq_model_name}" if cls.uses_llm else cls.name
+
+    @classmethod
+    def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
+                     options: Dict[str, Any]) -> None:
+        """Stop (SystemExit) before anything runs when the method cannot run
+        on the dataset with these settings; nothing by default."""
+
+    def settings(self) -> Dict[str, Any]:
+        """Its entry in ``run_config.json``'s ``uq_methods``: every setting
+        that changes its output (other saved settings remove the run's files
+        and run every query again).  Subclasses extend it."""
+        return {"method": self.name, "uq_model": self.ctx.uq_model if self.uses_llm else None}
+
+    def serve(self) -> ContextManager:
+        """A context the queries run in (e.g. a local vLLM server for its
+        LLM); none by default."""
+        return contextlib.nullcontext()
+
+    def prepare(self, questions: Dict[str, str]) -> None:
+        """A batch step over the queries to run (*questions*: id to text),
+        before any is scored; none by default."""
+
+    @abstractmethod
+    def new_scorer(self) -> UQScorer:
+        """A scorer for one worker thread."""
+
+    @classmethod
+    def headline(cls) -> Optional[Score]:
+        """Its headline score (the one with ``headline``, else the first)."""
+        return next((s for s in cls.scores if s.headline), cls.scores[0] if cls.scores else None)

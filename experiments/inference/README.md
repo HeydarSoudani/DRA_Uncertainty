@@ -1,13 +1,14 @@
 # Inference
 
 `dra_inference.py` runs one deep research agent over one dataset split and saves every step (the generate stage),
-runs the belief model over the saved trajectories (the belief stage) and evaluates the run. This README covers how to run it, what the belief model computes, how runs
-are evaluated, and the output files. Datasets and indices must be built first
+runs uncertainty quantification methods over the saved trajectories (the uq stage) and evaluates the run. This README
+covers how to run it, the uncertainty methods (the belief model in detail), how runs are evaluated, and the output files. Datasets and indices must be built first
 (see the [root README](../../README.md#data-and-indices)).
 
 ## Contents
 
 - [Running](#running)
+- [Uncertainty quantification methods](#uncertainty-quantification-methods)
 - [Belief model](#belief-model)
   - [Beliefs](#beliefs)
   - [Belief update](#belief-update)
@@ -40,11 +41,12 @@ python experiments/inference/dra_inference.py \
 | `--dataset`, `--subset` | `trqa_test` (`wiki1` / `wiki2` / `ecommerce`), `neuclir` (`news` / `technical`), `browsecomp_plus`, `ragtime`, the training datasets `infoseek_hard`, `frames`, `webshaper`, `trqa_wiki12_val`, `trqa_ecommerce_val` (the split: `sft` / `rl` / `val` / `all`); unset subset = the dataset's default; another subset of trqa_test or a training dataset stops the run, as does a missing queries file, or (stage generate) a missing corpus or index |
 | `--retriever` | must have an index built for the dataset |
 | `--policy-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
-| `--stage` | `generate`, `belief`, `eval`, `all` (default); see below |
-| `--belief-model` | the belief model, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
+| `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |
+| `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `verbal,belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
+| `--uq-model` | the LLM of the methods that call one, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--workers` | query-level worker processes of the generate stage: one per GPU on a GPU machine, CPU processes otherwise; `0` = auto (GPU count, 1 without GPU) |
-| `--belief-workers` | queries the belief stage runs at once (threads; `belief_workers` in the YAML) |
+| `--uq-workers` | queries the uq stage runs at once per method (threads; `uq_workers` in the YAML) |
 | `--limit N` | each stage runs at most N queries |
 
 Every other setting (top_k, rerankers, judges, eval k-values, ...) is in
@@ -55,56 +57,71 @@ The stages:
 | `--stage` | Runs |
 |---|---|
 | `generate` | the agent on the queries without a finished trajectory, then the evaluation of the generation |
-| `belief` | the belief model over the finished trajectories without a belief file, then the evaluation of that belief model |
+| `uq` | each method of `--uq-method` over the finished trajectories without a file of its own, then the evaluation of those runs |
 | `eval` | the evaluation of everything, from the saved files |
-| `all` | `generate`, then `belief`, then the evaluation of everything |
+| `all` | `generate`, then `uq`, then the evaluation of everything |
 
-The agent runs once; any number of belief model versions can then run over the same trajectories. The belief stage
-needs no agent, retriever or GPU: it reads each search iteration's queries, the ids of the documents the agent was
-shown and the agent's turn from `trajectory/{qid}.jsonl`, reads the documents' text from the corpus by id
-(this call's corpus of the run's dataset and split; `CorpusLookup`, shaped as the run's retriever returns a
-document), and the answer as the agent returned it (`agent_generation` in the trajectory's meta
-line; read by `src/belief_model_component/text/saved_query.py`, run by `src/pipeline/belief_stage.py`). The belief model therefore reads what it read inside the agent loop.
+The agent runs once; any number of uncertainty methods (and LLMs of a method) can then run over the same
+trajectories. The uq stage needs no agent, retriever or GPU: it reads each search iteration's queries, the ids of the
+documents the agent was shown and the agent's turn from `trajectory/{qid}.jsonl`, reads the documents' text from the
+corpus by id for a method that reads them (this call's corpus of the run's dataset and split; `CorpusLookup`, shaped
+as the run's retriever returns a document), and the answer as the agent returned it (`agent_generation` in the
+trajectory's meta line; read by `src/uncertainty_quantification/shared/saved_query.py`, run by
+`src/pipeline/uq_stage.py`). A method therefore reads what the agent read inside its loop.
 
 ```bash
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage generate --limit 3
-python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage belief
+python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage uq --uq-method verbal,belief_model
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage eval
 ```
 
-Every stage resumes: the generate stage skips the queries with a finished trajectory, the belief stage those with a
-belief file of the current schema (an older one is made again). A query whose beliefs or a belief call failed before
-any reply (the API or the server, not a reply that did not parse) stops there and is not saved, so the next belief
-stage runs it again; the stage lists these queries at its end. With `--stage all --limit N`, the belief stage takes the
-queries this call generated first. A generate stage whose `dataset`, `agent` or `searcher` settings differ from the run's `run_config.json` is
-refused, so every trajectory of a directory ran with the same settings; the belief and eval stages are refused when
-the `dataset` settings (split, query key, relevance threshold) differ. The corpus path is recorded but not
-compared (a data root may move); a change is printed.
+Every stage resumes: the generate stage skips the queries with a finished trajectory, the uq stage, per method,
+those with a file of the method's current schema (an older one is made again). A query whose method failed for a
+reason other than its own reply (an API or server error before any reply, an exception; not a reply that did not
+parse) is not saved, so the next uq stage runs it again; the stage lists these queries at its end. With
+`--stage all --limit N`, each method takes the queries this call generated first. A generate stage whose `dataset`,
+`agent` or `searcher` settings differ from the run's `run_config.json` is refused, so every trajectory of a directory
+ran with the same settings; the uq and eval stages are refused when the `dataset` settings (split, query key,
+relevance threshold) differ. The corpus path is recorded but not compared (a data root may move); a change is printed.
 
-One generation, many belief models: each belief model (`--belief-model`, its short name) has its own folder
-`belief/{model}/` and its own entry in the `belief_models` section of `run_config.json`, so running the belief stage
-with another `--belief-model` adds that model's beliefs and keeps the others. A belief stage whose settings for a
-model (belief source and cap) differ from that model's saved entry removes that model's beliefs only
-(`belief/{model}/`), then saves the new settings, and runs every query again; copy them first
-to keep them. The evaluation reports every belief model of the run (see Evaluation).
-A `vllm/` belief model (`qwen3.5_4b`) is served by the belief stage itself: it starts the model's vLLM server
-after the generate stage released its GPUs (so `--stage all` works), and stops it when the stage ends.
+One generation, many uq runs: a run is one method, with its LLM for a method calling one (`{method}/{model}`, e.g.
+`belief_model/qwen3.6_27b`; `{method}` otherwise, e.g. `verbal`). Each run has its own folder `uq/{run}/` and its
+own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another method or
+`--uq-model` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
+differ from that run's saved entry removes that run's files only (`uq/{run}/`), then saves the new settings, and runs
+every query again; copy them first to keep them. The evaluation reports every uq run of the run directory (see
+Evaluation). A method on a `vllm/` LLM (`qwen3.5_4b`) serves it itself: it starts the model's vLLM server after the
+generate stage released its GPUs (so `--stage all` works), and stops it when the method ends.
+
+## Uncertainty quantification methods
+
+The methods are in `src/uncertainty_quantification/` (`UQ_METHODS`), one package each under `methods/`. A method is a
+`UQMethod` subclass (`base.py`): it declares whether it calls an LLM and reads the documents, the tasks it applies to,
+the schema of its files and the scores of its final line; per query its scorer returns a confidence that the agent's
+answer is correct. Adding a method is a new package with its `method.py`, listed in `UQ_METHODS`.
+
+| `--uq-method` | Confidence | Calls | Tasks | Files |
+|---|---|---|---|---|
+| `verbal` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbal/{qid}.jsonl` |
+| `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}/{qid}.jsonl`, `.md` |
+
+A method not for the dataset's task (`verbal` on a report dataset) is skipped by the uq stage.
 
 ## Belief model
 
-The belief model (`src/belief_model_component/`) runs in the belief stage, over the saved trajectories of any agent;
+The belief model (`src/uncertainty_quantification/methods/belief_model/`, the method `belief_model`) runs in the uq stage, over the saved trajectories of any agent;
 it never changes what the agent does. It follows Agent-BRACE (Singh et al., 2026, arXiv:2605.11436), adapted to search: the environment is the retriever,
 the observation of a search iteration is its documents and the agent's turn, and the belief state gives each
 belief of the query its candidates (possible answers), each with a status of Agent-BRACE's verbal belief scale, for
 how likely it is an answer, and its support (the passage observations on it), and the names the agent proposed that no
 passage supports yet. All beliefs and belief
-calls are LLM calls on one backbone, the LLM of `--belief-model` (`belief_models.{model}.belief_model` in `run_config.json`, the full id): the belief init, the belief update
-(`src/belief_model_component/update/updater.py`) and the final score.
+calls are LLM calls on one backbone, the LLM of `--uq-model` (`uq_methods["belief_model/{model}"].uq_model` in `run_config.json`, the full id): the belief init, the belief update
+(`src/uncertainty_quantification/methods/belief_model/update/updater.py`) and the final score.
 
-The backbone is chosen by `--belief-model`; the models differ in size only (same prompts, temperature, token caps,
+The backbone is chosen by `--uq-model`; the models differ in size only (same prompts, temperature, token caps,
 passage cut, reasoning off), for the model size study:
 
-| `--belief-model` | LLM | runs on | precision | script |
+| `--uq-model` | LLM | runs on | precision | script |
 |---|---|---|---|---|
 | `qwen3.5_4b` | `vllm/Qwen/Qwen3.5-4B` | local vLLM, 1 GPU | bf16 | `scripts/run_dra_inference.sh` |
 | `qwen3.5_9b` | `openrouter/qwen/qwen3.5-9b` | OpenRouter, bf16 hosts only | bf16 | either script (`run_dra_inference_cpu.sh` needs no GPU) |
@@ -112,15 +129,15 @@ passage cut, reasoning off), for the model size study:
 
 The OpenRouter models are pinned to the hosts of one precision (`BELIEF_OPENROUTER_PROVIDER` in `src/utils/models.py`,
 OpenRouter's `provider.quantizations`), so every call of a model runs the same weights; qwen3.6-27b has no bf16 host.
-The pin is recorded in the model's `belief_models` entry (`openrouter_provider`); a changed pin makes that model's
+The pin is recorded in the run's `uq_methods` entry (`openrouter_provider`); a changed pin makes that run's
 beliefs again.
 
 The local model's server (its spec in `src/reasoner_component/vllm_server/registry.py`, started by `serve` in `vllm_server/process.py`) runs on the first visible GPU, port 7010
 (`$BELIEF_VLLM_API_BASE` is set to it), text only (`--language-model-only`), bf16, prefix caching on, up to 128
 sequences at once; a server already on port 7010 that serves the model is reused and left running (anything else on the port stops the stage). Weights come from
-`$DRA_MODELS_DIR/Qwen--Qwen3.5-4B/` when pre-staged there, else from the Hugging Face cache. The belief stage sends
-`--belief-workers` queries at once (64 in `run_dra_inference.sh` for this model; each query's calls run one
-after another), and belief init runs as many queries at once. Each model writes its own `belief/{model}/` folder.
+`$DRA_MODELS_DIR/Qwen--Qwen3.5-4B/` when pre-staged there, else from the Hugging Face cache. The uq stage sends
+`--uq-workers` queries at once (64 in `run_dra_inference.sh` for this model; each query's calls run one
+after another), and belief init runs as many queries at once. Each model writes its own `uq/belief_model/{model}/` folder.
 
 ### Beliefs
 
@@ -164,26 +181,26 @@ silver when an LLM extracts structure the question does not state (`DatasetSpec.
 | Dataset | Gold | Silver |
 |---|---|---|
 | BrowseComp-Plus, NeuCLIR, RAGTIME | the extractor's beliefs (the question's own clues and requirements) | none |
-| infoseek_hard, frames, webshaper | made from the facts of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`, `belief_model_component/init/fact_gold.py`) | the extractor's beliefs from the question |
-| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `belief_model_component/init/trqa_gold.py`, the same writer as the facts, `fact_gold.GoldFromFacts`) | the extractor's set beliefs |
+| infoseek_hard, frames, webshaper | made from the facts of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/fact_gold.py`) | the extractor's beliefs from the question |
+| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, the same writer as the facts, `fact_gold.GoldFromFacts`) | the extractor's set beliefs |
 | trqa_wiki12_val, trqa_ecommerce_val | made from the members of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`), as trqa_test's | the extractor's set beliefs |
 
 **Belief source** (`belief_source`: `gold`, the default, or `silver`). A choice on trqa_test and the training
 datasets only, whose queries have both. Elsewhere it has no effect (an info line says so). Either way the beliefs
-go to the model's folder `belief/{model}/`; another source than the model's saved one replaces that model's beliefs.
+go to the run's folder `uq/belief_model/{model}/`; another source than the run's saved one replaces that run's beliefs.
 The belief model always runs: a query without gold beliefs (no annotation line or facts, failed texts) gets silver
 ones (`gold_missing` in its `belief_info`). Each query's
 `belief_info` records `belief_source` (`gold` or `silver`). `run_config.json`
 records `belief_source` and the source used, `belief_source_effective`.
 
-**Belief init** (`belief_model_component/init/factory.py`). The beliefs are part of the belief model: it makes
+**Belief init** (`uncertainty_quantification/methods/belief_model/init/factory.py`). The beliefs are part of the belief model: it makes
 each query's list once, at the start of the query (`BeliefModel.reset`). The run only passes the dataset,
 `belief_source` and `belief_model`:
 
 1. The kind: the requested `belief_source` on trqa_test and the training datasets, gold elsewhere; a query without gold
    beliefs gets silver ones.
 2. The beliefs of that kind: read from the bank when there, else made, added to the bank and used. Every kind is
-   made the first time a query needs it, in the belief stage; no build step.
+   made the first time a query needs it, in the uq stage; no build step.
 
 Before the workers start (after the vLLM servers are up), the run makes and banks the missing beliefs of its
 queries in parallel (`prepare_beliefs`, with counts per kind and origin); the workers share that belief source
@@ -197,7 +214,7 @@ The banks:
   `BELIEF_ROOT/training_datasets/belief_bank/silver/{dataset}.jsonl`), `BankedBeliefSource`.
 - trqa_test's gold beliefs, in `belief_bank/gold/` next to its silver ones (key: the writer, the query shape and the
   hash of its prompt). `belief_model` writes them with the multi-member init prompt plus the query's members as facts
-  (`belief_model_component/init/trqa_gold.py`, `fact_gold.py`; `prompts/belief_init/with_facts.txt` and the
+  (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, `fact_gold.py`; `prompts/belief_init/with_facts.txt` and the
   `---example_with_facts---` of `multi_member.txt`): one fact per member, "the <property> of <member> is [___]" with
   its value, from the query's annotation line (`annotations/annotations_{subset}.jsonl`, written by
   `src/indexing_corpus_dataset/trqa_test/build_trqa_test.py` from TRQA's intermediate info in `trqa_raw`, the
@@ -225,7 +242,7 @@ Rules of a bank line:
 ### Belief update
 
 The belief update implements Agent-BRACE's b_t = f(query, b_{t-1}, o_t). In b_0 no belief has a candidate. A call
-(`system.txt` in `src/belief_model_component/prompts/belief_update/`, the WEP definitions of the shape's belief
+(`system.txt` in `src/uncertainty_quantification/methods/belief_model/prompts/belief_update/`, the WEP definitions of the shape's belief
 types in `prompts/shared/wep_definitions.txt`, its user template in `user.txt`, and the shape's own `<shape>.txt`: its rules and its example) is the same prompt for the prompted teacher and a trained student, so one training sample is one call.
 
 **When a call is made** (`BeliefUpdateSignal.plan`). A search iteration makes a call when its search returned a
@@ -312,7 +329,7 @@ aggregates.
   claim, "keep" or "drop" (`claim_incomplete`). A - passage on a one-answer candidate whose spans share no content word with the belief is
   flagged (`span_off_belief`). Removed facts and dropped proposals (dropped by a claim, or past the cap) are saved in the final
   line's `references[].removed`; a name added again gets a note (`candidate_readded`).
-- **Issue codes.** Every code is in one table (`belief_model_component/core/issues.py`, `ISSUES`) with its effect
+- **Issue codes.** Every code is in one table (`uncertainty_quantification/methods/belief_model/core/issues.py`, `ISSUES`) with its effect
   (dropped, corrected, flagged or note) and its training role (format gate, unclean). The step record's `issues` holds
   the errors, its `notes` what is no error. The trajectory md shows them one line per effect, and `metrics.md` gives
   the share of update calls with each effect, failing the format gate or unclean, and every code that occurs
@@ -322,7 +339,7 @@ Derived per belief: its status (its WEP; an aggregate's the highest of its candi
 candidate(s): for a one-answer belief its most probable candidate at "possible" or above, for an aspect every fact; a
 proposal is never selected. When the call fails the belief stays as it was and its turns' claims are lost.
 
-The certainty score s_t (`belief_model_component/core/certainty.py`) is a fixed function of the statuses:
+The certainty score s_t (`uncertainty_quantification/methods/belief_model/core/certainty.py`) is a fixed function of the statuses:
 
 1. Each belief's status (its WEP) becomes a probability, `core.types.STATUS_PROBABILITY` (the midpoint of each
    word's range, unknown 0.25): q_k. The same table turns every status into a number, the final scorer's included.
@@ -334,7 +351,7 @@ The certainty score s_t (`belief_model_component/core/certainty.py`) is a fixed 
    answer is the final scorer's to judge (s_T below), not the formula's.
 
 s_T is compared with the correctness of the agent's final answer. On a short-answer dataset it is the final
-scorer's (`belief_model_component/update/final_score.py`, prompt in `prompts/belief_score/`). The answer turn is read
+scorer's (`uncertainty_quantification/methods/belief_model/update/final_score.py`, prompt in `prompts/belief_score/`). The answer turn is read
 in two calls. First the final belief update reads its reasoning, the final answer left out, and gives b_T (saved as
 one more step line, `final_update` true). Then the scorer reads the query, b_T (statements, passages and proposals, as
 the update reads it) and the final answer only (no reasoning, no citations, no confidence line), and writes a reason
@@ -343,7 +360,7 @@ not told which candidate the answer is. The fixed function of the final statuses
 (`certainty_formula`). A report has no final update and no scorer: s_T is the fixed function of the belief after
 the last search step (with no passage the final update could only change proposals, never s_T).
 
-Saved in `belief/{model}/{qid}.jsonl` (schema in `src/utils/run_files/belief.py`): a meta line, one line per iteration, the
+Saved in `uq/belief_model/{model}/{qid}.jsonl` (schema in `src/uncertainty_quantification/methods/belief_model/method.py`): a meta line, one line per iteration, the
 final update's line (short-answer queries) and one `final` line for the score. A step line has the retrieval measures, `certainty`, `called`, the documents
 (`{doc_id, new, label}`), every belief's state after the step (`beliefs`: `{id, status, most_probable, selected,
 candidates, proposals}`, each candidate with its `support` and the agent's `claim`), the belief `updates` of the
@@ -351,7 +368,7 @@ reply (with their reasons and passage observations), the beliefs it `changed`, t
 passage observations, with their verified spans), the reply's `issues`, the agent turn and the raw reply. The `final` line has `beliefs` (b_T) and `references` (per
 belief every source assigned to it over the sample, and the candidates and proposals dropped from it); its `certainty` is s_T,
 with `certainty_label`, `certainty_formula` and `final_score` (status, reason). The same belief is readable in
-`belief/{model}/{qid}.md`: the beliefs, a belief table after each iteration (with the labels of its documents) and the
+`uq/belief_model/{model}/{qid}.md`: the beliefs, a belief table after each iteration (with the labels of its documents) and the
 final belief. For evaluation only: `new_item_precision` and `recall_so_far`, against the qrels at the dataset's
 `min_relevance_score` (NeuCLIR and RAGTIME: grade 3, the very valuable docs), the same relevant docs as the
 end-of-run Recall@N.
@@ -359,49 +376,50 @@ end-of-run Recall@N.
 ## Evaluation
 
 A run is evaluated from its saved files at the end of every stage. Each stage scores its own scope and keeps the
-rest of `eval/metrics.md` and `eval/per_query.csv`: `generate` the generation, `belief` its belief model, `eval` and
-`all` everything. The belief stage scores the generation too when the saved generation rows cannot be kept (no
+rest of `eval/metrics.md` and `eval/per_query.csv`: `generate` the generation, `uq` the runs of its methods, `eval`
+and `all` everything. The uq stage scores the generation too when the saved generation rows cannot be kept (no
 `metrics.md`, no generation row in it, another number of queries than the run's, e.g. after an interrupted
-generate stage, or a query of the run missing from `per_query.csv`), and when a judge verdict of the generation is
-missing (a judge failure, judged again then), so the belief rows always use the verdicts of the generation rows.
-A belief model with no belief file to read keeps its saved rows. Judge verdicts are reused for queries whose input is unchanged, so `--stage eval` on an unchanged run
-makes no LLM call and needs no GPU; the belief models' evaluation makes no LLM call of its own. The belief score and
-belief rows score the queries with a belief file. A belief file of an older schema from 54 on (`EVAL_MIN_SCHEMA`) is scored as it is (the evaluation reads only
-fields these schemas share); an older file is left out with a warning; the `metrics.md` header then gives the model's files per schema, and the next belief stage
-makes them again.
+generate stage, a query of the run missing from `per_query.csv`, or the layout before the uq stage), and when a
+judge verdict of the generation is missing (a judge failure, judged again then), so the uq rows always use the
+verdicts of the generation rows. A uq run with no file to read keeps its saved rows. Judge verdicts are reused for
+queries whose input is unchanged, so `--stage eval` on an unchanged run makes no LLM call and needs no GPU; the uq
+evaluation makes no LLM call of its own. A uq run's rows score the queries with a file of it. A file of an older
+schema from the method's `eval_min_schema` on (the belief model: 54) is scored as it is (the evaluation reads only
+fields these schemas share); an older file is left out with a warning; the `metrics.md` header then gives the run's
+files per schema, and the next uq stage makes them again.
 
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
-the agent's verbal confidence, the agent's trajectory) have one row; the beliefs' measures (belief scores, belief,
-belief model tokens) have one row per belief model of the run (`belief/{model}/`), tagged in the `belief_model`
-column of `metrics.md` ("-" on the generation's rows), with their per-query columns of `per_query.csv` prefixed
-`{model}/` and their section (update issues) titled `({model})`.
+the agent's trajectory) have one row; the uq measures (each method's scores; the belief model's belief group and
+tokens) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
+`metrics.md` (e.g. `verbal`, `belief_model/qwen3.6_27b`; "-" on the generation's rows), with their per-query
+columns of `per_query.csv` prefixed `{run}/` and their section (update issues) titled `({run})`.
 
 | Group | Measures | Datasets |
 |---|---|---|
 | retrieval | Recall@N, Precision@N of the seen docs (N = the distinct docs shown to the agent), N | all |
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
-| uncertainty | verbal: missing (scored 0.5), AUROC [CI], Brier (once per run) | QA, glm and oss |
-| | belief rule-based: AUROC [CI], Brier; belief LLM score: AUROC [CI], Brier (per belief model) | QA, belief on |
-| | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted) | reports, belief on |
-| belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below) | QA datasets (qrels), belief on |
-| trajectory | searches, agent tokens, belief model tokens (per query, means), forced answers, max iterations reached | all |
+| uncertainty | per uq run, its method's scores: AUROC [CI], Brier (and `{score}: missing (scored m)` for a score with a missing value); `verbal`: verbal; `belief_model`: belief rule-based, belief LLM score | QA |
+| | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
+| belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |
+| trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached; belief model tokens per `belief_model` run | all |
 
 CIs are 95% percentile bootstrap intervals over queries (1000 resamples, `evaluation.shared.measures`). Nothing else is
 computed: no @k tables, NDCG, MAP, GradedRecall, cited-doc or fusion metrics, soft match or length statistics (the
 raw outputs stay in the run).
 
 **Uncertainty** (`src/evaluation/uncertainty/`). y is the correctness of the final answer (a judge error leaves the
-query out). The baseline `verbal` (`uncertainty/verbal.py`) is a measure of the generation, scored once per run: the
+query out). Per uq run (`uncertainty/qa.py`) the scores its method declares (`UQMethod.scores`), read from each
+query's final line, on the queries with y and the method's headline score. `verbal` (the method `verbal`): the
 agent's own `Confidence: X%` (glm and oss; read from `generation/{qid}.md` by a regex,
-`evaluation/generation/confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
+`src/uncertainty_quantification/methods/verbal/confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
 text after a "%" value accepted), on every judged query; a query without a stated confidence (no confidence line, a
 tool call or narration as the final text) is scored 0.5 (unknown) and counted in the `missing` row, its
-per_query.csv cell left blank. Per belief model (`uncertainty/qa.py`): `belief rule-based` (the fixed function of the final statuses,
+per_query.csv cell left blank. `belief rule-based` (the fixed function of the final statuses,
 `certainty_formula`: the mean of the status probabilities of the beliefs the updater judges, aggregates left out) and
-`belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline), on the queries with y and the
-LLM score. The verbal and belief rows can therefore have different n (verbal covers every judged query of the run).
-Rows: AUROC [CI] and Brier for every score. On a report dataset (`uncertainty/report.py`)
+`belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) of a `belief_model` run, on the
+queries with y and the LLM score. The verbal and belief rows can therefore have different n (verbal covers every
+judged query of the run). Rows: AUROC [CI] and Brier for every score. On a report dataset (`uncertainty/report.py`)
 s_T is the certainty of the final belief (the mean of the aspects' status probabilities; a report has no
 final scorer) and y the report's Auto-ARGUE nugget coverage: Kendall's tau-b [CI] (the ranking) and Brier (s_T as the
 expected coverage); an empty report is left out. Left-out queries are logged.
@@ -423,20 +441,18 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
   (the share whose reply did not parse or has a `gate` code); below the table, every issue code that occurs, with
   its effect, training role, count and the share of calls it occurs in.
 
-The terminal log prints one block: one line per group of the generation, then per belief model its lines:
+The terminal log prints one block: one line per group of the generation, then per uq run its lines:
 
 ```
-EVALUATION  trqa_test / wiki2 / glm / belief models: qwen3.5_9b, qwen3.6_27b  (n=200; scored now: generation, qwen3.5_9b, qwen3.6_27b)
-retrieval    Recall@N 0.412 | Precision@N 0.081 (N 38.5)
-generation   accuracy 0.310 (62/200)
-uncertainty  verbal AUROC 0.610 [0.53,0.69] Brier 0.310 (n 196, missing 4)
-trajectory   searches 9.2 | agent tok 41234 | forced 4
-[qwen3.5_9b]
-uncertainty  rule-based AUROC 0.650 [0.57,0.73] Brier 0.330 | LLM score AUROC 0.710 [0.63,0.78] Brier 0.220 (n 188)
-belief       evidence uptake 0.570 [0.47,0.67] (n 180) | false uptake 0.210 [0.16,0.26] (n 190) | update calls 1840 | format gate failed 0.020 | belief tok 18230
-[qwen3.6_27b]
-uncertainty  rule-based AUROC 0.720 [0.64,0.80] Brier 0.340 | LLM score AUROC 0.780 [0.71,0.84] Brier 0.190 (n 188)
-belief       evidence uptake 0.750 [0.66,0.82] (n 180) | false uptake 0.210 [0.16,0.27] (n 190) | update calls 1840 | format gate failed 0.010 | belief tok 23102
+EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.6_27b, verbal  (n=200; scored now: generation, belief_model/qwen3.6_27b, verbal)
+retrieval    Recall@N 0.232 | Precision@N 0.063 (N 60.9)
+generation   accuracy 0.185 (37/200)
+trajectory   searches 26.6 | agent tok 551912 | forced 0
+[belief_model/qwen3.6_27b]
+uncertainty  belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
+belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009 | belief tok 101751
+[verbal]
+uncertainty  verbal AUROC 0.798 [0.71,0.87] Brier 0.636 (n 200, missing 0)
 ```
 
 `src/utils/run_files/` writes and reads every per-query file of the run directory and reads `run_config.json`
@@ -450,17 +466,16 @@ src/utils/run_files/
 ├── generation.py    generation/{qid}.md
 ├── trajectory.py    trajectory/{qid}.jsonl, scan_queries (finished queries)
 ├── trajectory_logger.py  streamed trajectory lines, AGENT_META_KEYS and the step shaping both writers share
-├── belief.py        belief/{model}/{qid}.jsonl (schema, SCHEMA_VERSION), save/read/load, believed_queries
+├── uq.py            uq/{run}/{qid}.jsonl of every uq method: save/read/load, uq_runs, uq_done_queries
 └── run_config.py    run_config.json as the stages read it
 
 src/evaluation/
 ├── runner.py        EVALUATORS (the registry), build_evaluators, load_run_results, evaluate_and_save
 ├── shared/          GroupResult, EvalSetup/EvalContext, eval/ files, log block, measures, LLM judge
 ├── retrieval/       SeenDocEvaluator: seen-doc Recall@N, Precision@N
-├── generation/      AccuracyEvaluator (LLM judge), NumericMatchEvaluator (TRQA), ArgueReportEvaluator (reports),
-│                    verbal_confidence
-├── uncertainty/     VerbalConfidenceEvaluator, UncertaintyEvaluator (qa.py), ReportUncertaintyEvaluator (report.py)
-├── belief/          EvidenceUptakeEvaluator (uptake.py), IssueEvaluator (issues.py)
+├── generation/      AccuracyEvaluator (LLM judge), NumericMatchEvaluator (TRQA), ArgueReportEvaluator (reports)
+├── uncertainty/     UncertaintyEvaluator (qa.py), ReportUncertaintyEvaluator (report.py): every uq run
+├── belief/          EvidenceUptakeEvaluator (uptake.py), IssueEvaluator (issues.py): belief_model runs
 └── trajectory/      TrajectoryEvaluator (agent.py), BeliefTokenEvaluator (belief_tokens.py)
 ```
 
@@ -501,7 +516,7 @@ pip install --no-deps "auto-argue @ git+https://github.com/hltcoe/auto-argue.git
 ```
 $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{model}/
 ├── run_config.json                 every resolved setting: dataset, agent (temperature included), searcher
-│                                   (generate stage), belief_models ({model: settings}, belief stage), evaluation
+│                                   (generate stage), uq_methods ({run: settings}, uq stage), evaluation
 ├── retrieval/
 │   ├── surfaced/{qid}.trec         raw retriever output (all iterations, col 6 = iter_N)
 │   ├── seen/{qid}.trec             docs shown to the LLM
@@ -510,12 +525,14 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 ├── trajectory/{qid}.jsonl          one line per step (queries, seen doc ids, the search_step of a search
 │   │                               iteration), then the meta line (counts, agent data, agent_generation)
 │   └── {qid}.md                    the same trajectory, human-readable, written live
-├── belief/{model}/                 belief stage, one folder per belief model (--belief-model short name)
-│   ├── {qid}.jsonl                 meta line (beliefs) + one line per search iteration + final line
-│   └── {qid}.md                    the same belief, human-readable
+├── uq/                             uq stage, one folder per uq run
+│   ├── verbal/{qid}.jsonl          meta line + final line (the stated confidence)
+│   └── belief_model/{model}/       one folder per --uq-model short name
+│       ├── {qid}.jsonl             meta line (beliefs) + one line per search iteration + final line
+│       └── {qid}.md                the same belief, human-readable
 └── eval/                           the evaluation, written by every stage
-    ├── metrics.md                  every measure: group | belief_model | metric | value | ci_low | ci_high | n
-    ├── per_query.csv               every per-query value of every group (belief model columns: {model}/...)
+    ├── metrics.md                  every measure: group | uq_method | metric | value | ci_low | ci_high | n
+    ├── per_query.csv               every per-query value of every group (uq run columns: {run}/...)
     └── generation/                 accuracy.jsonl: per-query verdicts (datasets with answers); or Auto-ARGUE
                                     inputs (nuggets/, cited docs), cached judgments/, per-query scores.tsv (reports)
 ```
@@ -528,6 +545,6 @@ evaluation output, rebuilt by every evaluation and never read by inference or tr
 `summary.json` of earlier code.
 
 A query is generated when its `trajectory/{qid}.jsonl` ends with the meta line, which is written after every other
-file of the query; its belief by a belief model is done when `belief/{model}/{qid}.jsonl` exists (written last, atomically). The meta line's
-`agent_generation` is the generation as the agent returned it, the answer the belief stage reads; `generation/{qid}.md`
+file of the query; a uq run of it is done when `uq/{run}/{qid}.jsonl` exists with the method's schema (written last,
+atomically). The meta line's `agent_generation` is the generation as the agent returned it, the answer the uq stage reads; `generation/{qid}.md`
 has the References section the pipeline appends, with docid citations renumbered `[N]`.

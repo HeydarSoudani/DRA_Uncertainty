@@ -1,4 +1,4 @@
 """The rows of the training datasets (``rows.py``), their fact annotations
 (``facts.py``) and name matching (``names.py``).  The rows hold no beliefs:
 the belief model makes its gold beliefs when it first needs them
-(``belief_model_component/init``)."""
+(``uncertainty_quantification/methods/belief_model/init``)."""

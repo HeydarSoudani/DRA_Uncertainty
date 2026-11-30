@@ -11,7 +11,7 @@ SEARCHES = "searches"
 AGENT_TOKENS = "agent tokens"
 FORCED = "forced answers"
 MAX_ITER = "max iterations reached"
-#: Per belief model (``belief_tokens.py``); shown on the belief model's ``belief`` log line.
+#: Per belief model run (``belief_tokens.py``); shown on its ``belief`` log line.
 BELIEF_TOKENS = "belief tokens"
 
 

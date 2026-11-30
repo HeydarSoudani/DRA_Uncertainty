@@ -59,7 +59,7 @@ def run_query(agent, run_dir, query_id: str, query_text: str, *, policy_model: s
         result["cited_docs_ranked_list"] = ranked_cited_docs(result)
         # The generation as the agent returned it, before the References
         # section (which also renumbers docid citations): the answer the
-        # belief stage reads (trajectory meta line).
+        # uq stage reads (trajectory meta line).
         result["agent_generation"] = result["generation"]
         # Append a References section to the generation (CPMReport already has one)
         result["generation"] = with_references_section(result)

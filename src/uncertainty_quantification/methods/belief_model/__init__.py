@@ -1,21 +1,24 @@
 """Belief model: a prompted belief state over each query's beliefs, plus
-per-step signals, for deep research agents.
+per-step signals, for deep research agents.  One uncertainty quantification
+method (``method.BeliefModelUQ``, registered as ``belief_model``).
 
-Run over saved agent trajectories by the belief stage of
-``experiments/inference/dra_inference.py`` (``--stage belief``,
-``pipeline.belief_stage``); it never changes what the agent does.  The
-design is described in ``README.md``.
+Run over saved agent trajectories by the uq stage of
+``experiments/inference/dra_inference.py`` (``--stage uq --uq-method
+belief_model``, ``pipeline.uq_stage``); it never changes what the agent
+does.  The design is described in ``README.md``.
 
 Layout:
     belief_model    BeliefModel, the per-sample entry point
     core/           types, issues, state (BeliefState), certainty
     update/         updater, signal (BeliefUpdateSignal), final_score, repair
     init/           sources, parsing, factory (the beliefs of a query)
-    text/           matching, passages, agent_turn, saved_query (the agent's side as
-                    the belief model reads it; read_saved_query)
+    text/           matching, passages (the agent's side as the belief model reads
+                    it; the saved trajectory and the agent's turns are
+                    ``uncertainty_quantification.shared``)
     views/          belief_text (the belief as prompt text), log_view
     eval_signals/   retrieval_gain (evaluation only)
     prompts/        system prompts and user templates
+    method.py       BeliefModelUQ: the method of the uq stage (its files, its view)
 
 Code outside the package imports from here, never from a module path.
 """
@@ -65,7 +68,6 @@ from .init.sources import (
     LLMBeliefSource,
     beliefs_call_failed,
 )
-from .text.agent_turn import agent_turn_text, answer_reasoning, answer_turn, split_answer_turn
 from .text.passages import Passage, span_in_passage, split_span
 from .update.final_score import (
     build_final_scorer,
@@ -75,7 +77,6 @@ from .update.signal import BeliefUpdateSignal, CallPlan
 from .update.updater import LLMBeliefUpdater, build_belief_updater
 from .views.log_view import belief_lines, belief_md, init_lines, init_md, verbose_print_belief, verbose_print_init
 from .belief_model import BeliefModel
-from .text.saved_query import NO_TURN_AGENTS, TITLED_RETRIEVERS, SavedQuery, SearchIteration, corpus_doc, read_saved_query
 
 __all__ = [
     # core
@@ -96,11 +97,9 @@ __all__ = [
     "LLMBeliefUpdater", "build_belief_updater", "BeliefUpdateSignal", "CallPlan",
     "build_final_scorer", "parse_final_score",
     # text
-    "Passage", "agent_turn_text", "answer_reasoning", "answer_turn", "split_answer_turn", "span_in_passage", "split_span",
+    "Passage", "span_in_passage", "split_span",
     # views
     "belief_lines", "belief_md", "init_lines", "init_md", "verbose_print_belief", "verbose_print_init",
     # entry point
     "BeliefModel",
-    # input
-    "NO_TURN_AGENTS", "TITLED_RETRIEVERS", "SavedQuery", "SearchIteration", "corpus_doc", "read_saved_query",
 ]

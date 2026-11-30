@@ -24,7 +24,6 @@ from utils.io import write_jsonl
 from ..shared.context import GENERATION, EvalContext, EvalSetup
 from ..shared.result import GroupResult
 from .accuracy import accuracy_result
-from .confidence import verbal_confidence
 from .references import strip_references
 
 logger = logging.getLogger(__name__)
@@ -163,8 +162,8 @@ class NumericMatchEvaluator:
 
         Returns ``accuracy`` (the exact match), ``num_correct``,
         ``num_evaluated``, ``num_judge_errors`` (0) and ``per_query``
-        (``{query_id, prediction, gold, exact_match, correct,
-        verbal_confidence}``); ``{}`` when no query has an answer.
+        (``{query_id, prediction, gold, exact_match, correct}``); ``{}`` when
+        no query has an answer.
         """
         evaluable_ids = [qid for qid in results if self.answers.get(qid)]
         if not evaluable_ids:
@@ -183,7 +182,6 @@ class NumericMatchEvaluator:
                 "gold": gold,
                 "exact_match": exact,
                 "correct": exact,
-                "verbal_confidence": verbal_confidence(generation),
             })
 
         num_correct = sum(r["correct"] for r in per_query)

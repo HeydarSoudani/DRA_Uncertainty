@@ -1,8 +1,20 @@
 """The documents an agent result cites: the ranked cited-doc list
-(``retrieval/cited``) and the References section built from it."""
+(``retrieval/cited``), the References section built from it, and the cut of
+a generation before that section (:func:`strip_references`)."""
 
 import re
 from typing import Any
+
+#: Header of the references block appended to every generation.
+REFERENCES_MARKER = "\n\n## References\n"
+
+
+def strip_references(text: str) -> str:
+    """*text* without the appended ``## References`` block."""
+    idx = text.find(REFERENCES_MARKER)
+    if idx != -1:
+        text = text[:idx].rstrip()
+    return text.strip()
 
 
 def _citation_number(key: Any) -> Any:

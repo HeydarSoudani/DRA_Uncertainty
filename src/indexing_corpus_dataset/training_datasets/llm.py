@@ -1,7 +1,7 @@
 """The LLM calls of the training dataset build and of the gold beliefs:
 a client that answers with a JSON object (``JsonWriter``: the fact LLM,
 ``gold_passages/facts.py``; the gold belief writer,
-``belief_model_component/init/fact_gold.py``), the cap on replies
+``uncertainty_quantification/methods/belief_model/init/fact_gold.py``), the cap on replies
 without a usable answer, the request timeout and the API key check.
 
 The judge of the gold passages (``gold_passages/judge.py``) answers with a

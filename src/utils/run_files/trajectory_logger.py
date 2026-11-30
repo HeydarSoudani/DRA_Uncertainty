@@ -126,7 +126,7 @@ def step_to_line(step: Dict[str, Any], label: str) -> Dict[str, Any]:
     same action and are left unannotated.
 
     Every line of a search iteration carries its ``search_step``
-    (``BasicAgent._record_iteration``), the key the belief stage groups an
+    (``BasicAgent._record_iteration``), the key the uq stage groups an
     iteration's lines by.
     """
     search_query = step.get("search_query")
@@ -165,7 +165,7 @@ def step_to_line(step: Dict[str, Any], label: str) -> Dict[str, Any]:
         line["tokens"] = step["tokens"]
     if step.get("search_step") is not None:
         # A search step without ``search_query`` (ReAct keeps it in
-        # ``query``): its query and seen docs, for the belief stage.
+        # ``query``): its query and seen docs, for the uq stage.
         if step.get("query"):
             line["query"] = step["query"]
         seen = seen_doc_ids(step)
@@ -185,7 +185,7 @@ def build_meta_line(query_id: str, question: str, result: Dict[str, Any]) -> Dic
     (set by ``pipeline.workers.run_query``) is the generation as the agent
     returned it, before the pipeline appends a References section and
     renumbers its docid citations (``with_references_section``): the answer
-    the belief stage reads.  Written last, it marks the query as finished.
+    the uq stage reads.  Written last, it marks the query as finished.
     """
     meta: Dict[str, Any] = {
         "record": "meta",

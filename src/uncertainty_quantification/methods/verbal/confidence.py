@@ -2,9 +2,8 @@
 
 The agents whose answer format asks for it (``OSS_FORMAT``: glm, oss) end
 their answer with ``Confidence: <0-100>%``.  It is read from the saved
-generation by a regex, never by the judge, and is the baseline of the
-uncertainty evaluation (``uncertainty/verbal.py``, which also decides how a
-missing one is scored).
+generation by a regex, never by the judge (``method.VerbalUQ``; the
+evaluation scores a missing one as ``VerbalUQ.scores``' ``missing``).
 
 Rules:
 * the last confidence outside the References block counts; markdown
@@ -22,7 +21,7 @@ Rules:
 import re
 from typing import Optional
 
-from .references import strip_references
+from utils.citations import strip_references
 
 # The label, then either a colon (the value on the same line or the next) or
 # a line break (a heading without a colon), then the value; the rest of the

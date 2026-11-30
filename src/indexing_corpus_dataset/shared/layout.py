@@ -104,7 +104,7 @@ class DatasetSpec:
                              dataset's annotation, made on demand into its
                              gold bank: the members of the annotation lines
                              of trqa_test and the TRQA training datasets,
-                             ``belief_model_component/init/trqa_gold.py``;
+                             ``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``;
                              the facts of infoseek_hard, frames and
                              webshaper, ``init/fact_gold.py``).  A query of
                              an annotation dataset without gold beliefs
@@ -439,7 +439,7 @@ def belief_bank_path(dataset: str, split: str, kind: str | None = None) -> Path:
     the training datasets, e.g.
     ``BELIEF_ROOT/training_datasets/belief_bank/gold/infoseek_hard.jsonl``
     or ``BELIEF_ROOT/training_datasets/belief_bank/silver/trqa_wiki12_val.jsonl``.
-    The belief model reads and adds to them (``belief_model_component.init.factory``)."""
+    The belief model reads and adds to them (``uncertainty_quantification.methods.belief_model.init.factory``)."""
     kind = kind or extraction_kind(dataset)
     if kind not in BELIEF_SOURCES:
         raise ValueError(f"unknown belief kind {kind!r}; expected one of {BELIEF_SOURCES}")
@@ -465,7 +465,7 @@ def gold_beliefs_path(dataset: str) -> Path:
     with their facts (``annotations_path``; those of a
     ``"question"`` one are the extractor's, ``belief_bank_path``).  trqa_test's
     gold beliefs are made the same way from its queries and annotations files
-    (``belief_model_component/init/trqa_gold.py``)."""
+    (``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``)."""
     if dataset not in BUILT_DATASETS:
         raise ValueError(f"gold belief files exist for the training datasets only ({sorted(BUILT_DATASETS)}), "
                          f"not {dataset!r}")

@@ -104,8 +104,8 @@ class AgentVerboseMixin:
            ``sub_iter`` is kept);
         3. when the iteration searched (*subqueries*, or *docs*: the
            documents it was shown), numbers it: ``search_step`` (from 1,
-           per query) on each of its steps, which the belief stage groups
-           the iteration's trajectory lines by (``belief_model_component.read_saved_query``);
+           per query) on each of its steps, which the uq stage groups
+           the iteration's trajectory lines by (``uncertainty_quantification.shared.read_saved_query``);
         4. appends the steps to *reasoning_path* through ``_record_step``.
         """
         if seen_docs is not None:
@@ -158,7 +158,7 @@ class BasicAgent(AgentVerboseMixin):
         self.max_iteration = max_iteration
         self.seen_top_k = seen_top_k
         # Tokens of one document the agent reads (the run's shared
-        # ``max_passage_tokens``, set by ``build_agent``; the belief stage
+        # ``max_passage_tokens``, set by ``build_agent``; the uq stage
         # reads the same text).
         self.max_passage_tokens = MAX_PASSAGE_TOKENS
         # Set per query by run_single(); see _record_step().

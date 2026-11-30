@@ -20,9 +20,9 @@ occurs in.  No LLM call.
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
-from belief_model_component import GATE_ISSUES, ISSUES, issue_effect
+from uncertainty_quantification.methods.belief_model import GATE_ISSUES, ISSUES, issue_effect
 
-from ..shared.context import BELIEF_MODEL, EvalContext, EvalSetup
+from ..shared.context import UQ_RUN, EvalContext, EvalSetup
 from ..shared.result import GroupResult
 from .metrics import GATE_FAILED, GROUP, ISSUES_SECTION, UPDATE_CALLS
 
@@ -38,7 +38,7 @@ def _role(code: str) -> str:
 
 
 def issue_summary(files: Dict[str, Tuple[Any, List[Dict], Any]]) -> GroupResult:
-    """The rows and the issue table of the belief *files* (``load_belief_files``);
+    """The rows and the issue table of the belief *files* (``utils.run_files.load_uq_files``);
     empty without an update call."""
     calls = gate = 0
     count: Counter = Counter()
@@ -67,10 +67,11 @@ def issue_summary(files: Dict[str, Tuple[Any, List[Dict], Any]]) -> GroupResult:
 
 
 class IssueEvaluator:
-    """:func:`issue_summary` of each belief model; every dataset."""
+    """:func:`issue_summary` of each belief model run; every dataset."""
 
     name = "belief issues"
-    scope = BELIEF_MODEL
+    scope = UQ_RUN
+    methods = ("belief_model",)
     provides = None
 
     @classmethod
@@ -78,4 +79,4 @@ class IssueEvaluator:
         return cls()
 
     def evaluate(self, ctx: EvalContext) -> GroupResult:
-        return issue_summary(ctx.belief_files)
+        return issue_summary(ctx.uq_files)

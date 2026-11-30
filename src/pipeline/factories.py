@@ -1,5 +1,6 @@
 """Factories of the pipeline's components: retriever, rerankers, search tool,
-agent and belief model.
+agent (an uncertainty method builds its own models,
+``uncertainty_quantification``).
 
 Shared by the main process (one worker) and the GPU workers
 (``pipeline.workers._init_worker``), so each component is built in one
@@ -69,55 +70,6 @@ def build_search_tool(retriever, *, post_retrieval_reranker=None, post_fusion_re
         rerank_top_k=rerank_top_k,
         retrieval_input=retrieval_input,
         post_fusion_reranker_input=post_fusion_reranker_input,
-    )
-
-
-# ===========================================================================
-# Belief model
-# ===========================================================================
-
-def build_belief_model(
-    *,
-    dataset: str,
-    belief_model: str,
-    belief_source,
-    qrels=None,
-    max_passage_tokens: int = MAX_PASSAGE_TOKENS,
-):
-    """Build the belief model of the belief stage (``pipeline.belief_stage``).
-
-    Args:
-        dataset: Dataset name (its query shape).
-        belief_model: The belief model's backbone LLM, for the belief update
-            and the final score (its belief init is *belief_source*'s).  A
-            ``vllm/`` model is served locally (``init.factory.belief_llm``),
-            e.g. a trained belief model.
-        belief_source: The belief source of the run's split
-            (``belief_model_component.build_belief_source``, on the same
-            *belief_model*); built once and shared by the stage's workers.
-        qrels: Thresholded relevance judgements, for the new-item precision
-            and the recall so far.
-        max_passage_tokens: Tokens of one document the belief update
-            reads (its first ones), the agents' own (the run's shared setting).
-    """
-    from belief_model_component import BeliefModel, belief_llm, build_belief_updater, build_final_scorer
-
-    query_shape = DATASET_SPECS[dataset].query_shape
-    judge_llm = belief_llm(belief_model)
-    belief_updater = build_belief_updater(judge_llm, model=belief_model, query_shape=query_shape,
-                                          max_passage_tokens=max_passage_tokens)
-    print(f"Belief model: belief updater {belief_updater.name}")
-    # s_T: the final scorer on the same model (a short-answer query;
-    # a report keeps the certainty of its final belief).
-    final_scorer = build_final_scorer(judge_llm, model=belief_model, query_shape=query_shape)
-    print(f"Belief model: final scorer {final_scorer.name if final_scorer else 'none (report: s_T from the belief)'}")
-
-    return BeliefModel(
-        belief_source=belief_source,
-        belief_updater=belief_updater,
-        qrels=qrels or {},
-        final_scorer=final_scorer,
-        token_meter=getattr(judge_llm, "token_meter", None),
     )
 
 

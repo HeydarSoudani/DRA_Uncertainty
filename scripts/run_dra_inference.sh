@@ -32,19 +32,21 @@ DATASET=trqa_test                  # trqa_test | neuclir | browsecomp_plus | rag
 SUBSET=wiki2                       # empty = the dataset's default (layout.DATASET_SPECS); trqa_test: wiki1|wiki2|ecommerce; training datasets: sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test
 RETRIEVER=qwen3_emb_4b
 POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
-STAGE=${STAGE:-generate}                # generate | belief | eval | all (= generate, then belief)
+STAGE=${STAGE:-generate}                # generate | uq | eval | all (= generate, then uq)
 LIMIT=${LIMIT:-100}                 # generate stage only: new queries to generate (100 of 169 done -> the remaining 69)
 WORKERS=${WORKERS:-3}              # generate stage: one query-level worker per GPU
-# Belief model (each has its own folder belief/{model}/ in the run, the others are kept):
-#   qwen3.5_4b   Qwen/Qwen3.5-4B, local vLLM: the belief stage starts its server on GPU 0 (port 7010)
-#                and stops it after; a belief-only job needs 1 GPU
+# Uncertainty methods of the uq stage (comma-separated; each run has its own folder uq/{method}[/{model}]/,
+# the others are kept) and the LLM of those that call one:
+#   qwen3.5_4b   Qwen/Qwen3.5-4B, local vLLM: the method starts its server on GPU 0 (port 7010)
+#                and stops it after; a uq-only job needs 1 GPU
 #   qwen3.5_9b   OpenRouter (or scripts/run_dra_inference_cpu.sh)
 #   qwen3.6_27b  OpenRouter (or scripts/run_dra_inference_cpu.sh)
-BELIEF_MODEL=${BELIEF_MODEL:-qwen3.6_27b}
-if [[ "$BELIEF_MODEL" == "qwen3.5_4b" ]]; then
-    BELIEF_WORKERS=${BELIEF_WORKERS:-64}  # belief stage: queries at once; the local server batches them
+UQ_METHOD=${UQ_METHOD:-verbal,belief_model}
+UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}
+if [[ "$UQ_MODEL" == "qwen3.5_4b" ]]; then
+    UQ_WORKERS=${UQ_WORKERS:-64}  # uq stage: queries at once; the local server batches them
 else
-    BELIEF_WORKERS=${BELIEF_WORKERS:-16}  # belief stage: queries at once (threads, API calls)
+    UQ_WORKERS=${UQ_WORKERS:-16}  # uq stage: queries at once (threads, API calls)
 fi
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"
@@ -54,9 +56,9 @@ if [[ "$STAGE" == "generate" || "$STAGE" == "all" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" \
         --stage generate --limit "$LIMIT" --workers "$WORKERS"
 fi
-if [[ "$STAGE" == "belief" || "$STAGE" == "all" ]]; then
+if [[ "$STAGE" == "uq" || "$STAGE" == "all" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" \
-        --stage belief --belief-model "$BELIEF_MODEL" --belief-workers "$BELIEF_WORKERS"
+        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-workers "$UQ_WORKERS"
 fi
 if [[ "$STAGE" == "eval" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" --stage eval

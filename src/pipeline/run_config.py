@@ -2,9 +2,10 @@
 ``run_config.json`` (built, checked against a resumed run, updated).
 
 ``run_config.json`` holds every setting that changes what the agent does
-(:func:`build_run_config`, the generate stage), the belief stage's
-settings per belief model (``belief_models``, :func:`build_belief_config`)
-and the evaluation's judge model; the per-query files carry no run settings.
+(:func:`build_run_config`, the generate stage), the uq stage's settings
+per uncertainty quantification run (``uq_methods``, each method's
+``UQMethod.settings``) and the evaluation's judge model; the per-query files
+carry no run settings.
 Reading it: ``utils.run_files.run_config``.
 """
 
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from utils.io import atomic_write_text, file_lock
-from utils.run_files.run_config import BELIEF_CONFIG_SECTION, RUN_CONFIG_FILE, belief_config_of, read_run_config
+from utils.run_files.run_config import RUN_CONFIG_FILE, UQ_CONFIG_SECTION, read_run_config, uq_config_of
 
 
 def build_run_name_for_pipeline(policy_model: str, llm_model: str, **kwargs) -> str:
@@ -37,11 +38,11 @@ def build_run_name_for_pipeline(policy_model: str, llm_model: str, **kwargs) -> 
 
 #: Sections of ``run_config.json`` that the trajectories of one run
 #: directory share: a generate stage with other values is refused
-#: (``check_run_config``), a belief or eval stage with another ``dataset``
-#: section too (``check_run_dataset``).  ``belief_models`` is the belief
-#: stage's: ``{model: settings}``, one entry per belief model (its short
-#: ``--belief-model`` name, the folder ``belief/{model}/``); other settings
-#: of a model replace that model's beliefs only (``belief_config_diffs``).
+#: (``check_run_config``), a uq or eval stage with another ``dataset``
+#: section too (``check_run_dataset``).  ``uq_methods`` is the uq stage's:
+#: ``{run: settings}``, one entry per uq run (``{method}/{model}`` or
+#: ``{method}``, the folder ``uq/{run}/``); other settings of a run replace
+#: that run's files only (``uq_config_diffs``).
 #: ``evaluation`` may change between calls (it only re-judges).
 LOCKED_RUN_CONFIG_SECTIONS = ("dataset", "agent", "searcher")
 
@@ -61,8 +62,8 @@ def build_run_config(policy_model: str, llm_model: str, *, dataset: str, split: 
 
     Every setting that changes what the agent does is here, with defaults
     resolved, so the run directory's name stays short and the per-query
-    files carry no run settings; the belief stage adds its own section
-    (:func:`build_belief_config`).  *policy_model* is the CLI
+    files carry no run settings; the uq stage adds its own section
+    (``uq_methods``).  *policy_model* is the CLI
     ``--policy-model`` name (``oss_20b``, not the internal alias ``oss``);
     ``max_output_tokens_total`` is the value the agent uses
     (:func:`utils.models.effective_max_output_tokens`).
@@ -116,25 +117,6 @@ def build_run_config(policy_model: str, llm_model: str, *, dataset: str, split: 
     }
 
 
-def build_belief_config(dataset: str, *, max_passage_tokens: Optional[int], **kwargs) -> Dict[str, Any]:
-    """One belief model's entry of the ``belief_models`` section of
-    ``run_config.json``: the belief stage's settings (the belief cap as ``resolve_dataset_defaults`` set
-    it from the dataset).  *max_passage_tokens* is the run's (its agent
-    section): the belief update reads the text the agent was shown."""
-    from belief_model_component import belief_provider_pin
-    from indexing_corpus_dataset.shared.layout import effective_belief_source
-
-    return {
-        "belief_model": kwargs.get("belief_model") or None,
-        "max_beliefs": kwargs.get("max_beliefs"),
-        "belief_source": kwargs["belief_source"],
-        "belief_source_effective": effective_belief_source(kwargs["belief_source"], dataset),
-        "max_passage_tokens": max_passage_tokens,
-        # The OpenRouter hosts its calls are routed to (None: local or unpinned).
-        "openrouter_provider": belief_provider_pin(kwargs.get("belief_model") or ""),
-    }
-
-
 def _openrouter_provider(policy_model: str, backend: str) -> Optional[Dict[str, Any]]:
     """The provider pin of the agent's OpenRouter calls, None when it has
     none (an agent other than OSS, or served by vLLM)."""
@@ -175,7 +157,7 @@ def _write(path: Path, config: Dict[str, Any]) -> None:
 
 def check_run_config(run_dir: Union[str, Path], config: Dict[str, Any]) -> None:
     """Write *config* (:func:`build_run_config`) to ``run_dir/run_config.json``,
-    keeping its belief section; when the run directory already has one (a
+    keeping its uq section; when the run directory already has one (a
     resumed run), first check that the locked sections
     (:data:`LOCKED_RUN_CONFIG_SECTIONS`) are unchanged, so every query of
     the directory ran with the same settings.  Raises SystemExit with the
@@ -192,19 +174,19 @@ def check_run_config(run_dir: Union[str, Path], config: Dict[str, Any]) -> None:
                     f"{path} was written with other settings than this run's: {'; '.join(diffs)}. "
                     "Its queries would mix both; use the same settings, another --output, or remove the run directory."
                 )
-        if BELIEF_CONFIG_SECTION in saved:
-            config = {**config, BELIEF_CONFIG_SECTION: saved[BELIEF_CONFIG_SECTION]}
+        if UQ_CONFIG_SECTION in saved:
+            config = {**config, UQ_CONFIG_SECTION: saved[UQ_CONFIG_SECTION]}
         _write(path, config)
 
 
-def belief_config_diffs(run_dir: Union[str, Path], model: str, section: Dict[str, Any]) -> List[str]:
-    """How *section* (:func:`build_belief_config`) differs from the saved
-    entry of the belief model *model* (``key: old -> new``), empty when it
-    is the same or the run has none.  Reads only."""
-    old = belief_config_of(read_run_config(run_dir), model)
+def uq_config_diffs(run_dir: Union[str, Path], run: str, section: Dict[str, Any]) -> List[str]:
+    """How *section* (``UQMethod.settings``) differs from the saved entry of
+    the uq run *run* (``key: old -> new``), empty when it is the same or the
+    run has none.  Reads only."""
+    old = uq_config_of(read_run_config(run_dir), run)
     if old is None:
         return []
-    return run_config_diffs({model: old}, {model: section}, sections=(model,))
+    return run_config_diffs({run: old}, {run: section}, sections=(run,))
 
 
 def _require_run_config(run_dir: Union[str, Path]) -> Dict[str, Any]:
@@ -215,24 +197,24 @@ def _require_run_config(run_dir: Union[str, Path]) -> Dict[str, Any]:
     return saved
 
 
-def set_belief_config(run_dir: Union[str, Path], model: str, section: Dict[str, Any]) -> None:
-    """Set the entry of the belief model *model* in the run's
-    ``run_config.json`` to *section* (:func:`build_belief_config`); the
-    other models' entries are kept.  The run must have a ``run_config.json``
-    (the generate stage's).  The belief stage calls it after removing the
-    model's beliefs of other settings (:func:`belief_config_diffs`), so an
-    entry never names settings its beliefs were not made with."""
+def set_uq_config(run_dir: Union[str, Path], run: str, section: Dict[str, Any]) -> None:
+    """Set the entry of the uq run *run* in the run's ``run_config.json`` to
+    *section* (``UQMethod.settings``); the other runs' entries are kept.
+    The run must have a ``run_config.json`` (the generate stage's).  The uq
+    stage calls it after removing the run's files of other settings
+    (:func:`uq_config_diffs`), so an entry never names settings its files
+    were not made with."""
     path = Path(run_dir) / RUN_CONFIG_FILE
     with file_lock(path):
         saved = _require_run_config(run_dir)
-        models = saved.setdefault(BELIEF_CONFIG_SECTION, {})
-        if models.get(model) != section:
-            models[model] = section
+        runs = saved.setdefault(UQ_CONFIG_SECTION, {})
+        if runs.get(run) != section:
+            runs[run] = section
             _write(path, saved)
 
 
 def check_run_dataset(run_dir: Union[str, Path], config: Dict[str, Any]) -> None:
-    """The belief and eval stages: stop when the ``dataset`` section of
+    """The uq and eval stages: stop when the ``dataset`` section of
     *config* (:func:`build_run_config`, from this call's settings) differs
     from the run's.  These stages read the saved run with this call's
     qrels and corpus, which must be the generate stage's (a moved corpus
@@ -247,7 +229,7 @@ def check_run_dataset(run_dir: Union[str, Path], config: Dict[str, Any]) -> None
 
 def update_run_config_evaluation(run_dir: Union[str, Path], config: Dict[str, Any]) -> None:
     """Set the ``evaluation`` section of the run's ``run_config.json`` to
-    *config*'s (the belief and eval stages: the section that may change
+    *config*'s (the uq and eval stages: the section that may change
     between calls); the other sections are left as they are.  A run without
     the file is left alone."""
     path = Path(run_dir) / RUN_CONFIG_FILE

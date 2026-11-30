@@ -4,8 +4,8 @@ extra sections (:class:`GroupResult`)."""
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-#: The ``belief_model`` cell of a measure of the generation (no belief model).
-NO_MODEL = "-"
+#: The ``uq_method`` cell of a measure of the generation (no uq run).
+NO_RUN = "-"
 
 
 @dataclass
@@ -17,7 +17,7 @@ class Row:
     ci_low: Optional[float] = None
     ci_high: Optional[float] = None
     n: Optional[int] = None
-    belief_model: str = NO_MODEL
+    uq_method: str = NO_RUN
 
 
 #: An extra section of ``metrics.md``: ``(title, columns, cell rows)``.

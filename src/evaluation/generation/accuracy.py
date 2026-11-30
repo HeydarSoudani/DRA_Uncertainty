@@ -3,8 +3,8 @@ evaluators (``llm_judge.py``, ``numeric_match.py``).
 
 Both ``score`` methods return the same raw dict: ``accuracy``,
 ``num_correct``, ``num_evaluated``, ``num_judge_errors`` and ``per_query``
-(one record per query with ``query_id``, ``correct``, ``judge_error`` and
-``verbal_confidence``); ``{}`` when no query has a ground-truth answer.
+(one record per query with ``query_id``, ``correct`` and ``judge_error``);
+``{}`` when no query has a ground-truth answer.
 
 Rows (``generation`` group):
     accuracy       correct / evaluated (n = evaluated)
@@ -12,7 +12,8 @@ Rows (``generation`` group):
     evaluated      queries with a ground-truth answer
     judge errors   queries the judge could not score (counted incorrect)
 
-Per query: ``correct`` (blank on a judge error), ``verbal_confidence``.
+Per query: ``correct`` (blank on a judge error).  The agent's verbal
+confidence is a uq method (``uncertainty_quantification.methods.verbal``).
 """
 
 from pathlib import Path
@@ -34,8 +35,8 @@ def accuracy_result(metrics: Dict[str, Any], run_dir, save: Callable[[Dict[str, 
     if run_dir is not None:
         save(metrics, Path(run_dir) / ACCURACY_FILE)
     res = GroupResult(raw=metrics, per_query={
-        r["query_id"]: {"correct": None if r.get("judge_error") else bool(r["correct"]),
-                        "verbal_confidence": r.get("verbal_confidence")} for r in metrics["per_query"]})
+        r["query_id"]: {"correct": None if r.get("judge_error") else bool(r["correct"])}
+        for r in metrics["per_query"]})
     res.add(GROUP, ACCURACY, metrics["accuracy"], n=metrics["num_evaluated"])
     res.add(GROUP, CORRECT, metrics["num_correct"])
     res.add(GROUP, EVALUATED, metrics["num_evaluated"])

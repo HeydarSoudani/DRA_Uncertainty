@@ -4,8 +4,8 @@ The judge compares the agent's answer with the ground-truth answer, with the
 grading prompt of BrowseComp-Plus (Chen et al., 2025, arXiv:2508.06600),
 itself OpenAI's BrowseComp simple-evals prompt, kept verbatim
 (:data:`GRADER_TEMPLATE`).  Its ``confidence`` field is kept so saved verdicts
-stay valid, but not read: the agent's own confidence is read from the
-generation (``confidence.py``).  The judge model is
+stay valid, but not read: the agent's own confidence is a uq method
+(``uncertainty_quantification.methods.verbal``).  The judge model is
 ``shared.judge.DEFAULT_JUDGE_MODEL``.
 
 Scoring: binary; accuracy = correct / evaluated (rows: ``accuracy.py``).
@@ -34,7 +34,6 @@ from ..shared.files import ACCURACY_FILE
 from ..shared.judge import DEFAULT_JUDGE_MODEL, complete_within, judge_all, make_judge_client, verdict_key
 from ..shared.result import GroupResult
 from .accuracy import accuracy_result
-from .confidence import verbal_confidence
 from .references import strip_references
 
 logger = logging.getLogger(__name__)
@@ -290,8 +289,8 @@ class AccuracyEvaluator:
         saved in ``{run_dir}/eval/generation/accuracy.jsonl`` for unchanged queries.
 
         Returns ``accuracy``, ``num_correct``, ``num_evaluated``,
-        ``num_judge_errors`` and ``per_query`` (the judge records, with the
-        agent's ``verbal_confidence``); ``{}`` when no query has an answer.
+        ``num_judge_errors`` and ``per_query`` (the judge records); ``{}``
+        when no query has an answer.
         An empty generation is incorrect without a judge call.
         """
         if not any(self.answers.get(qid) for qid in results):
@@ -310,10 +309,6 @@ class AccuracyEvaluator:
                 max_workers=self.max_concurrent_judges, desc="[Judge]",
             )
 
-        # The agent's own confidence, read from the generation (never the
-        # judge's extraction, which defaults a missing one to 100).
-        for r in per_query:
-            r["verbal_confidence"] = verbal_confidence(results[r["query_id"]].get("generation", ""))
         num_correct = sum(1 for r in per_query if r["correct"])
         num_evaluated = len(per_query)
         return {
@@ -331,7 +326,6 @@ class AccuracyEvaluator:
         ``eval/metrics.md``, the judge model in ``run_config.json``."""
         if not metrics:
             return
-        fields = ("query_id", "key", "correct", "judge_error", "extracted_final_answer",
-                  "reasoning", "verbal_confidence")
+        fields = ("query_id", "key", "correct", "judge_error", "extracted_final_answer", "reasoning")
         write_jsonl(output_path, [{k: r.get(k) for k in fields} for r in metrics.get("per_query", [])])
 

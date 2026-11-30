@@ -7,27 +7,27 @@ The generate stage writes, per query (:func:`save_query_outputs`):
     trajectory/{qid}.jsonl                       the steps, then the meta line (``trajectory``);
                                                  written last: it marks the query as finished
 
-The belief stage reads a query's saved run back
-(``belief_model_component.read_saved_query``) and writes
-``belief/{model}/{qid}.jsonl``, one folder per belief model (``belief``);
-both write ``run_config.json`` (``pipeline.run_config``; read by
-``run_config``).  The evaluation only reads these files
-(:func:`load_result_from_saved_files`, ``belief.load_belief_files``) and
-writes its own under ``eval/`` (``evaluation.shared.files``).
+The uq stage reads a query's saved run back
+(``uncertainty_quantification.shared.read_saved_query``) and writes
+``uq/{run}/{qid}.jsonl``, one folder per uncertainty quantification run
+(``{method}/{model}`` or ``{method}``, ``uq``); both write
+``run_config.json`` (``pipeline.run_config``; read by ``run_config``).  The
+evaluation only reads these files (:func:`load_result_from_saved_files`,
+``uq.load_uq_files``) and writes its own under ``eval/``
+(``evaluation.shared.files``).
 """
 
 from pathlib import Path
 from typing import Any, Dict, List, Union
 
-from .belief import (SCHEMA_VERSION, belief_dir, belief_models, belief_schemas, believed_queries, load_belief_files,
-                     save_belief)
 from .generation import GENERATION_DIR, read_generation, save_generation
 from .retrieval import CITED_DIR, SEEN_DIR, SURFACED_DIR, save_retrieval
 from .trajectory import TRAJECTORY_DIR, read_trajectory, save_trajectory, scan_queries
 from .trajectory_logger import AGENT_META_KEYS
+from .uq import UQ_DIR, load_uq_files, save_uq_file, uq_dir, uq_done_queries, uq_runs, uq_schemas
 
-#: Per-query output directories of the generate stage (``belief/`` is the
-#: belief stage's, created by its writer).
+#: Per-query output directories of the generate stage (``uq/`` is the uq
+#: stage's, created by its writer).
 QUERY_OUTPUT_DIRS = (SURFACED_DIR, SEEN_DIR, CITED_DIR, GENERATION_DIR, TRAJECTORY_DIR)
 
 
@@ -96,9 +96,8 @@ def load_result_from_saved_files(run_dir: Union[str, Path], query_id: str) -> Di
 
 
 #: What the other packages import from here; the rest is read from the
-#: modules (``belief``, ``retrieval``, ``run_config``, ``trajectory``, ...).
+#: modules (``retrieval``, ``run_config``, ``trajectory``, ``uq``, ...).
 __all__ = [
     "QUERY_OUTPUT_DIRS", "setup_output_dirs", "save_query_outputs", "load_result_from_saved_files", "scan_queries",
-    "SCHEMA_VERSION", "belief_dir", "belief_models", "belief_schemas", "believed_queries", "load_belief_files",
-    "save_belief",
+    "UQ_DIR", "load_uq_files", "save_uq_file", "uq_dir", "uq_done_queries", "uq_runs", "uq_schemas",
 ]

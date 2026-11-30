@@ -1,7 +1,7 @@
 """Evidence uptake: does the belief's certainty s_t rise when the agent finds
 a gold document, and stay put when it finds none?
 
-Reads one belief model's step records (``belief/{model}/{qid}.jsonl``) and
+Reads one belief model's step records (``uq/belief_model/{model}/{qid}.jsonl``) and
 the run's qrels.  QA datasets only: the qrels of a report dataset are
 pooled, so an unjudged relevant document would count as a no-evidence
 document.
@@ -34,9 +34,9 @@ Per query: ``evidence_uptake``, ``false_uptake``.  No LLM call.
 
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from belief_model_component import UNKNOWN, status_probability
+from uncertainty_quantification.methods.belief_model import UNKNOWN, status_probability
 
-from ..shared.context import BELIEF_MODEL, EvalContext, EvalSetup
+from ..shared.context import UQ_RUN, EvalContext, EvalSetup
 from ..shared.measures import bootstrap_ci, mean
 from ..shared.result import GroupResult
 from .metrics import EVIDENCE_UPTAKE, FALSE_UPTAKE, GROUP
@@ -72,7 +72,7 @@ def _query_uptake(steps: List[Dict[str, Any]], relevant: Set[str]) -> Tuple[List
 
 def evidence_uptake(files: Dict[str, Tuple[Any, List[Dict], Any]],
                     qrels: Dict[str, Dict[str, Any]]) -> GroupResult:
-    """The uptake rows of the belief *files* (``load_belief_files``) against
+    """The uptake rows of the belief *files* (``utils.run_files.load_uq_files``) against
     *qrels* (``{query_id: {doc_id: grade}}``, already thresholded); empty
     when no query has a scored step."""
     per_query: Dict[str, Dict[str, Optional[float]]] = {}
@@ -90,10 +90,11 @@ def evidence_uptake(files: Dict[str, Tuple[Any, List[Dict], Any]],
 
 
 class EvidenceUptakeEvaluator:
-    """:func:`evidence_uptake` of each belief model; QA datasets."""
+    """:func:`evidence_uptake` of each belief model run; QA datasets."""
 
     name = "belief"
-    scope = BELIEF_MODEL
+    scope = UQ_RUN
+    methods = ("belief_model",)
     provides = None
 
     @classmethod
@@ -103,4 +104,4 @@ class EvidenceUptakeEvaluator:
     def evaluate(self, ctx: EvalContext) -> GroupResult:
         if not ctx.qrels:
             return GroupResult()
-        return evidence_uptake(ctx.belief_files, ctx.qrels)
+        return evidence_uptake(ctx.uq_files, ctx.qrels)

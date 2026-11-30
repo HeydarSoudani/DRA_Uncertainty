@@ -3,7 +3,7 @@
 The belief model makes its belief list once per sample
 (``BeliefModel.reset`` calls ``BeliefSource.get``).  This module decides
 which source that is, from the dataset and the run's ``belief_source``;
-the caller (the belief stage of dra_inference) only passes these settings.
+the caller (the uq stage of dra_inference) only passes these settings.
 
 Per query:
 
@@ -31,7 +31,7 @@ Functions:
 - ``check_max_beliefs``: the cap is for silver beliefs only.
 - ``check_belief_inputs``: before any model is loaded (no LLM call).
 - ``build_belief_source``: the source of a split, built once and shared
-  by the belief stage's workers.
+  by the uq stage's workers.
 - ``dataset_gold_beliefs``: the gold belief producer of an annotation
   dataset.
 - ``prepare_beliefs``: makes the missing beliefs of the run's queries
@@ -139,7 +139,7 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
     when the files the gold beliefs are made from are missing (under
     *data_root*, the run's ``--data-path``; None: ``layout.dataset_root``)."""
     if not belief_model:
-        raise SystemExit("The belief stage needs a belief model: pass --belief-model")
+        raise SystemExit("The belief model method needs an LLM: pass --uq-model")
     check_max_beliefs(dataset, max_beliefs)
     spec = DATASET_SPECS[dataset]
     source = effective_belief_source(belief_source, dataset)

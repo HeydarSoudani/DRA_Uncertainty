@@ -1,4 +1,4 @@
-"""The ``belief`` group: its metric names and its log line (per belief model)."""
+"""The ``belief`` group: its metric names and its log line (per belief model run)."""
 
 from typing import List, Optional
 
@@ -12,11 +12,11 @@ EVIDENCE_UPTAKE = "evidence uptake"
 FALSE_UPTAKE = "false uptake"
 UPDATE_CALLS = "update calls"
 GATE_FAILED = "update calls: format gate failed"
-#: Title of the issue table (one per belief model, suffixed `` ({model})``).
+#: Title of the issue table (one per belief model run, suffixed `` ({run})``).
 ISSUES_SECTION = "Belief update issues (every call)"
 
 
-def model_log_line(rows: List[Row]) -> Optional[str]:
+def run_log_line(rows: List[Row]) -> Optional[str]:
     """``belief       evidence uptake 0.570 [0.47,0.67] (n 180) | false uptake ...
     | update calls 1840 | format gate failed 0.020 | belief tok 18230``; the
     belief tokens are the ``trajectory`` group's.  None without any of them."""

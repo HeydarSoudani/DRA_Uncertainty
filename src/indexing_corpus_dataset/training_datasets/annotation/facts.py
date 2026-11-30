@@ -159,7 +159,7 @@ def member_rows(rows: Iterable[dict], lines: Dict[str, dict]) -> Dict[str, dict]
     """The query rows of a dataset, each with its ``members``, ``property``
     and ``aggregation`` from its line of *lines* (``read``; [] and None for a
     query without members), by id: the multi-member row the gold beliefs of
-    TRQA are made from (``belief_model_component/init/trqa_gold.py``)."""
+    TRQA are made from (``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``)."""
     out = {}
     for r in rows:
         item = lines.get(str(r["id"]))

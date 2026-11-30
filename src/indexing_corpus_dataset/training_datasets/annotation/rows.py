@@ -5,7 +5,7 @@ facts of each query (their statements, passages and values; TRQA's
 members, property and aggregation) are in its line of the annotations file
 (``facts.py``).  The rows hold no beliefs: the belief model makes its gold
 beliefs when it first needs them, as at inference
-(``belief_model_component/init``), as the dataset's ``gold_beliefs``
+(``uncertainty_quantification/methods/belief_model/init``), as the dataset's ``gold_beliefs``
 (``layout.DATASET_SPECS``) says: from its facts (infoseek_hard, frames:
 multi-hop; webshaper: multi-clue; ``init/fact_gold.py``), or, for a
 multi-member query (the TRQA datasets), from its members (``init/trqa_gold.py``,

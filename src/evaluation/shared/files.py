@@ -4,7 +4,7 @@
                     order), then the extra sections; parsed back by
                     :func:`read_metrics`, :func:`read_header`, :func:`read_sections`
     per_query.csv   one row per query, every per-query value of every group
-                    (a belief model's columns prefixed ``{model}/``); parsed
+                    (a uq run's columns prefixed ``{run}/``); parsed
                     back by :func:`read_per_query`
     generation/     the generation evaluators' own files (``accuracy.jsonl``,
                     or the Auto-ARGUE cache and ``scores.tsv``)
@@ -30,7 +30,7 @@ PER_QUERY_FILE = f"{EVAL_DIR}/per_query.csv"
 GENERATION_EVAL_DIR = f"{EVAL_DIR}/generation"
 ACCURACY_FILE = f"{GENERATION_EVAL_DIR}/accuracy.jsonl"
 #: Columns of the ``metrics.md`` table.
-COLUMNS = ("group", "belief_model", "metric", "value", "ci_low", "ci_high", "n")
+COLUMNS = ("group", "uq_method", "metric", "value", "ci_low", "ci_high", "n")
 
 
 def fmt(value: Any, digits: int = 4) -> str:
@@ -66,7 +66,7 @@ def write_metrics(path: Path, header: Dict[str, Any], rows: List[Row], sections:
     :data:`GROUPS` order), then each of *sections* as a titled table."""
     order = {g: i for i, g in enumerate(GROUPS)}
     rows = sorted(rows, key=lambda r: order.get(r.group, len(GROUPS)))
-    body = [[r.group, r.belief_model, r.metric, fmt(r.value), fmt(r.ci_low), fmt(r.ci_high), fmt(r.n)]
+    body = [[r.group, r.uq_method, r.metric, fmt(r.value), fmt(r.ci_low), fmt(r.ci_high), fmt(r.n)]
             for r in rows]
     lines = ["# Evaluation", ""] + [f"- {k}: {v}" for k, v in header.items()] + [""]
     lines += table(list(COLUMNS), body)
@@ -107,7 +107,7 @@ def read_metrics(path: Path) -> List[Row]:
                 return math.nan if cell == "n/a" else cell
 
         rows.append(Row(cells[0], cells[2], num(cells[3]), num(cells[4]), num(cells[5]), num(cells[6]),
-                        belief_model=cells[1]))
+                        uq_method=cells[1]))
     return rows
 
 

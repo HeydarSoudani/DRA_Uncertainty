@@ -496,7 +496,7 @@ class WebWeaver_Agent(BasicAgent):
                 for doc in docs[:self.seen_top_k]:
                     entry_id = f"id_{self._entry_counter}"
                     self._entry_counter += 1
-                    # The shared cut: the text every agent and the belief stage read.
+                    # The shared cut: the text every agent and the uq stage read.
                     text = doc_text(doc, self.max_passage_tokens)
                     title = doc.get("title") or (doc.get("metadata", {}).get("title") if isinstance(doc.get("metadata"), dict) else None) or ""
                     new_entries[entry_id] = {

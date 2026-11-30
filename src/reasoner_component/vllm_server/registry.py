@@ -25,7 +25,7 @@ MODELS_DIR = Path(os.environ.get("DRA_MODELS_DIR", "/projects/0/prjs0834/heydars
 
 # One port per role.  The belief port stays outside sshd's X11 forwarding range
 # (6000 + display number, taken on login nodes) and outside ``cleanup_ports``:
-# the belief stage starts its own server after the generate stage.
+# the uq stage starts its own server after the generate stage.
 AGENT_PORT = 6008
 JUDGE_PORT = 6009
 BELIEF_PORT = 7010
@@ -96,7 +96,7 @@ def _qwen7b_agent(model: str, label: str) -> ServerSpec:
 
 
 def _qwen35_4b_belief(model: str, label: str) -> ServerSpec:
-    # Tuned for throughput: the belief stage sends --belief-workers requests at
+    # Tuned for throughput: the uq stage sends --uq-workers requests at
     # once, and every call shares the system prompt.  Paged attention reserves
     # nothing for max_model_len up front, so it covers the longest belief call.
     return ServerSpec(

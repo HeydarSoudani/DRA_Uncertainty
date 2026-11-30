@@ -3,7 +3,7 @@ of the qrels, the page title of each member's first document, and the
 annotation line of a query.  Shared by the TRQA training datasets
 (``relevance.py``), the trqa_test build (``trqa_test/build_trqa_test.py``)
 and the TRQA gold beliefs of the belief model
-(``belief_model_component/init/trqa_gold.py``), so trqa_test's annotations
+(``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``), so trqa_test's annotations
 and the training datasets' are made the same way."""
 
 from pathlib import Path

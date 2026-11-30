@@ -18,9 +18,18 @@ from .run_config import (
 )
 
 #: The stages of a run (``--stage``; see ``experiments/inference/dra_inference.py``).
-STAGES = ("generate", "belief", "eval", "all")
+STAGES = ("generate", "uq", "eval", "all")
 GENERATES = ("generate", "all")
-BELIEVES = ("belief", "all")
+QUANTIFIES = ("uq", "all")
+
+#: The method-specific CLI settings given to the uq methods
+#: (``UQContext.options``, ``UQMethod.check_inputs``).
+UQ_OPTION_KEYS = ("belief_source", "max_beliefs")
+
+
+def uq_options(kwargs: dict) -> dict:
+    """The method-specific settings of the pipeline *kwargs*."""
+    return {k: kwargs.get(k) for k in UQ_OPTION_KEYS}
 
 
 # Retrievers whose hits are read from the corpus file by row (DenseRetriever).
@@ -31,8 +40,8 @@ def check_search_inputs(dataset: str, split: str, corpus_path: str, index_dir: O
                         retriever: Optional[str] = None) -> None:
     """Stop when the corpus of the run (and, given *index_dir* and
     *retriever*, the retriever's index over it: the generate stage) is not
-    on disk, naming each missing file.  The belief stage reads documents
-    from the corpus by id and needs no index."""
+    on disk, naming each missing file.  The uq stage reads documents from
+    the corpus by id and needs no index."""
     missing = [("corpus", Path(corpus_path))]
     if index_dir is not None and retriever is not None:
         missing.append((f"{retriever} index", index_path(retriever, index_dir, corpus_path)))
@@ -81,7 +90,7 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
         **kwargs:      The pipeline kwargs (``assemble_pipeline_kwargs``).
 
     ``limit`` and ``query_ids_file`` choose which queries the generate and
-    belief stages run; the evaluation always scores every finished query of
+    uq stages run; the evaluation always scores every finished query of
     the run directory (``pipeline.runner.run_pipeline``).
     """
     from deep_research_agents.agents import ALL_AGENTS
@@ -111,7 +120,7 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
                          "(download or build the dataset first: README.md, Data and indices)")
 
     # ==================== Load Dataset ====================
-    # The qrels are read once; the evaluation and the belief model use the
+    # The qrels are read once; the evaluation and the uq methods use the
     # grades at min_relevance_score.  Only queries with a relevant doc are run.
     queries, all_qrels, answers = load_split(data_path, file_data_set, query_key=query_key, dataset=dataset)
     if qrels_data_path != data_path:
@@ -140,11 +149,17 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
     all_questions = dict(queries)
 
     stage = kwargs["stage"]
-    if stage in BELIEVES:
-        check_search_inputs(dataset, file_data_set, kwargs["corpus_path"])
-        from belief_model_component import check_belief_inputs
-        check_belief_inputs(dataset, kwargs["belief_source"], kwargs["belief_model"], kwargs["max_beliefs"],
-                            split=file_data_set, data_root=data_path)
+    if stage in QUANTIFIES:
+        # Each method's inputs, before any query runs: the corpus for a
+        # method that reads the documents, then the method's own checks.
+        from uncertainty_quantification import method_class
+        classes = [method_class(name) for name in kwargs["uq_methods"]]
+        if any(cls.reads_documents for cls in classes):
+            check_search_inputs(dataset, file_data_set, kwargs["corpus_path"])
+        for cls in classes:
+            if DATASET_SPECS[dataset].task in cls.tasks:
+                cls.check_inputs(dataset, file_data_set, data_path, kwargs["uq_model"] if cls.uses_llm else None,
+                                 uq_options(kwargs))
 
     # ==================== Resume: skip already-generated queries ====================
     # Named and recorded by the CLI --policy-model name (oss_20b, not oss).
@@ -166,7 +181,7 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
         # settings: a resume with other ones stops here, before any query runs.
         check_run_config(run_dir, run_config)
     else:
-        # The belief and eval stages read the saved run with this call's
+        # The uq and eval stages read the saved run with this call's
         # qrels and corpus (the dataset section, which must be the run's);
         # only the evaluation settings (e.g. the judge) may change.
         check_run_dataset(run_dir, run_config)

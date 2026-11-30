@@ -1,4 +1,5 @@
-"""The agent's turn as the belief update reads it.
+"""The agent's turn: its reasoning of one search iteration, as the
+uncertainty methods read it (the belief update in particular).
 
 The turn of search iteration t is the agent's reasoning of that iteration,
 written after it read the passages of iteration t-1; its search queries are
@@ -8,7 +9,7 @@ of iteration t reads turn t, with the passages its queries returned, for
 what the turn says about each belief (think observations, labelled
 "t<t>"); the final update reads the answer turn's reasoning only
 (``answer_reasoning``), and the final scorer its final answer only.  The
-belief stage passes the two apart; ``split_answer_turn`` recovers them from
+uq stage passes the two apart; ``split_answer_turn`` recovers them from
 a joined answer turn.
 
 The text is built the same way at inference (``BaseAgent`` passes the

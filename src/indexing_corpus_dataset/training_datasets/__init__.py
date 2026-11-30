@@ -49,7 +49,7 @@ gets its first passage (its lead); a web page gets none (``not_found``, or
 without any gold passage is dropped.  Beliefs are not part of the build:
 the belief model makes its gold beliefs when it first needs them (stage
 teacher;
-``belief_model_component/init``).
+``uncertainty_quantification/methods/belief_model/init``).
 
 infoseek_hard: InfoSeek-Hard questions of the hardness cells; the facts are
 the claims of the research tree, each judged on chunks 1 and 2 of its page
@@ -101,7 +101,7 @@ Layout (each layer imports only the ones above it; nothing imports
 
 The TRQA gold beliefs of the belief model (made from the members of the
 annotation lines: trqa_test's at inference, the TRQA datasets' in
-training) are in ``belief_model_component/init/trqa_gold.py``.
+training) are in ``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``.
 """
 
 from typing import Optional

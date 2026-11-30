@@ -7,7 +7,6 @@
     accuracy.py         the accuracy rows both of them produce
     argue.py            ArgueReportEvaluator: a report against the request's
                         nuggets with Auto-ARGUE (``report_eval == "argue"``: NeuCLIR, RAGTIME)
-    confidence.py       verbal_confidence: the agent's confidence, read from the generation
     references.py       the References block of a generation
     report_sentences.py a report split into cited sentences (Auto-ARGUE's input)
     metrics.py          metric names and the log line
@@ -17,8 +16,7 @@ read by the uncertainty group.
 """
 
 from .argue import ArgueReportEvaluator
-from .confidence import verbal_confidence
 from .llm_judge import AccuracyEvaluator
 from .numeric_match import NumericMatchEvaluator
 
-__all__ = ["AccuracyEvaluator", "ArgueReportEvaluator", "NumericMatchEvaluator", "verbal_confidence"]
+__all__ = ["AccuracyEvaluator", "ArgueReportEvaluator", "NumericMatchEvaluator"]

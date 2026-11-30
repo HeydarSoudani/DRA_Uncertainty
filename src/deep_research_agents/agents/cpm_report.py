@@ -412,7 +412,7 @@ class CPMReport(BasicAgent):
         # Extract passages from fused docs
         fused_passages = []
         for idx, doc in enumerate(fused_docs):
-            # Whole and stripped, as every agent and the belief stage read it;
+            # Whole and stripped, as every agent and the uq stage read it;
             # cut to the shared max_passage_tokens when shown (_process_passages_with_citation).
             text = doc_text(doc, None)
             if not text:

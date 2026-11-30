@@ -32,21 +32,24 @@ Agentic workflows:
 Stages (--stage):
     generate   Run the agent on the queries without a finished trajectory, save
                its files, then evaluate the generation (retrieval, generation,
-               verbal confidence, trajectory).
-    belief     Run the belief model --belief-model over the finished
-               trajectories without a belief file of its own, in its folder
-               belief/{model}/ (pipeline.belief_stage: no agent, no
-               retrieval; document text from the corpus by id), then evaluate
-               that belief model and add it to the run's evaluation files.  One
-               generation, many belief models: each has its own folder and its
-               own rows; other settings of a model replace that model's beliefs only.
+               trajectory).
+    uq         Run the uncertainty quantification methods of --uq-method
+               (comma-separated, in order; src/uncertainty_quantification,
+               UQ_METHODS) over the finished trajectories without a file of
+               their own, each in its folder uq/{run}/ (run: {method}/{model}
+               for a method calling the LLM --uq-model, {method} for one
+               calling none; pipeline.uq_stage: no agent, no retrieval;
+               document text from the corpus by id), then evaluate those runs
+               and add them to the run's evaluation files.  One generation,
+               many uq runs: each has its own folder and its own rows; other
+               settings of a run replace that run's files only.
     eval       Evaluate the run from its saved files (judge verdicts reused),
-               every belief model of the run.
-    all        generate, then belief, then evaluate everything.
+               every uq run of the run directory.
+    all        generate, then uq, then evaluate everything.
 
 This file is the CLI: the settings (YAML config + flags) and the setup of
 the run.  The stages themselves are the ``pipeline`` package (src/pipeline/:
-cli, run_config, run_plan, runner, generate_stage, belief_stage, workers,
+cli, run_config, run_plan, runner, generate_stage, uq_stage, workers,
 factories, resources).
 
 Output structure: see OUTPUT STRUCTURE at the end of this file.
@@ -69,6 +72,7 @@ logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 logging.getLogger("asyncio.sslproto").setLevel(logging.CRITICAL)
 
 from indexing_corpus_dataset.shared.layout import BELIEF_SOURCES, DATASETS
+from uncertainty_quantification import UQ_METHODS, parse_methods
 from utils.paths import OUTPUT_ROOT
 
 from utils.models import (
@@ -112,10 +116,15 @@ def _resolve_args(args, extras):
     if cli_belief_source is not None:
         args.belief_source = cli_belief_source
 
-    # ── Map --belief-model to its LLM (the full id is what the bank and run_config record);
-    # the short name names the model's folder (belief/{name}/) and run_config entry ──
-    args.belief_model_name = args.belief_model
-    args.belief_model = BELIEF_MODEL_TO_LLM[args.belief_model]
+    # ── The uq methods (--uq-method, comma-separated) and their LLM: --uq-model
+    # maps to its full id (what the belief bank and run_config record); the
+    # short name names the run's folder (uq/{method}/{name}/) and run_config entry ──
+    try:
+        args.uq_methods = parse_methods(args.uq_method)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    args.uq_model_name = args.uq_model
+    args.uq_model = BELIEF_MODEL_TO_LLM[args.uq_model]
 
     # ── Derive --llm-model from --policy-model ────────────────────────────-
     args.llm_model = POLICY_MODEL_TO_LLM[args.policy_model]
@@ -157,8 +166,8 @@ def main():
     vllm_manager = VLLMServerManager()
 
     # Workers and GPUs of the generate stage, set below when there are
-    # queries to generate: the belief and eval stages use no GPU (they run
-    # on a CPU machine), so nothing here touches torch or CUDA for them.
+    # queries to generate: the uq and eval stages use no GPU (they run on a
+    # CPU machine), so nothing here touches torch or CUDA for them.
     workers = 1
     gpu_ids = None
     total_gpus_on_machine = 0
@@ -196,14 +205,14 @@ def main():
             **pipeline_kwargs,
         )
 
-        # With nothing to generate (the belief or eval stage, or every query
+        # With nothing to generate (the uq or eval stage, or every query
         # generated) no vLLM server, LLM client, retriever or reranker is set
-        # up.  The belief stage reads the documents from the corpus and calls
-        # its own model (belief_workers threads); the LLM-as-judge evaluators
-        # use the OpenRouter-hosted judge, so no GPU is needed for them.
+        # up.  The uq stage reads the documents from the corpus and its
+        # methods call their own model (uq_workers threads); the LLM-as-judge
+        # evaluators use the OpenRouter-hosted judge, so no GPU is needed for them.
         if not plan.queries and (args.workers != 1 or args.gpu_ids is not None):
             print("[Workers] Nothing to generate: --workers and --gpu-ids are ignored "
-                  "(the belief stage runs --belief-workers threads)")
+                  "(the uq stage runs --uq-workers threads)")
         if plan.queries:
             worker_plan = plan_generate_workers(args, vllm_manager, len(plan.queries))
             workers, gpu_ids = worker_plan.workers, worker_plan.gpu_ids
@@ -264,19 +273,20 @@ def parse_args():
     )
 
     # ── Stage ───────────────────────────────────────────────────────────────
-    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, verbal confidence, trajectory). 'belief': the belief model --belief-model over the finished trajectories without a belief file of its own (belief/{model}/{qid}.jsonl and .md, one folder per belief model; no agent and no retrieval: the documents' text is read from the corpus by id), then the evaluation of that belief model, added to the run's evaluation files (the generation's rows and other belief models' rows kept); other settings (--belief-source, --max-beliefs) than the model's saved ones replace that model's beliefs only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every belief model of the run; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the belief evaluation makes none). 'all': generate, then belief, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
+    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories without a file of their own (uq/{run}/{qid}.jsonl, and .md for a method writing a readable view; one folder per run: {method}/{model} or {method}; no agent and no retrieval: the documents' text is read from the corpus by id), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
     parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="Path to the YAML file holding the mostly-fixed pipeline variables. Any value in it can be overridden by passing the matching --flag on the CLI.")
-    # ── Generation (the belief and eval stages need the same values to find the run directory) ──
+    # ── Generation (the uq and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")
     parser.add_argument("--subset", type=_none_if_null, default=None, help="Dataset subset/collection (unset or null = the dataset's default in layout.DATASET_SPECS). trqa_test: wiki1|wiki2|ecommerce; the training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): the split sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run.")
     parser.add_argument("--policy-model", type=str, default="glm", choices=list(POLICY_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
     parser.add_argument("--retriever", type=str, default="qwen3_emb_4b", choices=["bm25", "spladepp", "spladev3", "rerank_l6", "rerank_l12", "contriever", "dpr", "e5", "bge", "qwen3_emb_0.6b", "qwen3_emb_4b", "qwen3_emb_8b", "agentir_4b"], help="Retriever; its index must be built for --dataset.")
-    parser.add_argument("--workers", type=int, default=1, help="Query-level worker processes of the generate stage; each loads its own retriever and agent. On a GPU machine one worker per GPU (capped at the GPUs, or at --gpu-ids); on a CPU machine CPU processes (the retriever on CPU, one copy in RAM each). 0 = auto: the GPU count, 1 without GPU. Ignored by the belief and eval stages (no GPU; the belief stage runs --belief-workers threads).")
-    # ── Belief ──────────────────────────────────────────────────────────────
-    parser.add_argument("--belief-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(BELIEF_MODEL_TO_LLM), help="Belief model (its folder belief/{name}/ of the run, one per model); its LLM is selected from src/utils/models.py BELIEF_MODEL_TO_LLM: qwen3.5_4b (Qwen/Qwen3.5-4B on local vLLM: the belief stage starts its server on the first visible GPU, port 7010, and stops it after; needs a GPU), qwen3.5_9b (openrouter/qwen/qwen3.5-9b) or qwen3.6_27b (openrouter/qwen/qwen3.6-27b). One LLM for its three calls: belief init (banked under the LLM id), belief update and final score.")
-    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="Beliefs of the belief model: gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --belief-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Unset = belief_source in --config.")
+    parser.add_argument("--workers", type=int, default=1, help="Query-level worker processes of the generate stage; each loads its own retriever and agent. On a GPU machine one worker per GPU (capped at the GPUs, or at --gpu-ids); on a CPU machine CPU processes (the retriever on CPU, one copy in RAM each). 0 = auto: the GPU count, 1 without GPU. Ignored by the uq and eval stages (no GPU; the uq stage runs --uq-workers threads).")
+    # ── Uncertainty quantification ─────────────────────────────────────────
+    parser.add_argument("--uq-method", type=str, default="verbal,belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()) + ". A method not for the dataset's task (verbal on a report dataset) is skipped.")
+    parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(BELIEF_MODEL_TO_LLM), help="The LLM of the uq methods that call one (their runs uq/{method}/{name}/, one per model); its id is selected from src/utils/models.py BELIEF_MODEL_TO_LLM: qwen3.5_4b (Qwen/Qwen3.5-4B on local vLLM: the method starts its server on the first visible GPU, port 7010, and stops it after; needs a GPU), qwen3.5_9b (openrouter/qwen/qwen3.5-9b) or qwen3.6_27b (openrouter/qwen/qwen3.6-27b). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score.")
+    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Unset = belief_source in --config.")
     # ── Shared ──────────────────────────────────────────────────────────────
-    parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, the belief stage's trajectories left without a belief file. The evaluation still scores every finished query of the run (as with --query-ids-file).")
+    parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, each uq method's trajectories left without a file of its own. The evaluation still scores every finished query of the run (as with --query-ids-file).")
     parser.add_argument("--quiet", type=parse_bool, nargs="?", const=True, default=False, help="Print minimal logs (overrides verbose)")
 
     args, extras = parser.parse_known_args()
@@ -297,9 +307,9 @@ if __name__ == "__main__":
 #
 #   One home per fact: each file below holds its facts only.
 #     ├── run_config.json       every resolved setting: dataset, agent, searcher (generate
-#     │                         stage; a resume with other settings is refused), belief_models
-#     │                         ({model: settings}, belief stage; other settings of a model
-#     │                         replace that model's beliefs), evaluation
+#     │                         stage; a resume with other settings is refused), uq_methods
+#     │                         ({run: settings}, uq stage; other settings of a run replace
+#     │                         that run's files), evaluation
 #     ├── .run_config.json.lock the lock of run_config.json's updates (utils.io.file_lock)
 #     ├── retrieval/
 #     │   ├── surfaced/{qid}.trec   surfaced-doc TREC (raw retriever output, col 6 = iter_N)
@@ -312,20 +322,22 @@ if __name__ == "__main__":
 #     │   │                     agent_generation); written last: the meta line marks the
 #     │   │                     query as generated
 #     │   └── {qid}.md          the same trajectory, human-readable, written live
-#     ├── belief/{model}/       belief stage (pipeline.belief_stage), one folder per
-#     │   │                     belief model (--belief-model short name)
-#     │   ├── {qid}.jsonl       meta line + one line per search iteration + final line
-#     │   │                     (utils.run_files.belief); written last: marks the query as done
-#     │   └── {qid}.md          the same belief, human-readable
+#     ├── uq/                   uq stage (pipeline.uq_stage), one folder per uq run
+#     │   ├── verbal/           a method calling no LLM: uq/{method}/
+#     │   │   └── {qid}.jsonl   meta line + final line (the stated confidence)
+#     │   └── belief_model/{model}/   a method calling --uq-model: uq/{method}/{model}/
+#     │       ├── {qid}.jsonl   meta line + the method's step lines + final line
+#     │       │                 (utils.run_files.uq); written last: marks the query as done
+#     │       └── {qid}.md      the method's readable view, when it writes one
 #     └── eval/                 the evaluation (evaluation.runner): generate scores the
-#         │                     generation's rows, belief its model's rows, eval and all every row
-#         ├── metrics.md        one table: group | belief_model | metric | value | ci_low |
+#         │                     generation's rows, uq its runs' rows, eval and all every row
+#         ├── metrics.md        one table: group | uq_method | metric | value | ci_low |
 #         │                     ci_high | n (retrieval, generation, uncertainty, belief,
-#         │                     trajectory); belief_model "-" on the rows of the generation
-#         │                     (verbal confidence included), one row per belief model on
-#         │                     the belief score and belief rows
-#         ├── per_query.csv     every per-query value of every group (a belief model's
-#         │                     columns prefixed "{model}/")
+#         │                     trajectory); uq_method "-" on the rows of the generation,
+#         │                     the uq run (e.g. belief_model/qwen3.5_9b, verbal) on its
+#         │                     uncertainty rows and the belief model's belief rows
+#         ├── per_query.csv     every per-query value of every group (a uq run's
+#         │                     columns prefixed "{run}/")
 #         └── generation/       accuracy.jsonl: per-query answer correctness (datasets with
 #                               answers); or Auto-ARGUE inputs, cached judgments and
 #                               per-query scores.tsv (report datasets)
@@ -335,11 +347,11 @@ if __name__ == "__main__":
 # ============================================================================
 #   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 1 --workers 1 
 #   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --workers 1 --quiet
-#   python experiments/inference/dra_inference.py --stage belief --dataset browsecomp_plus --limit 1 --belief-model qwen3.5_9b
-#   python experiments/inference/dra_inference.py --stage belief --dataset trqa_test --subset wiki2 --limit 1
+#   python experiments/inference/dra_inference.py --stage uq --uq-method verbal,belief_model --dataset browsecomp_plus --limit 1 --uq-model qwen3.5_9b
+#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset trqa_test --subset wiki2 --limit 1
 #   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet
 
 #   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 2 --workers 2 --quiet
 #   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 2 --workers 2 --quiet
-#   python experiments/inference/dra_inference.py --stage belief --dataset browsecomp_plus --limit 2 --quiet
-#   python experiments/inference/dra_inference.py --stage belief --dataset trqa_test --subset wiki2 --limit 1 --quiet
+#   python experiments/inference/dra_inference.py --stage uq --dataset browsecomp_plus --limit 2 --quiet
+#   python experiments/inference/dra_inference.py --stage uq --uq-method verbal --dataset trqa_test --subset wiki2 --quiet

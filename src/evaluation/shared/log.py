@@ -1,21 +1,21 @@
 """The terminal block of an evaluation.
 
-Each group writes its own lines (``log_line`` / ``model_log_line`` in its
+Each group writes its own lines (``log_line`` / ``run_log_line`` in its
 ``metrics.py``) with the helpers below; :func:`log_lines` puts them
-together: the generation's lines, then per belief model a ``[model]``
-header and its lines.
+together: the generation's lines, then per uq run a ``[run]`` header and
+its lines.
 """
 
 from typing import Callable, List, Optional, Sequence
 
 from .files import fmt
-from .result import NO_MODEL, Row
+from .result import NO_RUN, Row
 
 #: The rule around the log block.
 RULE = "=" * 80
 
-#: A group's log line from rows of one scope (the generation, or one belief
-#: model); None when the group has nothing to show.
+#: A group's log line from rows of one scope (the generation, or one uq
+#: run); None when the group has nothing to show.
 LineFn = Callable[[List[Row]], Optional[str]]
 
 
@@ -46,14 +46,14 @@ def ci(rows: List[Row], group: str, metric: str) -> str:
 
 
 def log_lines(title: str, rows: List[Row], generation_lines: Sequence[LineFn],
-              model_lines: Sequence[LineFn]) -> List[str]:
+              run_lines: Sequence[LineFn]) -> List[str]:
     """The terminal block: *title*, the *generation_lines* of the generation's
-    rows, then per belief model in *rows* ``[model]`` and its *model_lines*."""
-    shared = [r for r in rows if r.belief_model == NO_MODEL]
+    rows, then per uq run in *rows* ``[run]`` and its *run_lines*."""
+    shared = [r for r in rows if r.uq_method == NO_RUN]
     out = [title] + [line for fn in generation_lines if (line := fn(shared)) is not None]
-    models = list(dict.fromkeys(r.belief_model for r in rows if r.belief_model != NO_MODEL))
-    for model in models:
-        own = [r for r in rows if r.belief_model == model]
-        out.append(f"[{model}]")
-        out += [line for fn in model_lines if (line := fn(own)) is not None]
+    runs = list(dict.fromkeys(r.uq_method for r in rows if r.uq_method != NO_RUN))
+    for run in runs:
+        own = [r for r in rows if r.uq_method == run]
+        out.append(f"[{run}]")
+        out += [line for fn in run_lines if (line := fn(own)) is not None]
     return out

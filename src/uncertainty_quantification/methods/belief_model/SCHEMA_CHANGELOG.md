@@ -1,9 +1,11 @@
 # Belief file schema history
 
-How the per-query belief file (`belief/{model}/{query_id}.jsonl`, written by
-`utils.run_files.belief.save_belief`) changed from one `schema_version` to the next,
+How the per-query belief file (`uq/belief_model/{model}/{query_id}.jsonl` since
+the uq stage, `belief/{model}/{query_id}.jsonl` before; written by
+`utils.run_files.save_uq_file`) changed from one `schema_version` to the next,
 newest first. The current schema is described in [README.md](README.md) ("Saved records")
-and in the docstring of `src/utils/run_files/belief.py`.
+and in the docstring of [method.py](method.py). The move to the uq stage changed
+no field (schema 57 kept).
 
 ## 57 (was 56)
 
@@ -79,7 +81,7 @@ unchanged.
 ## 51 (was 50)
 
 The issue codes are one table
-(`belief_model_component.core.issues.ISSUES`: each code's effect,
+(`uncertainty_quantification.methods.belief_model.core.issues.ISSUES`: each code's effect,
 dropped / corrected / flagged / note, and its training role) and renamed.  A new `notes` list per step and final record holds the
 codes that are no error (`candidate_readded`, `update_unchanged`,
 `span_off_fact`; before: in `issues`).  One issue per update for its
@@ -245,7 +247,7 @@ update's definitions and status definitions.
 ## 38 (was 37)
 
 S_T of a short-answer query is the final
-scorer's (`belief_model_component.update.final_score`): one call reads b_{T-1}
+scorer's (`uncertainty_quantification.methods.belief_model.update.final_score`): one call reads b_{T-1}
 and the answer turn (no final update) and writes, per belief, the
 answer's candidate and its check, a reason and a likelihood (a word of
 ICD 203, `certainty_label`; `certainty` its probability, null when

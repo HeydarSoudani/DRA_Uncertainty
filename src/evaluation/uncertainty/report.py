@@ -1,10 +1,11 @@
-"""A report's certainty against its nugget coverage: does the belief rank the
+"""A report's certainty against its nugget coverage: does the uq run rank the
 agent's reports by how many nuggets they cover?
 
-Report datasets, once per belief model.  Per query: s_T is the certainty of
-the final belief (``certainty`` of the ``final`` line: the mean of the
-aspects' status probabilities, ``belief_model_component.core.certainty``; a
-report has no final scorer); y is the report's Auto-ARGUE nugget coverage
+Report datasets, once per uq run whose method scores reports
+(``UQMethod.report_field``).  Per query: s_T is that field of the final
+line (the belief model's ``certainty``: the mean of the aspects' status
+probabilities, ``uncertainty_quantification.methods.belief_model.core.certainty``;
+a report has no final scorer); y is the report's Auto-ARGUE nugget coverage
 (``generation.argue``), weighted too when the nuggets have an importance.
 Queries without s_T or with an empty report are left out and logged; a
 report whose judging failed has no ARGUE record, so it is not counted here
@@ -26,7 +27,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from ..shared.context import BELIEF_MODEL, EvalContext, EvalSetup
+from ..shared.context import UQ_RUN, EvalContext, EvalSetup
 from ..shared.measures import bootstrap_ci, brier, tau_b
 from ..shared.result import GroupResult
 from . import metrics as m
@@ -38,14 +39,14 @@ TARGETS = ((m.COVERAGE, "nugget_coverage"), (m.COVERAGE_WEIGHTED, "nugget_covera
 
 
 def report_scores(finals: Dict[str, Optional[Dict[str, Any]]],
-                  report_per_query: List[Dict[str, Any]]) -> GroupResult:
+                  report_per_query: List[Dict[str, Any]], field: str = "certainty") -> GroupResult:
     """The rows and per-query values from the ARGUE records
     (``nugget_coverage``, ``empty_report``) and each query's ``final``
-    belief line (*finals*, by query id); empty without any s_T."""
+    line (*finals*, by query id; s_T is its *field*); empty without any s_T."""
     per_query: Dict[str, Dict[str, Any]] = {}
     for rec in report_per_query:
         final = finals.get(rec["query_id"]) or {}
-        per_query[rec["query_id"]] = {"s_T": final.get("certainty"), "empty": bool(rec.get("empty_report")),
+        per_query[rec["query_id"]] = {"s_T": final.get(field), "empty": bool(rec.get("empty_report")),
                                       **{key: rec.get(key) for _, key in TARGETS}}
     if not any(r["s_T"] is not None for r in per_query.values()):
         return GroupResult()
@@ -72,10 +73,12 @@ def report_scores(finals: Dict[str, Optional[Dict[str, Any]]],
 
 
 class ReportUncertaintyEvaluator:
-    """:func:`report_scores` of each belief model; report datasets whose reports are scored."""
+    """:func:`report_scores` of each uq run whose method scores reports;
+    report datasets whose reports are scored."""
 
     name = "uncertainty"
-    scope = BELIEF_MODEL
+    scope = UQ_RUN
+    methods = None
     provides = None
 
     @classmethod
@@ -83,6 +86,6 @@ class ReportUncertaintyEvaluator:
         return cls() if setup.task == "report" and setup.has_report_eval else None
 
     def evaluate(self, ctx: EvalContext) -> GroupResult:
-        if not ctx.report:
+        if not ctx.report or ctx.method is None or ctx.method.report_field is None:
             return GroupResult()
-        return report_scores(ctx.finals, ctx.report["per_query"])
+        return report_scores(ctx.finals, ctx.report["per_query"], ctx.method.report_field)

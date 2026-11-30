@@ -1,16 +1,18 @@
-# Belief model component
+# Belief model (uncertainty quantification method `belief_model`)
 
 A prompted belief state over each query's beliefs, plus per-step signals,
-for deep research agents. It runs in the belief stage of
-`experiments/inference/dra_inference.py` (`--stage belief`,
-`src/pipeline/belief_stage.py`), over the saved trajectories of any
+for deep research agents. It is one method of `src/uncertainty_quantification`
+(`method.py`, `BeliefModelUQ`) and runs in the uq stage of
+`experiments/inference/dra_inference.py` (`--stage uq --uq-method belief_model`,
+`src/pipeline/uq_stage.py`), over the saved trajectories of any
 agent, and never changes what the agent does.
 
 ## Layout
 
 ```
-belief_model_component/
+uncertainty_quantification/methods/belief_model/
   __init__.py        public API: code outside the package imports from here
+  method.py          BeliefModelUQ: the uq method (settings, beliefs, scorer, file schema)
   belief_model.py    BeliefModel, the per-sample entry point
   core/              the belief itself
     types.py         statuses, belief kinds, query shapes, dataclasses
@@ -29,7 +31,7 @@ belief_model_component/
   text/              plain string helpers, no belief logic
     matching.py      letter-and-digit matching (alnum, contains_words)
     passages.py      span checks, passage titles, passage labels, Passage, Turn
-    agent_turn.py    the agent's turn as the update reads it
+                     (the agent's turn and the saved run: uncertainty_quantification/shared/)
   views/             text renderings of the belief
     belief_text.py   the belief as the update and final scorer prompts read it
     log_view.py      readable console and markdown logs
@@ -125,8 +127,8 @@ The changes of each earlier `schema_version` are in
 
 ### Step record
 
-One per iteration, saved as one `step` line of `belief/{model}/{query_id}.jsonl` by
-`utils.run_files.save_belief`; flat scalars first, nested detail last:
+One per iteration, saved as one `step` line of `uq/belief_model/{model}/{query_id}.jsonl` by
+`utils.run_files.save_uq_file`; flat scalars first, nested detail last:
 
 ```
 iteration, agent_iteration, final_update,
@@ -145,7 +147,7 @@ agent_turn, reply, errors[]
 - `final_update`: true on the final update's record, the last step record
   of a short-answer query (a report has none):
   the update on the answer turn's reasoning without the final answer
-  (the belief stage passes the reasoning, `text.agent_turn.answer_reasoning`,
+  (the uq stage passes the reasoning, `uncertainty_quantification.shared.agent_turn.answer_reasoning`,
   none for an agent without turns, and the answer apart:
   `finish_answer`; `finish` splits a joined answer turn with
   `split_answer_turn`), labelled "t<last step + 1>" with
@@ -196,7 +198,7 @@ agent_turn, reply, errors[]
   a name written again after it was dropped, an aspect fact's span off the
   fact).
 - `agent_turn`: the agent's reasoning of the iteration
-  (`text.agent_turn.agent_turn_text`; the queries are in the trajectory),
+  (`uncertainty_quantification.shared.agent_turn.agent_turn_text`; the queries are in the trajectory),
   read by the step's call or by the next one. `reply`: the raw reply of the
   call.
 - `certainty`: the certainty score s_t of the belief after the step
@@ -234,7 +236,7 @@ final_score, beliefs, references, agent_turn, reply, errors
   reason}]}`: an aspect's fact a passage spoke against, a proposal the
   agent dropped or one dropped for room; saved, never shown).
 - The final record is null without an answer turn, and when the final
-  update's call raised before any reply (the belief stage reruns the
+  update's call raised before any reply (the uq stage reruns the
   query).
 - Training (`belief_model_training`) is not adapted to this split yet: its
   chain tags both final calls as the score call, and its SFT samples read
