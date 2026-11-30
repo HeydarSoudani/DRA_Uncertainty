@@ -7,7 +7,9 @@ One folder per uncertainty quantification run of the generation (a *run*:
 method writes the same three kinds of line, so one reader serves them all:
 
     line 1  {"record": "meta", "schema_version": <the method's>, "query_id": "q1",
-             "question": "...", ...the method's meta}
+             "question": "...", ...the method's meta,
+             "tokens": {"input_tokens": .., "output_tokens": .., "total_tokens": .., "num_calls": ..}}
+                                                            (a method calling an LLM)
     ...     {"record": "step", "query_id": "q1", ...}       zero or more, the method's steps
     last    {"record": "final", "query_id": "q1", ...}      the method's final scores
 

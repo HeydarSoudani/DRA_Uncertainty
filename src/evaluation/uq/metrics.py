@@ -6,6 +6,11 @@ from ..shared.log import ci, get, n, val
 from ..shared.result import Row
 
 GROUP = "uncertainty"
+COST_GROUP = "cost"
+
+# The ``cost`` rows: means per query of what the method recorded.
+TOKENS = "tokens"
+CALLS = "calls"
 
 # A score's rows are named by its label (``UQMethod.scores``, e.g. "verbal",
 # "belief LLM score"): see the functions below.
@@ -66,3 +71,12 @@ def run_log_line(rows: List[Row]) -> Optional[str]:
                 f" Brier {val(rows, GROUP, brier_vs(COVERAGE))}"
                 f" (n {val(rows, GROUP, QUERIES_SCORED)})")
     return None
+
+
+def cost_log_line(rows: List[Row]) -> Optional[str]:
+    """``cost         tokens 23102 | calls 26.4 (n 188)``; None without a cost row."""
+    if not get(rows, COST_GROUP, TOKENS):
+        return None
+    return (f"cost         tokens {val(rows, COST_GROUP, TOKENS, 0)}"
+            f" | calls {val(rows, COST_GROUP, CALLS, 1)}"
+            f" (n {n(rows, COST_GROUP, TOKENS)})")

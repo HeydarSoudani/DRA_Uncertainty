@@ -22,8 +22,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from uncertainty_quantification.methods.belief_model import GATE_ISSUES, ISSUES, issue_effect
 
-from ..shared.context import UQ_RUN, EvalContext, EvalSetup
-from ..shared.result import GroupResult
+from ...shared.context import UQ_RUN, EvalContext, EvalSetup
+from ...shared.result import GroupResult
 from .metrics import GATE_FAILED, GROUP, ISSUES_SECTION, UPDATE_CALLS
 
 #: Columns of the issue table.

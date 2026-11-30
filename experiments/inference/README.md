@@ -333,7 +333,7 @@ aggregates.
   (dropped, corrected, flagged or note) and its training role (format gate, unclean). The step record's `issues` holds
   the errors, its `notes` what is no error. The trajectory md shows them one line per effect, and `metrics.md` gives
   the share of update calls with each effect, failing the format gate or unclean, and every code that occurs
-  (`evaluation/belief/issues.py`).
+  (`evaluation/uq/belief_model/issues.py`).
 
 Derived per belief: its status (its WEP; an aggregate's the highest of its candidates), and its selected
 candidate(s): for a one-answer belief its most probable candidate at "possible" or above, for an aspect every fact; a
@@ -389,8 +389,8 @@ fields these schemas share); an older file is left out with a warning; the `metr
 files per schema, and the next uq stage makes them again.
 
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
-the agent's trajectory) have one row; the uq measures (each method's scores; the belief model's belief group and
-tokens) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
+the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
+group) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
 `metrics.md` (e.g. `verbal`, `belief_model/qwen3.6_27b`; "-" on the generation's rows), with their per-query
 columns of `per_query.csv` prefixed `{run}/` and their section (update issues) titled `({run})`.
 
@@ -399,17 +399,18 @@ columns of `per_query.csv` prefixed `{run}/` and their section (update issues) t
 | retrieval | Recall@N, Precision@N of the seen docs (N = the distinct docs shown to the agent), N | all |
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
+| trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached | all |
 | uncertainty | per uq run, its method's scores: AUROC [CI], Brier (and `{score}: missing (scored m)` for a score with a missing value); `verbal`: verbal; `belief_model`: belief rule-based, belief LLM score | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
+| cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM (`belief_model`) | all |
 | belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |
-| trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached; belief model tokens per `belief_model` run | all |
 
 CIs are 95% percentile bootstrap intervals over queries (1000 resamples, `evaluation.shared.measures`). Nothing else is
 computed: no @k tables, NDCG, MAP, GradedRecall, cited-doc or fusion metrics, soft match or length statistics (the
 raw outputs stay in the run).
 
-**Uncertainty** (`src/evaluation/uncertainty/`). y is the correctness of the final answer (a judge error leaves the
-query out). Per uq run (`uncertainty/qa.py`) the scores its method declares (`UQMethod.scores`), read from each
+**Uncertainty** (`src/evaluation/uq/`). y is the correctness of the final answer (a judge error leaves the
+query out). Per uq run (`uq/scores.py`) the scores its method declares (`UQMethod.scores`), read from each
 query's final line, on the queries with y and the method's headline score. `verbal` (the method `verbal`): the
 agent's own `Confidence: X%` (glm and oss; read from `generation/{qid}.md` by a regex,
 `src/uncertainty_quantification/methods/verbal/confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
@@ -419,12 +420,16 @@ per_query.csv cell left blank. `belief rule-based` (the fixed function of the fi
 `certainty_formula`: the mean of the status probabilities of the beliefs the updater judges, aggregates left out) and
 `belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) of a `belief_model` run, on the
 queries with y and the LLM score. The verbal and belief rows can therefore have different n (verbal covers every
-judged query of the run). Rows: AUROC [CI] and Brier for every score. On a report dataset (`uncertainty/report.py`)
+judged query of the run). Rows: AUROC [CI] and Brier for every score. On a report dataset (`uq/report.py`)
 s_T is the certainty of the final belief (the mean of the aspects' status probabilities; a report has no
 final scorer) and y the report's Auto-ARGUE nugget coverage: Kendall's tau-b [CI] (the ranking) and Brier (s_T as the
 expected coverage); an empty report is left out. Left-out queries are logged.
 
-**Belief** (`src/evaluation/belief/`); no LLM call. Uptake runs on QA datasets only: the qrels of a report dataset
+**Cost** (`src/evaluation/uq/cost.py`). Per uq run of a method calling an LLM: the tokens and LLM calls it spent per
+query (the `tokens` of its meta line: `total_tokens`, `num_calls`; the belief model counts its belief init, every
+update and the final score), means over the queries. Per query: `tokens`, `calls`.
+
+**Belief** (`src/evaluation/uq/belief_model/`); no LLM call. Uptake runs on QA datasets only: the qrels of a report dataset
 are pooled, so an unjudged relevant document would count as a no-evidence document.
 
 - `uptake.py`. A **step** t is one intermediate step (an agent turn and its belief update; the final update on the
@@ -450,7 +455,8 @@ generation   accuracy 0.185 (37/200)
 trajectory   searches 26.6 | agent tok 551912 | forced 0
 [belief_model/qwen3.6_27b]
 uncertainty  belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
-belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009 | belief tok 101751
+cost         tokens 101751 | calls 24.0 (n 100)
+belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009
 [verbal]
 uncertainty  verbal AUROC 0.798 [0.71,0.87] Brier 0.636 (n 200, missing 0)
 ```
@@ -474,9 +480,10 @@ src/evaluation/
 ├── shared/          GroupResult, EvalSetup/EvalContext, eval/ files, log block, measures, LLM judge
 ├── retrieval/       SeenDocEvaluator: seen-doc Recall@N, Precision@N
 ├── generation/      AccuracyEvaluator (LLM judge), NumericMatchEvaluator (TRQA), ArgueReportEvaluator (reports)
-├── uncertainty/     UncertaintyEvaluator (qa.py), ReportUncertaintyEvaluator (report.py): every uq run
-├── belief/          EvidenceUptakeEvaluator (uptake.py), IssueEvaluator (issues.py): belief_model runs
-└── trajectory/      TrajectoryEvaluator (agent.py), BeliefTokenEvaluator (belief_tokens.py)
+├── trajectory/      TrajectoryEvaluator (agent.py)
+└── uq/              every uq run: UncertaintyEvaluator (scores.py), ReportUncertaintyEvaluator (report.py),
+                     CostEvaluator (cost.py); belief_model/: EvidenceUptakeEvaluator (uptake.py),
+                     IssueEvaluator (issues.py), belief_model runs only
 ```
 
 ### Report evaluation (Auto-ARGUE)

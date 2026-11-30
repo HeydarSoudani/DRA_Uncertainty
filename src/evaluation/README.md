@@ -6,8 +6,11 @@ The evaluation reads a run back from its saved files (`utils.run_files`) and wri
 
 ## Layout
 
-There is one directory per **group** of `metrics.md`, so a row's `group` cell tells you which directory produced
-it.
+The generation's evaluators (scope `GENERATION`, scored once per run) have one directory per **group** of
+`metrics.md`. Everything scored per uq run (scope `UQ_RUN`) is under `uq/`, which mirrors
+`src/uncertainty_quantification`: what every method is scored on at its top (groups `uncertainty` and `cost`), a
+method's own diagnostics in its directory (`uq/belief_model/`, group `belief`). A row's `group` and `uq_method`
+cells tell you which file produced it.
 
 ```
 evaluation/
@@ -26,15 +29,16 @@ evaluation/
 │                      argue.py          ArgueReportEvaluator       (report_eval "argue": NeuCLIR, RAGTIME)
 │                      references.py     the References block of a generation
 │                      report_sentences.py  a report as cited sentences (Auto-ARGUE's input)
-├── uncertainty/       qa.py             UncertaintyEvaluator       (QA, per uq run: its method's scores)
-│                      report.py         ReportUncertaintyEvaluator (reports, per uq run of a method scoring reports)
-├── belief/            uptake.py         EvidenceUptakeEvaluator    (QA, per belief_model run)
-│                      issues.py         IssueEvaluator             (per belief_model run)
-└── trajectory/        agent.py          TrajectoryEvaluator        (once per run)
-                       belief_tokens.py  BeliefTokenEvaluator       (per belief_model run)
+├── trajectory/        agent.py          TrajectoryEvaluator        (once per run)
+└── uq/                scores.py         UncertaintyEvaluator       (uncertainty; QA, every uq run: its method's scores)
+                       report.py         ReportUncertaintyEvaluator (uncertainty; reports, methods scoring reports)
+                       cost.py           CostEvaluator              (cost; every uq run recording tokens: tokens, calls)
+                       metrics.py        names and log lines of uncertainty and cost
+                       belief_model/     uptake.py  EvidenceUptakeEvaluator (belief; QA, belief_model runs)
+                                         issues.py  IssueEvaluator          (belief; belief_model runs)
 ```
 
-Every group directory has the same files:
+Every group directory (and `uq/`, `uq/<method>/`) has the same files:
 
 - `__init__.py` lists the group's modules and exports its evaluators.
 - `metrics.py` holds the group's `GROUP` name, its metric names, and its log line (`log_line` for the
@@ -68,7 +72,7 @@ class XEvaluator:
 
 Each evaluator module also has a plain function with explicit inputs that does the work, so the evaluator can be
 used outside a run (for example in a notebook): `seen_doc_scores(results, qrels)`, `trajectory_stats(results)`,
-`belief_tokens(files)`, `evidence_uptake(files, qrels)`, `issue_summary(files)`,
+`uq_cost(files)`, `evidence_uptake(files, qrels)`, `issue_summary(files)`,
 `uq_scores(finals, accuracy_per_query, scores, headline)` and `report_scores(finals, report_per_query, field)`. The judged evaluators expose `score(results, run_dir)` instead, which
 returns their raw verdicts.
 
@@ -82,7 +86,9 @@ A `GroupResult` carries:
 The runner tags a uq run's rows with the run (`verbal`, `belief_model/qwen3.6_27b`), prefixes its per-query columns
 with `{run}/`, and adds ` ({run})` to its section titles. A uq evaluator reads the run's method
 (`ctx.method`, a `uncertainty_quantification.UQMethod` class): the uncertainty group scores the fields the method
-declares (`scores`, `report_field`), so a new method needs no new evaluator.
+declares (`scores`, `report_field`) and the cost group its `tokens` meta key (`UQOutput`), so a new method needs
+no new evaluator. A uq evaluator for one method's own diagnostics names it in `methods` and goes to
+`uq/<method>/`.
 
 ## A run's evaluation
 
@@ -91,8 +97,8 @@ declares (`scores`, `report_field`), so a new method needs no new evaluator.
 1. **The generation** (`scope == GENERATION`) is scored once: retrieval, accuracy or the report evaluation,
    then trajectory. The evaluators with `provides` fill `ctx.accuracy` / `ctx.report`.
 2. **Each uq run** (`scope == UQ_RUN`) is scored with its files loaded once into `ctx.uq_files`
-   (`utils.run_files.load_uq_files`, with its method's schema): uncertainty, then the evaluators of its method
-   (the belief model: belief uptake and issues, then belief tokens).
+   (`utils.run_files.load_uq_files`, with its method's schema): uncertainty, cost, then the evaluators of its
+   method (the belief model: belief uptake and issues).
 3. **Rows, columns and sections out of the scope are kept** from the existing `metrics.md` and
    `per_query.csv`. The generate stage scores only the generation; the uq stage adds only its own runs, and
    re-reads the answer verdicts from `eval/generation/` without making a judge call. The uq stage scores the
@@ -116,8 +122,9 @@ The measures and their definitions per dataset are described in `experiments/inf
 
 ## Adding an evaluator
 
-1. Put the file in the directory of the group its rows belong to (`metrics.md`'s `group` cell). Add its metric
-   names to that group's `metrics.py`, and its log text there too if it has any.
+1. Put the file in the directory of the group its rows belong to (`metrics.md`'s `group` cell): a generation
+   group's directory, `uq/` for every uq run, or `uq/<method>/` for one method's diagnostics. Add its metric
+   names to that directory's `metrics.py`, and its log text there too if it has any.
 2. Write the plain function, then the class with `name`, `scope`, `provides`, `from_setup` and `evaluate`
    (and `pending` when it has `provides`).
    The module docstring lists its rows and per-query columns.

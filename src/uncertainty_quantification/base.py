@@ -101,7 +101,12 @@ class UQOutput:
     """One query's output: the lines of its file (``utils.run_files.uq``),
     its readable view (None: none) and ``failed``: what failed for a reason
     other than the method's own reply (an API error, an exception); the
-    query is then not saved and the next uq stage runs it again."""
+    query is then not saved and the next uq stage runs it again.
+
+    A method calling an LLM records its usage for the query in
+    ``meta["tokens"]``: ``{"input_tokens", "output_tokens", "total_tokens",
+    "num_calls"}`` (the evaluation's ``cost`` group reads it for every
+    method)."""
     meta: Dict[str, Any] = field(default_factory=dict)
     steps: List[Dict[str, Any]] = field(default_factory=list)
     final: Optional[Dict[str, Any]] = None

@@ -36,9 +36,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from uncertainty_quantification.methods.belief_model import UNKNOWN, status_probability
 
-from ..shared.context import UQ_RUN, EvalContext, EvalSetup
-from ..shared.measures import bootstrap_ci, mean
-from ..shared.result import GroupResult
+from ...shared.context import UQ_RUN, EvalContext, EvalSetup
+from ...shared.measures import bootstrap_ci, mean
+from ...shared.result import GroupResult
 from .metrics import EVIDENCE_UPTAKE, FALSE_UPTAKE, GROUP
 
 #: s_0: the certainty of a belief with no evidence.

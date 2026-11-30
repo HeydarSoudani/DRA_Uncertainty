@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Sequence
 from .result import Row, Section
 
 #: Group order of the files and the log.
-GROUPS = ("retrieval", "generation", "uncertainty", "belief", "trajectory")
+GROUPS = ("retrieval", "generation", "trajectory", "uncertainty", "cost", "belief")
 #: Folder of every evaluation file in the run directory.
 EVAL_DIR = "eval"
 METRICS_FILE = f"{EVAL_DIR}/metrics.md"

@@ -30,8 +30,7 @@ from utils.run_files import load_result_from_saved_files, load_uq_files, uq_runs
 from utils.run_files.run_config import read_run_config, uq_config_of
 from utils.progress import step_iter
 
-from . import belief, generation, retrieval, trajectory, uncertainty
-from .belief import EvidenceUptakeEvaluator, IssueEvaluator
+from . import generation, retrieval, trajectory, uq
 from .generation import AccuracyEvaluator, ArgueReportEvaluator, NumericMatchEvaluator
 from .retrieval import SeenDocEvaluator
 from .shared.context import GENERATION, EvalContext, EvalSetup
@@ -39,8 +38,9 @@ from .shared.files import (EVAL_DIR, GENERATION_EVAL_DIR, METRICS_FILE, PER_QUER
                            read_metrics, read_per_query, read_sections, write_metrics, write_per_query)
 from .shared.log import RULE, log_lines
 from .shared.result import NO_RUN, GroupResult, Row, Section
-from .trajectory import BeliefTokenEvaluator, TrajectoryEvaluator
-from .uncertainty import ReportUncertaintyEvaluator, UncertaintyEvaluator
+from .trajectory import TrajectoryEvaluator
+from .uq import (CostEvaluator, EvidenceUptakeEvaluator, IssueEvaluator, ReportUncertaintyEvaluator,
+                 UncertaintyEvaluator)
 
 logger = logging.getLogger(__name__)
 
@@ -53,17 +53,17 @@ EVALUATORS = (
     NumericMatchEvaluator,        # generation (QA, numeric match)   -> ctx.accuracy
     ArgueReportEvaluator,         # generation (reports)             -> ctx.report
     TrajectoryEvaluator,          # trajectory
-    # once per uq run (scope UQ_RUN)
+    # once per uq run (scope UQ_RUN; evaluation/uq/)
     UncertaintyEvaluator,         # uncertainty (QA, reads ctx.accuracy), every method
     ReportUncertaintyEvaluator,   # uncertainty (reports, reads ctx.report), every method
+    CostEvaluator,                # cost, every method recording tokens
     EvidenceUptakeEvaluator,      # belief (QA), belief_model
     IssueEvaluator,               # belief, belief_model
-    BeliefTokenEvaluator,         # trajectory, belief_model
 )
 
 #: The log block: the generation's lines, then each uq run's.
 GENERATION_LOG_LINES = (retrieval.metrics.log_line, generation.metrics.log_line, trajectory.metrics.log_line)
-RUN_LOG_LINES = (uncertainty.metrics.run_log_line, belief.metrics.run_log_line)
+RUN_LOG_LINES = (uq.metrics.run_log_line, uq.metrics.cost_log_line, uq.belief_model.metrics.run_log_line)
 
 
 @dataclass
@@ -323,7 +323,7 @@ def _saved_generation_stale(run_dir: Optional[Path], results: Dict[str, Any]) ->
     saved_rows = read_metrics(path)
     if not any(r.uq_method == NO_RUN for r in saved_rows):
         return "No generation row in eval/metrics.md"
-    if any(r.uq_method == NO_RUN and r.group == uncertainty.metrics.GROUP for r in saved_rows):
+    if any(r.uq_method == NO_RUN and r.group == uq.metrics.GROUP for r in saved_rows):
         # The layout before the uq stage: the verbal confidence was a row of
         # the generation; it is a uq run now.
         return "eval/metrics.md has uncertainty rows of the generation (the layout before the uq stage)"

@@ -1,7 +1,7 @@
 """The issue codes of one belief update (``BeliefState.apply``), in one
 table (``ISSUES``), and the sets of them by role (``GATE_ISSUES``,
 ``UNCLEAN_REPLY``), derived from it and reported in the issue table of
-the evaluation (``evaluation.belief.issues``).
+the evaluation (``evaluation.uq.belief_model.issues``).
 
 The table is grouped by what a code is about: an observation, a belief
 item, the candidate name of a passage observation that entered, the most

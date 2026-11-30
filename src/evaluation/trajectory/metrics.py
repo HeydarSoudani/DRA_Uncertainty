@@ -11,8 +11,6 @@ SEARCHES = "searches"
 AGENT_TOKENS = "agent tokens"
 FORCED = "forced answers"
 MAX_ITER = "max iterations reached"
-#: Per belief model run (``belief_tokens.py``); shown on its ``belief`` log line.
-BELIEF_TOKENS = "belief tokens"
 
 
 def log_line(rows: List[Row]) -> Optional[str]:
