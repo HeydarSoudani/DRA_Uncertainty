@@ -15,12 +15,12 @@
 # ============================================================================
 
 # ── Dataset selection (--retriever and --dataset are CLI) ─────────────
-dataset_year: null      # null = per dataset (layout.DATASET_SPECS); trqa: test|validation
-subset: null            # null = per dataset (layout.DATASET_SPECS); neuclir: news|technical; trqa: wiki1|wiki2|ecommerce
-trqa_partial: true      # trqa: use wiki_partial corpus (vs full wiki) when true
+dataset_year: null      # null = per dataset (layout.DATASET_SPECS); neuclir: 2023|2024; ragtime: 2025
+subset: null            # null = per dataset (layout.DATASET_SPECS); neuclir: news|technical; trqa_test: wiki1|wiki2|ecommerce
+trqa_partial: true      # trqa_test: use wiki_partial corpus (vs full wiki) when true
 
 # ── Path overrides (null = auto-derive from dataset/subset) ──────────────────
-corpus_path: null       # FULL corpus JSONL (or glob); auto-selected if null
+corpus_path: null       # FULL corpus JSONL file; auto-selected if null
 save_dir: null          # test index + outputs dir; null = a fresh temp dir
 index_path: null        # explicit output index path; derived from corpus stem if null
 embedding_path: null    # pre-computed embeddings (.memmap); skips encoding if set

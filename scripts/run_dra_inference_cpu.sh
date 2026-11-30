@@ -19,8 +19,8 @@ mkdir -p script_logging
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4}
 
 # Must match the generate run whose trajectories are replayed.
-DATASET=trqa                     # trqa | neuclir | browsecomp_plus | ragtime
-SUBSET=wiki2                       # empty = the dataset's default (layout.DATASET_SPECS); trqa: wiki1|wiki2|ecommerce; neuclir: news|technical
+DATASET=trqa_test                # trqa_test | neuclir | browsecomp_plus | ragtime | infoseek_hard | frames | webshaper | trqa_wiki12_val | trqa_ecommerce_val
+SUBSET=wiki2                       # empty = the dataset's default (layout.DATASET_SPECS); trqa_test: wiki1|wiki2|ecommerce; training datasets: sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test
 RETRIEVER=qwen3_emb_4b
 POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
 STAGE=${STAGE:-belief}             # belief | eval

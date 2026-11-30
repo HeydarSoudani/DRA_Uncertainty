@@ -62,7 +62,7 @@ def run(cfg: BuildConfig, paths, funnel: Funnel) -> dict:
     if to_fetch(cfg.web, store, urls):
         require_contact(cfg, "fetching the web gold pages")
     fetch_pages(cfg.web, store, urls)
-    web_chunks = write_web_corpus(store)
+    web_chunks = write_web_corpus(cfg.web, store)
     funnel.hold("fetch", {r["id"] for r in funnel.kept
                           if any(p["kind"] == "web" and not is_final(store.rows.get(p["url"])) for p in pages(r))})
 

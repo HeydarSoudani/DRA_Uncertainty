@@ -435,10 +435,24 @@ class Index_Builder:
         index_dir = self.index_save_path
         os.makedirs(index_dir, exist_ok=True)
 
+        # Pyserini indexes every file of its input directory: a corpus file
+        # is given through a folder holding only it (a hard link, else a
+        # symbolic link), so the other corpora next to it (e.g. ecommerce.jsonl
+        # beside wiki_partial.jsonl) stay out.  A corpus directory is indexed
+        # whole.
+        single_dir = None
         if os.path.isdir(self.corpus_path):
             corpus_dir = os.path.abspath(self.corpus_path)
         else:
-            corpus_dir = os.path.dirname(os.path.abspath(self.corpus_path))
+            corpus_file = os.path.realpath(self.corpus_path)
+            single_dir = os.path.join(self.save_dir, f"_bm25_input_{self.corpus_stem}_{os.getpid()}")
+            os.makedirs(single_dir, exist_ok=True)
+            link = os.path.join(single_dir, os.path.basename(corpus_file))
+            try:
+                os.link(corpus_file, link)
+            except OSError:
+                os.symlink(corpus_file, link)
+            corpus_dir = single_dir
 
         print("Start building bm25 index...")
         pyserini_args = [
@@ -451,7 +465,11 @@ class Index_Builder:
             "--storeDocvectors",
             "--storeRaw"
         ]
-        subprocess.run(["python", "-m", "pyserini.index.lucene"] + pyserini_args, check=True)
+        try:
+            subprocess.run(["python", "-m", "pyserini.index.lucene"] + pyserini_args, check=True)
+        finally:
+            if single_dir is not None:
+                shutil.rmtree(single_dir, ignore_errors=True)
         print(f"Finish! BM25 index stored at {index_dir}")
 
     def build_splade_index(self):

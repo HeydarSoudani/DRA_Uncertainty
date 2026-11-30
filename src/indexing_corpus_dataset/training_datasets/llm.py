@@ -1,7 +1,7 @@
-"""The LLM calls of the training dataset build and of TRQA's gold beliefs:
+"""The LLM calls of the training dataset build and of the gold beliefs:
 a client that answers with a JSON object (``JsonWriter``: the fact LLM,
-``gold_passages/facts.py``; the writer of TRQA's gold belief texts,
-``belief_model_component/init/member_texts.py``), the cap on replies
+``gold_passages/facts.py``; the gold belief writer,
+``belief_model_component/init/fact_gold.py``), the cap on replies
 without a usable answer, the request timeout and the API key check.
 
 The judge of the gold passages (``gold_passages/judge.py``) answers with a

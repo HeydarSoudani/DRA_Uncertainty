@@ -7,12 +7,12 @@
 # src/indexing_corpus_dataset/training_datasets/config.py.
 #
 # Precedence (lowest -> highest):
-#   dataclass defaults  <  this file  <  the flags --teacher (shared.teacher),
-#   --student (shared.student), --init-model (rl.init_model), --beliefs (rl.beliefs)
+#   dataclass defaults  <  this file  <  the flags --belief-teacher (shared.belief_teacher),
+#   --belief-student (shared.belief_student), --init-model (rl.init_model), --beliefs (rl.beliefs)
 #
 # Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: OUTPUT_ROOT/belief_training):
-# stats/ (stage generate), filter/ (stage filter), and per student
+# stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
 # {student}/sft/ (stage sft), {student}/rl/ and {student}/rl_own_init/ (stage
 # rl); each run's final/ is served by dra_inference as {student}_sft,
 # {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
@@ -20,20 +20,22 @@
 
 # ── Shared ───────────────────────────────────────────────────────────────────
 shared:
-  training_datasets: [infoseek_hard, trqa_val]   # their sft / rl / val splits; episodes pooled (one model)
+  training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
   policy_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
   retriever: qwen3_emb_4b
-  teacher: qwen3.6_27b                # --belief-model of the teacher (its sft / val replies are the SFT samples)
-  student: qwen3.5_4b                 # SFT start: a local base --belief-model (utils.models.STUDENT_BELIEF_MODELS)
+  belief_teacher: qwen3.6_27b         # --belief-model of the teacher (its sft / val replies are the SFT samples)
+  belief_student: qwen3.5_4b          # SFT start: a local base --belief-model (utils.models.STUDENT_BELIEF_MODELS)
   inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
   seed: 0
   max_seq_len: 32768                  # longest student sequence (prompt + reply): longer SFT samples dropped, longer RL prompts get no reply
 
 # ── Stages data_prepare, data_relevance: training datasets (one call each) ──
 # infoseek_hard (InfoSeek-Hard), frames (FRAMES) and webshaper (WebShaper)
-# over InfoSeek's wiki-25-512 corpus (webshaper also over its web gold pages,
-# corpus_web.jsonl in data/training_datasets/corpus), and trqa_val (the TRQA wiki1 + wiki2
-# validation files).  The sources and the checks of data_prepare are fixed
+# over one corpus file (corpus_wiki_web: InfoSeek's wiki-25-512, then WebShaper's web gold pages;
+# DATA_ROOT/wiki_web, with its index), trqa_wiki12_val (the TRQA wiki1 + wiki2
+# validation files) and trqa_ecommerce_val (the ecommerce ones), both over
+# trqa_test's corpus (trqa_ecommerce_val needs the ecommerce corpus, added
+# later; skipped by the other stages until built).  The sources and the checks of data_prepare are fixed
 # in code (src/indexing_corpus_dataset/training_datasets/datasets/).  The
 # source as loaded and every build file are kept in
 # data/training_datasets_raw/{dataset}, the dataset in data/training_datasets
@@ -90,6 +92,7 @@ data:
     wayback_timestamp: "20250601"     # the snapshot closest to this date (WebShaper's)
     min_words: 50                     # fewer extracted words: a dead page
     refetch_failed: false             # true: fetch every failed page once more (one data_prepare run, then false)
+    write_corpus: false               # true: rewrite corpus_wiki_web when its web rows are not corpus_web's (then rebuild the whole index; one data_prepare run, then false)
 
 # ── Stage generate: dra_inference --stage generate on a split (the agents' trajectories) ─
 generate:
@@ -101,11 +104,22 @@ belief_stage:
   belief_workers: null                # belief stage threads (dra_inference --belief-workers; null = belief_workers of the inference config)
   quiet: true
 
-# ── Stage filter: what is trained on (filter/sft_samples.jsonl, filter/rl_episodes.jsonl) ─
-# SFT samples: every gated teacher reply is kept for now (the sample rule is
-# filtering/rules.py keep_sample).
+# ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─
+# The rules (src/belief_model_training/filtering/rules.py):
+#   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue;
+#   2. cell (SFT train set): y x band of the teacher's final WEP (low: almost no chance, unknown,
+#      unlikely; mid: possible; high: probable, almost certain, certain);
+#   3. balance (SFT train set, per dataset): a band of N episodes takes share x N correct (rounded half
+#      up; low 0.2, mid 0.5, high 0.8), the rest wrong, each side at least 1 from N = 2 on; N = band_cap
+#      of the dataset (no cap: as many as its scarcer cell allows; one cell empty: the other whole);
+#      a short cell gives all it has (a warning in stats.json); an episode whose replay differs is
+#      replaced by the next one of its cell;
+#   RL train set: rl_max_chain_steps, then per dataset the larger y side cut to the smaller's size
+#      (a dataset with one side empty is left out, with a warning).
+#   The val sets are not balanced.  Random picks use shared.seed.
 filter:
-  sft_init_datasets: [infoseek_hard]  # gold beliefs as init samples (infoseek_hard: the teacher's multi-clue init, in the question's words; not TRQA's members)
+  sft_init_datasets: [infoseek_hard, webshaper, frames]  # init samples: question -> the teacher's silver init (stage teacher banks it); not the TRQA datasets
+  band_cap: {}                        # {dataset: M}: episodes per band at most (not listed / null: no cap); set from the grid in filter/{teacher}/stats.json
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
   workers: 8                          # threads replaying the teacher's beliefs
 

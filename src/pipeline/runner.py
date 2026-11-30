@@ -46,7 +46,7 @@ def run_pipeline(plan: RunPlan, data_path: str, policy_model: str = "cpm_report"
     if stage in GENERATES and plan.queries:
         run_generate_stage(plan, policy_model, kwargs["llm_model"], verbose, workers, worker_config, kwargs)
     if stage in BELIEVES:
-        run_belief(plan, verbose, kwargs)
+        run_belief(plan, verbose, {**kwargs, "data_path": data_path})
 
     # ==================== Read the run back from disk ====================
     # Every query of the run is evaluated from its saved files; each stage

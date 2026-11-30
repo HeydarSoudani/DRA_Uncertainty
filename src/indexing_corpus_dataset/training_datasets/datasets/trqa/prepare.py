@@ -1,33 +1,42 @@
-"""trqa_val: the checks of stage data_prepare, in order.
+"""A TRQA training dataset: the checks of stage data_prepare, in order.
 
     ambiguous_id   an id that names two different questions in one TRQA
                    split (their qrels and intermediate info cannot be told
                    apart): both dropped (``ambiguous_id``)
-    test_overlap   a question that is also a TRQA test question
+    test_overlap   a question that is also a trqa_test question
                    (``test_overlap``)
     duplicate      a repeated question (its first row kept)
     answer         empty (``answer_invalid``)
     no_gold        no qrels (``no_gold``)
-    pages          a qrels document not in TRQA's corpus (wiki_partial), or
+    pages          a qrels document not in the corpus (trqa_test's), or
                    without text (``page_not_in_corpus``, ``page_empty``)
 """
 
 from collections import Counter
 from typing import List, Optional
 
-from indexing_corpus_dataset.shared.layout import dataset_root, default_corpus_path, queries_base, resolve_split_id
+from indexing_corpus_dataset.shared.layout import (
+    TRQA_SUBSETS, TRQA_TEST, dataset_root, queries_base,
+)
 from utils.io import iter_jsonl
 
 from ....shared.doc_lookup import CorpusLookup
 from ...pipeline.checks import answer_check, duplicate_check, no_gold_check, question_key
 from ...pipeline.funnel import Funnel
-from .source import TRQA_SUBSETS
+from .trqa import require_corpus
 
 
 def _test_texts() -> set:
-    trqa = dataset_root("trqa")
-    return {question_key(row["text"]) for s in TRQA_SUBSETS
-            for row in iter_jsonl(queries_base(trqa, resolve_split_id("trqa", "test", s)).with_suffix(".jsonl"))}
+    """The questions of trqa_test (every subset; built first,
+    ``trqa_test/build_trqa_test.py``)."""
+    texts = set()
+    for subset in TRQA_SUBSETS:
+        path = queries_base(dataset_root(TRQA_TEST), subset).with_suffix(".jsonl")
+        if not path.exists():
+            raise SystemExit(f"the test overlap check needs {path}: build trqa_test first "
+                             "(src/indexing_corpus_dataset/trqa_test/build_trqa_test.py)")
+        texts.update(question_key(row["text"]) for row in iter_jsonl(path))
+    return texts
 
 
 def run(cfg, paths, funnel: Funnel) -> dict:
@@ -41,7 +50,7 @@ def run(cfg, paths, funnel: Funnel) -> dict:
     funnel.apply("answer", answer_check)
     funnel.apply("no_gold", no_gold_check)
 
-    corpus = default_corpus_path("trqa_val")
+    corpus = require_corpus(paths.corpus, f"{paths.dataset} data_prepare")
     texts = CorpusLookup(corpus).get({g["id"] for r in funnel.kept for g in r["gold"]})
 
     def pages(record: dict) -> Optional[List[dict]]:

@@ -37,12 +37,12 @@ python experiments/inference/dra_inference.py \
 
 | Flag | Values |
 |---|---|
-| `--dataset`, `--subset` | `trqa` (`wiki1` / `wiki2` / `ecommerce`), `neuclir` (`news` / `technical`), `browsecomp_plus`, `ragtime`; unset subset = the dataset's default |
+| `--dataset`, `--subset` | `trqa_test` (`wiki1` / `wiki2` / `ecommerce`), `neuclir` (`news` / `technical`), `browsecomp_plus`, `ragtime`, the training datasets `infoseek_hard`, `frames`, `webshaper`, `trqa_wiki12_val`, `trqa_ecommerce_val` (the split: `sft` / `rl` / `val` / `all`); unset subset = the dataset's default; another subset of trqa_test or a training dataset stops the run, as does a missing queries file, or (stage generate) a missing corpus or index |
 | `--retriever` | must have an index built for the dataset |
 | `--policy-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
 | `--stage` | `generate`, `belief`, `eval`, `all` (default); see below |
 | `--belief-model` | the belief model, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
-| `--belief-source` | `gold` or `silver` beliefs of the belief model (TRQA, trqa_val) |
+| `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--workers` | query-level worker processes of the generate stage: one per GPU on a GPU machine, CPU processes otherwise; `0` = auto (GPU count, 1 without GPU) |
 | `--belief-workers` | queries the belief stage runs at once (threads; `belief_workers` in the YAML) |
 | `--limit N` | each stage runs at most N queries |
@@ -67,9 +67,9 @@ document), and the answer as the agent returned it (`agent_generation` in the tr
 line; read by `src/belief_model_component/text/saved_query.py`, run by `src/pipeline/belief_stage.py`). The belief model therefore reads what it read inside the agent loop.
 
 ```bash
-python experiments/inference/dra_inference.py --dataset trqa --subset wiki2 --stage generate --limit 3
-python experiments/inference/dra_inference.py --dataset trqa --subset wiki2 --stage belief
-python experiments/inference/dra_inference.py --dataset trqa --subset wiki2 --stage eval
+python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage generate --limit 3
+python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage belief
+python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage eval
 ```
 
 Every stage resumes: the generate stage skips the queries with a finished trajectory, the belief stage those with a
@@ -130,14 +130,15 @@ prompt, a shared core plus one block per shape:
 
 | Shape | Datasets | Beliefs |
 |---|---|---|
-| multi-clue | BrowseComp-Plus, infoseek_hard, webshaper | every clue of the target (the one entity the clues describe), copied verbatim, then the target ("the institution that meets B1 to B5"), then the asked answer when it is not the target ("the birth year of the wife of c4"; no cap) |
-| multi-hop | frames (silver: its queries have no gold beliefs) | one belief per entity on the chain, the answer last, each naming only its own hop and referring only to hops before it by their ids ("the engineer who was born in B1"; an extraction with a forward reference is asked once more; at most 8) |
-| multi-member | TRQA | one "member: property" per known member, then the aggregate: how the answer follows from the members' values (the layout of the gold beliefs; at most 52: 51 members and the aggregate) |
+| multi-clue | BrowseComp-Plus, webshaper | every clue of the target (the one entity the clues describe), copied verbatim, then the target ("the institution that meets B1 to B5"), then the asked answer when it is not the target ("the birth year of the wife of c4"; no cap) |
+| multi-hop | infoseek_hard, frames | one belief per entity on the chain, the answer last, each naming only its own hop and referring only to hops before it by their ids ("the engineer who was born in B1"; an extraction with a forward reference is asked once more; at most 8) |
+| multi-member | trqa_test, trqa_wiki12_val, trqa_ecommerce_val | one "member: property" per known member, then the aggregate: how the answer follows from the members' values (the layout of the gold beliefs; at most 52: 51 members and the aggregate) |
 | multi-aspect | NeuCLIR, RAGTIME | every requirement the long request (background and problem statement) states, as one plain list (no cap, nothing added) |
 
-`max_beliefs` (null = the dataset's default in `layout.DATASET_SPECS`) caps silver beliefs only: TRQA and
-trqa_val (52), frames (8). Gold beliefs are never capped: on BrowseComp-Plus, NeuCLIR, RAGTIME, infoseek_hard and
-webshaper, whose beliefs are all gold, a `max_beliefs` stops the run (`init.factory.check_max_beliefs`).
+`max_beliefs` (null = the dataset's default in `layout.DATASET_SPECS`) caps silver beliefs only: trqa_test and
+the TRQA training datasets (52), infoseek_hard and frames (8); webshaper's silver beliefs are uncapped. Gold beliefs
+are never capped: on BrowseComp-Plus, NeuCLIR and RAGTIME, whose beliefs are all gold (no silver), a `max_beliefs`
+stops the run (`init.factory.check_max_beliefs`).
 
 Rules for report beliefs:
 
@@ -163,22 +164,23 @@ silver when an LLM extracts structure the question does not state (`DatasetSpec.
 | Dataset | Gold | Silver |
 |---|---|---|
 | BrowseComp-Plus, NeuCLIR, RAGTIME | the extractor's beliefs (the question's own clues and requirements) | none |
-| infoseek_hard, webshaper | the extractor's beliefs (the question's own clues) | none |
-| TRQA | made from the intermediate info on demand (`belief_model_component/init/trqa_gold.py`) | the extractor's set beliefs |
-| trqa_val | made from the members of the dataset's rows (`data/training_datasets/queries/trqa_val.jsonl`) | the extractor's set beliefs |
+| infoseek_hard, frames, webshaper | made from the facts of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`, `belief_model_component/init/fact_gold.py`) | the extractor's beliefs from the question |
+| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `belief_model_component/init/trqa_gold.py`, the same writer as the facts, `fact_gold.GoldFromFacts`) | the extractor's set beliefs |
+| trqa_wiki12_val, trqa_ecommerce_val | made from the members of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`), as trqa_test's | the extractor's set beliefs |
 
-**Belief source** (`belief_source`: `gold`, the default, or `silver`). A choice on TRQA and trqa_val only,
-whose queries have both; the run goes to `belief-{mode}-gold/` or `belief-{mode}-silver/`. Elsewhere it has no
-effect (an info line says so) and the run goes to `belief-{mode}/`. The belief model always runs: a query without
-gold beliefs (FRAMES, failed texts) gets silver ones (`gold_missing` in its `belief_info`). Each query's
+**Belief source** (`belief_source`: `gold`, the default, or `silver`). A choice on trqa_test and the training
+datasets only, whose queries have both. Elsewhere it has no effect (an info line says so). Either way the beliefs
+go to the model's folder `belief/{model}/`; another source than the model's saved one replaces that model's beliefs.
+The belief model always runs: a query without gold beliefs (no annotation line or facts, failed texts) gets silver
+ones (`gold_missing` in its `belief_info`). Each query's
 `belief_info` records `belief_source` (`gold` or `silver`). `run_config.json`
 records `belief_source` and the source used, `belief_source_effective`.
 
-**Belief init** (`belief_model_component/beliefs/factory.py`). The beliefs are part of the belief model: it makes
+**Belief init** (`belief_model_component/init/factory.py`). The beliefs are part of the belief model: it makes
 each query's list once, at the start of the query (`BeliefModel.reset`). The run only passes the dataset,
 `belief_source` and `belief_model`:
 
-1. The kind: the requested `belief_source` on TRQA and trqa_val, gold elsewhere; a query without gold
+1. The kind: the requested `belief_source` on trqa_test and the training datasets, gold elsewhere; a query without gold
    beliefs gets silver ones.
 2. The beliefs of that kind: read from the bank when there, else made, added to the bank and used. Every kind is
    made the first time a query needs it, in the belief stage; no build step.
@@ -186,25 +188,27 @@ each query's list once, at the start of the query (`BeliefModel.reset`). The run
 Before the workers start (after the vLLM servers are up), the run makes and banks the missing beliefs of its
 queries in parallel (`prepare_beliefs`, with counts per kind and origin); the workers share that belief source
 and read them from the bank, and a query still missing is made by its worker. The settings are checked before any model is loaded
-(`check_belief_inputs`: e.g. a missing training dataset gold file stops the run).
+(`check_belief_inputs`: e.g. a missing gold file, trqa_test's annotations or a training dataset's rows, stops the run).
 
 The banks:
 
 - The extractor's beliefs (`belief_model`): `BELIEF_ROOT/{dataset}/belief_bank/{gold|silver}/beliefs_{split}.jsonl`
-  (gold for BrowseComp-Plus, NeuCLIR, RAGTIME; silver for TRQA; a training dataset has one bank for all its splits,
+  (gold for BrowseComp-Plus, NeuCLIR, RAGTIME; silver for trqa_test; a training dataset has one bank for all its splits,
   `BELIEF_ROOT/training_datasets/belief_bank/silver/{dataset}.jsonl`), `BankedBeliefSource`.
-- TRQA's gold beliefs, in `belief_bank/gold/` next to its silver ones (key: the writer and the hash of its
-  prompts). They are made from the query's intermediate info as the trqa_val dataset makes its own
-  (`annotation.rows.multi_member_row`: one belief per member, then the aggregate; members named by the page title of
-  their first document, looked up in `wiki_partial` by id, or by TRQA's label for ecommerce); `belief_model` writes
-  the property phrase and the aggregation (`belief_model_component/init/member_texts.py`, the prompts in
-  `belief_model_component/prompts/trqa_gold/`). The bank line keeps
-  the whole annotation row (gold answers, documents, members) under `bank_only`, never written to a run's files.
-  Texts that fail for good (a member or value leaks into the phrase, after one retry) are banked as final with no
-  beliefs, and the query gets silver ones; a failed writer call is not banked and is asked again next run.
-- A training dataset's gold beliefs made from its annotation rows (trqa_val; frames' rows have none): as TRQA's, from
-  the row of its queries file (`data_relevance` writes the rows, no texts), with the texts by `belief_model`, in
-  `BELIEF_ROOT/training_datasets/belief_bank/gold/{dataset}.jsonl` (`trqa_gold.DatasetGoldBeliefs`). Stage teacher
+- trqa_test's gold beliefs, in `belief_bank/gold/` next to its silver ones (key: the writer, the query shape and the
+  hash of its prompt). `belief_model` writes them with the multi-member init prompt plus the query's members as facts
+  (`belief_model_component/init/trqa_gold.py`, `fact_gold.py`; `prompts/belief_init/with_facts.txt` and the
+  `---example_with_facts---` of `multi_member.txt`): one fact per member, "the <property> of <member> is [___]" with
+  its value, from the query's annotation line (`annotations/annotations_{subset}.jsonl`, written by
+  `src/indexing_corpus_dataset/trqa_test/build_trqa_test.py` from TRQA's intermediate info in `trqa_raw`, the
+  members named by the page title of their first document in the subset's corpus). The list must name exactly the members, then the aggregate, and state no value nor the
+  answer. The bank line keeps the row and its facts under `bank_only`, never written to a run's files. A rejected list
+  is banked as final with no beliefs, and the query gets silver ones; a failed writer call is not banked and is asked
+  again next run.
+- A training dataset's gold beliefs made from its annotation lines (the TRQA datasets: members; the others: facts): as
+  trqa_test's, from the row of its queries file and its annotation line (`data_relevance` writes them, no texts), with
+  the texts by `belief_model`, in `BELIEF_ROOT/training_datasets/belief_bank/gold/{dataset}.jsonl`
+  (`trqa_gold.MemberGoldBeliefs`, `fact_gold.FactGoldBeliefs`). Stage teacher
   banks them for every query, so training reads the teacher's texts. A query without them gets silver ones.
 
 Rules of a bank line:
@@ -422,7 +426,7 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
 The terminal log prints one block: one line per group of the generation, then per belief model its lines:
 
 ```
-EVALUATION  trqa / wiki2_test / glm / belief models: qwen3.5_9b, qwen3.6_27b  (n=200; scored now: generation, qwen3.5_9b, qwen3.6_27b)
+EVALUATION  trqa_test / wiki2 / glm / belief models: qwen3.5_9b, qwen3.6_27b  (n=200; scored now: generation, qwen3.5_9b, qwen3.6_27b)
 retrieval    Recall@N 0.412 | Precision@N 0.081 (N 38.5)
 generation   accuracy 0.310 (62/200)
 uncertainty  verbal AUROC 0.610 [0.53,0.69] Brier 0.310 (n 196, missing 4)

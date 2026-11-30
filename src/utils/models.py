@@ -60,7 +60,7 @@ POLICY_MODEL_TO_LLM: Dict[str, str] = {
 # served like their student: each is the selected checkpoint of one training
 # run, ``{BELIEF_TRAINING_ROOT}/{student}/{run}/final``, loaded by its path and
 # named ``{student}_{run}`` (TRAINED_BELIEF_RUNS: short name -> (student, run)).
-# A student is a local base belief model below (``--student`` of the training).
+# A student is a local base belief model below (``--belief-student`` of the training).
 BELIEF_TRAINING_ROOT = OUTPUT_ROOT / "belief_training"
 STUDENT_BELIEF_MODELS: Tuple[str, ...] = ("qwen3.5_4b",)
 TRAINED_RUN_NAMES: Tuple[str, ...] = ("sft", "rl", "rl_own_init")

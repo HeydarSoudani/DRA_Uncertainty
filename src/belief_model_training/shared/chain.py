@@ -18,9 +18,10 @@ score a score call of the same step.
   validation).
 
 The beliefs are the episode's gold beliefs (``GoldBeliefs``, as the
-belief stage gives a training dataset's query: the dataset row's, or the
-teacher's banked init beliefs of a dataset whose beliefs come from the
-question, ``runs.read_gold_rows``), or the student's own init call
+belief stage gives a training dataset's query: made from the dataset's
+annotation with the teacher's texts, ``init.fact_gold`` /
+``init.trqa_gold``, read from the teacher's bank by
+``runs.read_gold_rows``), or the student's own init call
 (``LLMBeliefSource`` on the chain's client).  The client's sampling
 settings are its own: the temperature the belief model passes is ignored.
 """

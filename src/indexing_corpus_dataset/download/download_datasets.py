@@ -10,7 +10,10 @@ and the index builder)::
         corpus/{name}.jsonl               # {"id","contents"}
 
 Splits:
-    trqa            : split = "{subset}_{eval}"  e.g. "wiki1_test"
+    trqa            : split = "{subset}_{eval}"  e.g. "wiki1_test", into DATA_ROOT/trqa_raw
+                      (the release as downloaded; trqa_test is built from it by
+                      ``trqa_test/build_trqa_test.py``); the corpus into
+                      DATA_ROOT/trqa_test/corpus
     browsecomp_plus : split = "test"
     neuclir         : split = "{year}_{subset}"  e.g. "2024_news"
     ragtime         : split = "{year}"           e.g. "2025"
@@ -22,7 +25,7 @@ generically by the CLI.  Adding a dataset = write a subclass + add it to
 ``REGISTRY``.
 
 Usage:
-    python download_datasets.py trqa --subset wiki1 [--no-partial] [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
+    python download_datasets.py trqa --subset wiki1 [--no-partial] [--out-dir DIR] [--corpus-dir DIR] [--skip-queries-qrels] [--skip-corpus]
     python download_datasets.py browsecomp_plus [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
     python download_datasets.py neuclir --year 2024 --subset news [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
     python download_datasets.py ragtime [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
@@ -45,9 +48,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 # Canonical-layout vocabulary (single source of truth, shared with the loaders).
 from indexing_corpus_dataset.shared.layout import (  # noqa: E402
     queries_base, qrels_base, nuggets_base, corpus_path, corpus_name, trqa_corpus_name, resolve_split_id,
-    RAGTIME_CORPUS_NAME,
+    trqa_raw_files, RAGTIME_CORPUS_NAME, TRQA_RAW_FOLDER, TRQA_TEST,
 )
-from utils.paths import DATA_ROOT  # noqa: E402
+from utils.paths import DATA_ROOT, REPO_DATA_ROOT  # noqa: E402
 
 
 # ===========================================================================
@@ -763,18 +766,32 @@ class TRQADownloader(DatasetDownloader):
     (so the benchmark never appears as plain text online); each row carries the
     decryption password in its "canary" field.  The validation split ships as
     plain text (empty canary).  Decryption is handled by ``_maybe_decrypt``.
+
+    Queries and qrels go to ``out_dir`` (``DATA_ROOT/trqa_raw``, the
+    release as downloaded); the corpus to ``corpus_dir``
+    (``DATA_ROOT/trqa_test``, next to the indices built from it).
+
+    The intermediate info files (``queries_{subset}_{split}_intermediate_info.jsonl``,
+    ``layout.trqa_raw_files``), read by the trqa_test build and the TRQA
+    training datasets, are not in the repo's ``queries`` / ``qrels`` /
+    ``corpus`` configs and are not downloaded: each one missing from
+    ``out_dir`` is named after the download (``_check_intermediate_info``),
+    to be copied there by hand (the repo keeps copies in
+    ``data/trqa_raw/queries``).
     """
 
     name = "trqa"
-    default_out_dir = str(DATA_ROOT / "trqa")
+    default_out_dir = str(DATA_ROOT / TRQA_RAW_FOLDER)
+    default_corpus_dir = str(DATA_ROOT / TRQA_TEST)
 
     _HF_REPO = "mahtaa/trqa"
     _EVAL_SPLITS = ("test", "validation")
 
-    def __init__(self, out_dir, subset: str = "wiki1", partial: bool = True):
+    def __init__(self, out_dir, subset: str = "wiki1", partial: bool = True, corpus_dir=None):
         super().__init__(out_dir)
         self.subset = subset
         self.partial = partial
+        self.corpus_dir = Path(corpus_dir or self.default_corpus_dir)
 
     @classmethod
     def add_cli_args(cls, parser: argparse.ArgumentParser) -> None:
@@ -785,10 +802,12 @@ class TRQADownloader(DatasetDownloader):
                             default=True,
                             help="Use the partial Wikipedia corpus (wiki1/wiki2 only). "
                                  "Default: True; pass --no-partial for the full corpus.")
+        parser.add_argument("--corpus-dir", default=cls.default_corpus_dir,
+                            help=f"Folder of the corpus (default: {cls.default_corpus_dir}).")
 
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> "TRQADownloader":
-        return cls(args.out_dir, args.subset, args.partial)
+        return cls(args.out_dir, args.subset, args.partial, args.corpus_dir)
 
     @staticmethod
     def _maybe_decrypt(value: str, canary: str) -> str:
@@ -804,7 +823,7 @@ class TRQADownloader(DatasetDownloader):
 
         for eval_split in self._EVAL_SPLITS:
             hf_split = f"{self.subset}_{eval_split}"
-            split_id = resolve_split_id("trqa", eval_split, self.subset)
+            split_id = f"{self.subset}_{eval_split}"
             print(f"Downloading {self._HF_REPO} queries+qrels split '{hf_split}' ...")
 
             queries = load_dataset(self._HF_REPO, "queries", split=hf_split)
@@ -834,6 +853,20 @@ class TRQADownloader(DatasetDownloader):
             )
             self._write_queries(split_id, query_records)
             self._write_qrels(split_id, qrels_triples)
+        self._check_intermediate_info()
+
+    def _check_intermediate_info(self) -> None:
+        """Name every intermediate info file of the subset that is not in
+        ``out_dir``: not downloaded, to be added by hand."""
+        missing = [trqa_raw_files(self.subset, eval_split, self.out_dir)["info"] for eval_split in self._EVAL_SPLITS]
+        missing = [path for path in missing if not path.exists()]
+        if not missing:
+            return
+        print(f"The intermediate info files of {self.subset} are not part of {self._HF_REPO}'s download; "
+              "add them by hand (copies in the repo: "
+              f"{REPO_DATA_ROOT / TRQA_RAW_FOLDER / 'queries'}):")
+        for path in missing:
+            print(f"  {path}")
 
     @staticmethod
     def _corpus_record(row: dict):
@@ -876,7 +909,7 @@ class TRQADownloader(DatasetDownloader):
         from datasets import load_dataset
 
         corpus_file = trqa_corpus_name(self.subset, self.partial)
-        out_path = corpus_path(self.out_dir, corpus_file)
+        out_path = corpus_path(self.corpus_dir, corpus_file)
         if out_path.exists():
             # wiki1 and wiki2 share the wiki corpus; avoid re-downloading it.
             print(f"Corpus already present, skipping: {out_path}")
@@ -888,7 +921,7 @@ class TRQADownloader(DatasetDownloader):
         # (incl. the ~37 GB full wiki) is not downloaded for a partial corpus.
         ds = load_dataset(self._HF_REPO, data_files=repo_file, split="train")
         print(f"  Loaded {len(ds)} documents.")
-        self._write_corpus(corpus_file, (self._corpus_record(row) for row in ds))
+        write_corpus_jsonl(self.corpus_dir, corpus_file, (self._corpus_record(row) for row in ds))
 
 
 # ===========================================================================
@@ -896,23 +929,16 @@ class TRQADownloader(DatasetDownloader):
 # ===========================================================================
 
 REGISTRY = {cls.name: cls for cls in (TRQADownloader, BrowseCompPlusDownloader, NeuCLIRDownloader, RAGTIMEDownloader)}
-DEFAULT_DATASET = TRQADownloader.name
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download and prepare datasets.")
+    # A subcommand is required: each dataset's arguments exist only once it
+    # is selected.
     sub = parser.add_subparsers(
         dest="dataset",
-        required=False,
+        required=True,
         metavar="{" + ",".join(REGISTRY) + "}",
-        help=f"Dataset to download (choices: {', '.join(REGISTRY)}; default: {DEFAULT_DATASET}).",
-    )
-    # Fallbacks so the shared args exist even when no subcommand is given
-    # (argparse only populates subparser args when a subcommand is selected).
-    parser.set_defaults(
-        dataset=DEFAULT_DATASET,
-        out_dir=REGISTRY[DEFAULT_DATASET].default_out_dir,
-        skip_queries_qrels=False,
-        skip_corpus=False,
+        help=f"Dataset to download (choices: {', '.join(REGISTRY)}).",
     )
 
     for cls in REGISTRY.values():

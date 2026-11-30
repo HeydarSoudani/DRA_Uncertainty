@@ -1,4 +1,5 @@
-"""Training datasets (infoseek_hard, frames, webshaper, trqa_val), each a
+"""Training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val,
+trqa_ecommerce_val), each a
 dataset of dra_inference, built in two stages
 (``experiments/training/train_belief_model.py``):
 
@@ -28,11 +29,13 @@ value; TRQA: one per member, with the property and aggregation;
 ``dataset_loaders``.  Every build file (the LLM memories, the dropped
 questions, stats.json) stays in data/training_datasets_raw/D.
 
-Corpus (``corpus/``): corpus_wiki, InfoSeek's wiki-25-512 (Wikipedia 2025
-in chunks of 512 tokens, downloaded once into DATA_ROOT/infoseek/corpus),
-searched by infoseek_hard, frames and webshaper; corpus_web, WebShaper's
-web gold pages cut the same way, in data/training_datasets/corpus (the
-user merges the two for the index).  trqa_val searches TRQA's corpus.
+Corpus (``corpus/``): corpus_wiki_web, the one corpus file of
+infoseek_hard, frames and webshaper (DATA_ROOT/wiki_web/corpus, its index
+in DATA_ROOT/wiki_web/indices; ``corpus/corpus_file.py``): corpus_wiki,
+InfoSeek's wiki-25-512 (Wikipedia 2025 in chunks of 512 tokens,
+downloaded once), then corpus_web, WebShaper's web gold pages cut the
+same way (a build file of webshaper).  The TRQA datasets search
+trqa_test's corpus.
 
 Gold passages (``gold_passages/``): a gold page is found by its title;
 the gold passages (chunks) of a page are found by an LLM judge, one call
@@ -64,9 +67,11 @@ written by code, judged on the first passages (the p95 page length) of the pages
 it to (by title; a fact without a page on every page, a page without a
 fact on every fact); binary qrels.
 
-trqa_val: the TRQA wiki1 + wiki2 validation questions with their members
-from the intermediate info (as facts in the annotations file), TRQA's qrels and the split sft /
-rl / val (no LLM call); it searches TRQA's corpus.
+trqa_wiki12_val, trqa_ecommerce_val: the TRQA wiki1 + wiki2 (ecommerce)
+validation questions of DATA_ROOT/trqa_raw with their members from the
+intermediate info (as facts in the annotations file), TRQA's qrels and the
+split sft / rl / val (no LLM call; the shared code in ``datasets/trqa``);
+they search trqa_test's corpus.
 
 ``stats.json`` holds one section per stage (``prepare`` with the funnel of
 the checks, ``corpus``, ``web``; ``relevance``, ``gold_passages``,
@@ -91,11 +96,12 @@ Layout (each layer imports only the ones above it; nothing imports
     gold_passages/  the fact LLM (facts), the judge (judge), the gold
                     passages of every judged dataset (select); prompts/
     datasets/       one package per dataset: source, prepare, relevance
-                    (+ its facts, tree or formalization, fact prompts)
+                    (+ its facts, tree or formalization, fact prompts);
+                    trqa/ the shared code of the TRQA datasets
 
-The TRQA gold beliefs of the belief model (made from TRQA's intermediate
-info at inference, from trqa_val's rows in training) are in
-``belief_model_component/init/trqa_gold.py``.
+The TRQA gold beliefs of the belief model (made from the members of the
+annotation lines: trqa_test's at inference, the TRQA datasets' in
+training) are in ``belief_model_component/init/trqa_gold.py``.
 """
 
 from typing import Optional

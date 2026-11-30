@@ -2,9 +2,8 @@
 settings left open (``filter.rl_max_chain_steps``, ``rl.group_size``, the
 data size):
 
-* episodes (finished, judged, with gold beliefs where they are the
-  annotation's: a dataset whose beliefs come from the question gets them
-  at stage teacher) and the agent's accuracy;
+* episodes (finished, judged; the gold beliefs come at stage teacher)
+  and the agent's accuracy;
 * the search iterations with a document per episode (an upper bound on a
   chain's update calls): mean, median, 90th percentile, max.
 

@@ -9,7 +9,9 @@ from pathlib import Path
 
 import yaml
 
-from indexing_corpus_dataset.shared.layout import apply_dataset_defaults, dataset_root, default_corpus_path, default_index_dir
+from indexing_corpus_dataset.shared.layout import (
+    apply_dataset_defaults, check_subset, dataset_root, default_corpus_path, default_index_dir,
+)
 from utils.documents import MAX_PASSAGE_TOKENS
 from utils.yaml_config import apply_config_to_args, validate_choices
 
@@ -138,12 +140,18 @@ def resolve_dataset_defaults(args) -> None:
 
     Split, query key, relevance threshold and belief cap come from the
     dataset's :data:`~indexing_corpus_dataset.shared.layout.DATASET_SPECS` entry.
+    A subset that is not one of the dataset's (trqa_test, the training
+    datasets: ``layout.valid_subsets``) stops the run.
     """
     if args.data_path is None:
         args.data_path = str(dataset_root(args.dataset))
         print(f"Auto-selected data path: {args.data_path}")
 
     apply_dataset_defaults(args, ("dataset_year", "subset", "query_key", "min_relevance_score", "max_beliefs"))
+    try:
+        check_subset(args.dataset, args.subset)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
 
     if args.index_dir is None:
         args.index_dir = str(default_index_dir(args.dataset))

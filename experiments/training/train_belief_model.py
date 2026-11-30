@@ -2,37 +2,42 @@
 
     data_prepare    the questions of a training dataset worth its gold
               passages, no LLM call: --dataset (infoseek_hard | frames |
-              webshaper | trqa_val); source as loaded in
+              webshaper | trqa_wiki12_val | trqa_ecommerce_val); source as loaded in
               data/training_datasets_raw/{dataset}, the questions that pass
               the checks in its prepared.jsonl
     data_relevance  the gold passages (qrels), rows and sft / rl / val split
               of the prepared questions (LLM calls: the fact LLM
               --fact-model, frames and webshaper; the judge of the gold
-              passages --judge-model; none for trqa_val): --dataset,
+              passages --judge-model; none for the TRQA datasets): --dataset,
               --limit (the next N prepared questions; 0 = rewrite the
               files only)
     generate  dra_inference --stage generate on --dataset / --subset (sft | rl |
               val) for each agent (--policy-model, default shared.policy_models);
               then the statistics
-    teacher   dra_inference --stage belief --belief-model {--teacher, default
-              shared.teacher} on --dataset / --subset (sft | val) for each
-              agent, over the generated trajectories
+    teacher   dra_inference --stage belief --belief-model {--belief-teacher, default
+              shared.belief_teacher} --belief-source gold on --dataset / --subset
+              (sft | val) for each agent, over the generated trajectories
     filter    what is trained on (CPU): the SFT samples from the teacher's
-              replies (--teacher) and the RL episodes, under
-              {BELIEF_TRAINING_ROOT}/filter (rules: the filter section)
-    sft       LoRA SFT of --student (default shared.student) on the filtered
+              replies (--belief-teacher) and the RL episodes, under
+              {BELIEF_TRAINING_ROOT}/filter/{teacher} (rules: the filter section)
+    sft       LoRA SFT of --belief-student (default shared.belief_student) on the filtered
               samples, merged into {BELIEF_TRAINING_ROOT}/{student}/sft/final
               (torchrun for several GPUs)
     rl        GRPO over belief chains of the filtered episodes, from
               --init-model (default the student's sft/final); --beliefs gold
               (run rl) or own (run rl_own_init)
     evaluate  dra_inference --stage belief --belief-model on --dataset /
-              --subset for each agent (a trained model or a baseline)
+              --subset (a training dataset: default val) for each agent (a
+              trained model or a baseline)
+
+A training dataset not built yet (no queries file, e.g. trqa_ecommerce_val
+until its corpus is added) is skipped by the stages generate to evaluate,
+with a warning.
 
 Settings: --config (YAML; sections shared, data (stages data_prepare and
 data_relevance), generate, belief_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
-flags --teacher, --student, --init-model and --beliefs overwrite their YAML
+flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
 keys.  The trained models are served by dra_inference as {student}_sft,
 {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
 """
@@ -57,10 +62,10 @@ STAGE_FLAGS = {
     "data_prepare":   {"dataset"},
     "data_relevance": {"dataset", "limit", "judge_model", "fact_model"},
     "generate": {"dataset", "subset", "policy_model", "limit"},
-    "teacher":  {"dataset", "subset", "policy_model", "limit", "teacher"},
-    "filter":   {"teacher"},
-    "sft":      {"student"},
-    "rl":       {"student", "init_model", "beliefs"},
+    "teacher":  {"dataset", "subset", "policy_model", "limit", "belief_teacher"},
+    "filter":   {"belief_teacher"},
+    "sft":      {"belief_student"},
+    "rl":       {"belief_student", "init_model", "beliefs"},
     "evaluate": {"dataset", "subset", "policy_model", "limit", "belief_model"},
 }
 REQUIRED = {
@@ -72,8 +77,8 @@ REQUIRED = {
 }
 #: The flags that overwrite a key of the YAML.
 CONFIG_KEYS = {
-    "teacher":    "shared.teacher",
-    "student":    "shared.student",
+    "belief_teacher": "shared.belief_teacher",
+    "belief_student": "shared.belief_student",
     "init_model": "rl.init_model",
     "beliefs":    "rl.beliefs",
 }
@@ -94,17 +99,17 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="YAML settings (default: experiments/configs/belief_training.yaml).")
     parser.add_argument("--stage", type=str, required=True, choices=STAGES, help="Stage to run (see the stages below).")
     # ── Stages data_prepare, data_relevance, generate, teacher, evaluate ────
-    parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | trqa_val; evaluate (required): also any dra_inference --dataset.")
-    parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset.")
+    parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | trqa_wiki12_val | trqa_ecommerce_val; evaluate (required): also any dra_inference --dataset.")
+    parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset (a training dataset: default val).")
     parser.add_argument("--policy-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.policy_models).")
     parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
     # ── Stage data_relevance ────────────────────────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page) and webshaper (the gold pages of each fact), one call per question (default: {DEFAULT_FACT_MODEL}).")
     # ── Stages teacher, filter ──────────────────────────────────────────────
-    parser.add_argument("--teacher", type=str, default=None, help="teacher, filter: the teacher --belief-model (default: shared.teacher).")
+    parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher --belief-model (default: shared.belief_teacher).")
     # ── Stages sft, rl ──────────────────────────────────────────────────────
-    parser.add_argument("--student", type=str, default=None, help="sft, rl: the student --belief-model (default: shared.student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
+    parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student --belief-model (default: shared.belief_student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
     parser.add_argument("--init-model", type=str, default=None, help="rl: the checkpoint RL starts from (default: the student's sft/final).")
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
     # ── Stage evaluate ──────────────────────────────────────────────────────
@@ -167,11 +172,13 @@ if __name__ == "__main__":
     main()
 
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset infoseek_hard
-# python experiments/training/train_belief_model.py --stage data_prepare --dataset trqa_val
+# python experiments/training/train_belief_model.py --stage data_prepare --dataset trqa_wiki12_val
+# python experiments/training/train_belief_model.py --stage data_prepare --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset frames
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset webshaper
 
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_val
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 50
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 50
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 50

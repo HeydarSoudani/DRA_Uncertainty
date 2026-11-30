@@ -19,14 +19,16 @@ module per stage, imported when the stage runs:
                 judged dataset (``gold_passages/select.pages_check``)
 
 A new dataset is a package with these modules, listed in ``DATASETS`` and
-in ``layout.BUILT_DATASETS`` (its folders and corpus)."""
+in ``layout.BUILT_DATASETS`` (its folders and corpus).  Its modules may
+call a shared package (``datasets/trqa`` for the TRQA datasets; not a
+dataset itself), named in the source module's ``SHARED_PACKAGES``."""
 
 import importlib
 from types import ModuleType
 
 from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 
-DATASETS = ("infoseek_hard", "frames", "webshaper", "trqa_val")
+DATASETS = ("infoseek_hard", "frames", "webshaper", "trqa_wiki12_val", "trqa_ecommerce_val")
 
 if set(DATASETS) != BUILT_DATASETS:
     raise ImportError(f"training datasets {sorted(DATASETS)} differ from layout.BUILT_DATASETS "

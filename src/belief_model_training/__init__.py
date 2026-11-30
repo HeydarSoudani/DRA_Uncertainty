@@ -1,8 +1,9 @@
 """Belief model training (agent frozen), following Agent-BRACE (arXiv 2605.11436).
 
-One student model (``shared.student``, Qwen3.5-4B) learns the belief model's
-calls with the inference prompts: belief update, final score, and (own-init
-RL) belief init.  Eight stages,
+One student model (``shared.belief_student``, Qwen3.5-4B) learns the belief model's
+calls with the inference prompts: belief update, final score, and belief
+init (SFT samples from the teacher's silver init on the question; the
+own-init RL run).  Eight stages,
 ``experiments/training/train_belief_model.py --stage NAME``:
 
     data_prepare    the questions of a training dataset worth its gold

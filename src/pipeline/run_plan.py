@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional
 
-from indexing_corpus_dataset.shared.dataset_loaders import load_qrels, load_split, resolve_split_id
-from indexing_corpus_dataset.shared.layout import DATASET_SPECS, build_dataset_dir_name
+from indexing_corpus_dataset.shared.dataset_loaders import load_qrels, load_split, queries_file, resolve_split_id
+from indexing_corpus_dataset.shared.layout import DATASET_SPECS, build_dataset_dir_name, index_path
 from utils.run_files import scan_queries
 
 from .run_config import (
@@ -23,12 +23,31 @@ GENERATES = ("generate", "all")
 BELIEVES = ("belief", "all")
 
 
+# Retrievers whose hits are read from the corpus file by row (DenseRetriever).
+_SPARSE_RETRIEVERS = ("bm25", "rerank_l6", "rerank_l12", "spladepp", "spladev3")
+
+
+def check_search_inputs(dataset: str, split: str, corpus_path: str, index_dir: Optional[str] = None,
+                        retriever: Optional[str] = None) -> None:
+    """Stop when the corpus of the run (and, given *index_dir* and
+    *retriever*, the retriever's index over it: the generate stage) is not
+    on disk, naming each missing file.  The belief stage reads documents
+    from the corpus by id and needs no index."""
+    missing = [("corpus", Path(corpus_path))]
+    if index_dir is not None and retriever is not None:
+        missing.append((f"{retriever} index", index_path(retriever, index_dir, corpus_path)))
+    missing = [(what, path) for what, path in missing if not path.exists()]
+    if missing:
+        raise SystemExit(f"{dataset} {split}: " + "; ".join(f"the {what} {path} is not on disk" for what, path in missing)
+                         + " (download the corpus and build its index first: README.md, Data and indices)")
+
+
 @dataclass
 class RunPlan:
     """What a run works on, settled before any model is loaded (see
     :func:`prepare_run`)."""
     dataset: str
-    split: str                      # file-level split id, e.g. "wiki2_test"
+    split: str                      # file-level split id, e.g. "wiki2"
     queries: Dict[str, str]         # the queries still to generate (resume and --limit applied)
     all_questions: Dict[str, str]   # every query of the split, for accuracy evaluation
     qrels: Dict[str, Dict[str, int]]         # at min_relevance_score
@@ -51,9 +70,8 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
         output_path:   Root path for saving results.
         policy_model:  Agent to use (internal name); one of ALL_AGENTS.
         subset:        Dataset subset identifier, e.g. "news" or "technical"
-                       for neuclir, "wiki2" for trqa.
-        dataset_year:  Dataset year (neuclir "2024", ragtime "2025"); trqa
-                       carries its eval split (test|validation) here.
+                       for neuclir, "wiki2" for trqa_test.
+        dataset_year:  Dataset year (neuclir "2024", ragtime "2025").
         query_key:     Key in each JSONL query record to use as the query text.
                        None = the dataset's default (layout.DATASET_SPECS),
                        e.g. "request" for neuclir.  Records without the key
@@ -76,13 +94,21 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
 
     # ==================== Resolve file-level dataset identifier ====================
     # Build the split string used to locate queries/qrels files on disk
-    # (e.g. "2024_news", "2025", "wiki2_test"); see resolve_split_id.
+    # (e.g. "2024_news", "2025", "wiki2"); see resolve_split_id.
     dataset = kwargs.pop("dataset")
     qrels_data_path = kwargs.pop("qrels_data_path", None) or data_path
-    file_data_set = resolve_split_id(dataset, dataset_year, subset)
+    try:
+        file_data_set = resolve_split_id(dataset, dataset_year, subset)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
 
     if query_key is None:
         query_key = DATASET_SPECS[dataset].query_key
+
+    # A missing queries file stops the run (instead of an empty split).
+    if queries_file(data_path, file_data_set, dataset) is None:
+        raise SystemExit(f"{dataset} {file_data_set}: no queries file under {Path(data_path) / 'queries'} "
+                         "(download or build the dataset first: README.md, Data and indices)")
 
     # ==================== Load Dataset ====================
     # The qrels are read once; the evaluation and the belief model use the
@@ -97,6 +123,9 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
         if kept:
             qrels[qid] = kept
     queries = {qid: q for qid, q in queries.items() if qid in qrels}
+    if not queries:
+        raise SystemExit(f"{dataset} {file_data_set}: no query with a relevant document "
+                         f"(qrels at min_relevance_score {min_rel_score}) in {data_path}")
     if answers:
         print(f"Loaded {len(answers)} ground-truth answers (accuracy evaluation available)")
 
@@ -112,8 +141,10 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
 
     stage = kwargs["stage"]
     if stage in BELIEVES:
+        check_search_inputs(dataset, file_data_set, kwargs["corpus_path"])
         from belief_model_component import check_belief_inputs
-        check_belief_inputs(dataset, kwargs["belief_source"], kwargs["belief_model"], kwargs["max_beliefs"])
+        check_belief_inputs(dataset, kwargs["belief_source"], kwargs["belief_model"], kwargs["max_beliefs"],
+                            split=file_data_set, data_root=data_path)
 
     # ==================== Resume: skip already-generated queries ====================
     # Named and recorded by the CLI --policy-model name (oss_20b, not oss).
@@ -155,6 +186,15 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
             print(f"Limited to {len(queries)} queries for testing")
         if not queries:
             print("All queries already generated")
+        else:
+            retriever = kwargs["retriever_name"]
+            check_search_inputs(dataset, file_data_set, kwargs["corpus_path"],
+                                kwargs["worker_config"]["index_dir"], retriever)
+            if retriever not in _SPARSE_RETRIEVERS:
+                # The row offsets of the corpus, built once here (minutes for
+                # the largest corpus) rather than by every generate worker.
+                from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
+                CorpusLookup(kwargs["corpus_path"]).ensure_index()
 
     return RunPlan(
         dataset=dataset, split=file_data_set, queries=queries,

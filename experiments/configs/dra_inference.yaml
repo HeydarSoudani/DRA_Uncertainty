@@ -34,8 +34,8 @@ request_timeout: 300            # HTTP request timeout (s) for LLM API calls
 
 # ── Dataset (null = per-dataset default in layout.DATASET_SPECS) ──────────────
 data_path: null                 # Path to dataset directory
-subset: null                    # trqa: wiki1|wiki2|ecommerce; neuclir: news|technical; browsecomp_plus: test; ragtime: unused
-dataset_year: null              # neuclir: '2023'|'2024'; ragtime: '2025'; trqa: test|validation
+subset: null                    # trqa_test: wiki1|wiki2|ecommerce; training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run
+dataset_year: null              # neuclir: '2023'|'2024'; ragtime: '2025'
 query_key: null                 # JSONL key for query text. neuclir: request|topic_title|topic_description|topic_narrative; ragtime: text|title
 qrels_data_path: null           # Path to load qrels from (defaults to data_path)
 min_relevance_score: null       # Minimum qrel grade treated as relevant; queries without one are not run
@@ -44,7 +44,7 @@ query_ids_file: null            # File with one query id per line: the generate 
 # ── Retriever ────────────────────────────────────────────────────────────────
 # Qwen3-Embedding size variants are selected via --retriever (qwen3_emb_0.6b|qwen3_emb_4b|qwen3_emb_8b)
 index_dir: null                 # Directory with retrieval indices (auto-selected if null)
-corpus_path: null               # Glob path to corpus files (auto-selected if null)
+corpus_path: null               # The corpus JSONL file (one file; auto-selected if null: layout.default_corpus_path)
 top_k: 100                      # Documents to retrieve per search
 seen_top_k: 5                   # Passages passed to planning/writing components
 
@@ -63,12 +63,12 @@ hard_mode: true                 # Enforce strict validation rules (cpm_report)
 max_passage_tokens: 512         # Tokens of one retrieved document (its first ones, Qwen/Qwen3.5-4B tokenizer) shown to every agent; the belief stage reads the value the generate stage recorded (run_config.json); as BrowseComp-Plus
 
 # ── Belief model (--stage belief; --belief-model is CLI only, --belief-source also on the CLI) ──
-max_beliefs: null                  # Cap on silver beliefs only (null = the dataset's default in layout.DATASET_SPECS): TRQA and trqa_val 52 (50 members, the rest and the aggregate). Gold beliefs are never capped; a value on BrowseComp-Plus, NeuCLIR, RAGTIME, infoseek_hard or webshaper (gold only) stops the run
-belief_source: gold                # gold | silver. Effective only on TRQA and trqa_val, whose queries have both: gold (TRQA: made from the intermediate info on demand, texts by --belief-model, banked in BELIEF_ROOT/trqa/belief_bank/gold/beliefs_{split}.jsonl; trqa_val: the dataset rows) or silver (extracted by --belief-model); the belief stage replaces the run's beliefs when it changes. Elsewhere ignored: BrowseComp-Plus, NeuCLIR, RAGTIME use the beliefs extracted from the question (gold); infoseek_hard the dataset's gold beliefs, silver for a query without them. A query without gold beliefs always gets silver ones (gold_missing in its belief_info)
+max_beliefs: null                  # Cap on silver beliefs only (null = the dataset's default in layout.DATASET_SPECS): trqa_test and the TRQA training datasets 52 (the members and the aggregate), infoseek_hard and frames 8 hops, webshaper uncapped. Gold beliefs are never capped; a value on BrowseComp-Plus, NeuCLIR or RAGTIME (gold only) stops the run
+belief_source: gold                # gold | silver. Effective on trqa_test and the training datasets, whose queries have both: gold (trqa_test: made on demand from the members of its annotations, texts by --belief-model, banked in BELIEF_ROOT/trqa_test/belief_bank/gold/beliefs_{subset}.jsonl; trqa_wiki12_val, trqa_ecommerce_val: their members; infoseek_hard, frames, webshaper: their facts) or silver (extracted from the question by --belief-model); the belief stage replaces the run's beliefs when it changes. Elsewhere ignored: BrowseComp-Plus, NeuCLIR, RAGTIME use the beliefs extracted from the question (gold). A query without gold beliefs always gets silver ones (gold_missing in its belief_info)
 belief_workers: 8                   # Queries the belief stage runs at once (threads, each with its own belief model client)
 
 # ── Evaluation ───────────────────────────────────────────────────────────────
-judge_model: "openrouter/qwen/qwen3-32b"  # LLM-as-judge for BrowseComp-Plus and infoseek_hard accuracy, the Auto-ARGUE report evaluation of NeuCLIR / RAGTIME and the belief update evaluation's candidate check (a candidate the string match does not decide) (OpenRouter; needs OPENROUTER_API_KEY). TRQA accuracy uses rule-based numeric match (no judge).
+judge_model: "openrouter/qwen/qwen3-32b"  # LLM-as-judge for the accuracy of BrowseComp-Plus, infoseek_hard, frames and webshaper, the Auto-ARGUE report evaluation of NeuCLIR / RAGTIME and the belief update evaluation's candidate check (a candidate the string match does not decide) (OpenRouter; needs OPENROUTER_API_KEY). The accuracy of trqa_test and the TRQA training datasets uses rule-based numeric match (no judge).
 
 # ── Execution & output ───────────────────────────────────────────────────────
 output: null                    # Root dir for results; null = $DRA_OUTPUT_ROOT (layout.OUTPUT_ROOT, default run_outputs/)

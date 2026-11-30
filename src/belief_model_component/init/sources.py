@@ -3,8 +3,8 @@ list C = {c_1, ..., c_K}, produced once at the start of each sample.
 
 ``LLMBeliefSource`` derives the beliefs from the query;
 ``BankedBeliefSource`` reads them from a bank file and has its producer
-(the extractor, or TRQA's gold beliefs built from the intermediate info or
-from trqa_val's annotation rows, ``trqa_gold.py``) make and add only the
+(the extractor, or the gold beliefs written from a query's facts or
+members, ``fact_gold.py``, ``trqa_gold.py``) make and add only the
 missing ones, so runs and analyses share one list per query;
 ``FallbackBeliefSource`` gives a query without gold beliefs silver
 ones.  Which source a dataset and ``belief_source`` get is decided in
@@ -14,7 +14,8 @@ Beliefs are gold or silver (``layout.BELIEF_SOURCES``): gold when they
 come from the question (the extractor's beliefs of a BrowseComp-Plus
 question or a report request, ``layout.extraction_kind``) or from the
 dataset's annotation; silver when an LLM extracts structure the question
-does not state (TRQA's members, FRAMES' hops).  Each query's belief info
+does not state (TRQA's members, the hops of a multi-hop training question, the clues of a
+WebShaper question).  Each query's belief info
 records the kind as ``belief_source``.
 
 Each belief is closed (one fact with one answer: a clue, a hop, a
@@ -78,6 +79,12 @@ class BeliefSource(ABC):
         """The query's stored beliefs (banked or gold) without extracting
         any, or None when none are stored; None by default."""
         return None
+
+    def query_bank_fields(self, query_id: Optional[str], query: str) -> Dict[str, Any]:
+        """What, besides ``bank_fields``, decides the beliefs of this one
+        query (in the bank key of ``BankedBeliefSource``; e.g. a hash of the
+        facts the gold beliefs are written from); nothing by default."""
+        return {}
 
 
 class LLMBeliefSource(BeliefSource):
@@ -231,9 +238,9 @@ FINAL = "final"
 #: reply (the API or the server, not the model; nothing banked, so the
 #: next call makes the beliefs again): the belief source itself
 #: (``BeliefModel.reset``, ``init.factory.prepare_beliefs``), the
-#: extractor's call (``LLMBeliefSource.get``), TRQA's gold belief writer
-#: (``init.trqa_gold``; its failure would otherwise leave the query on its
-#: silver beliefs).  Each error is written where it is raised; keep them
+#: extractor's call (``LLMBeliefSource.get``), the gold belief writer
+#: (``init.fact_gold``; its failure would otherwise leave the query on its
+#: silver beliefs; a list it rejects is "gold beliefs: rejected:").  Each error is written where it is raised; keep them
 #: in step with this tuple.
 INIT_CALL_ERRORS = ("belief_source:", "llm_call:", "gold beliefs: writer:")
 
@@ -257,13 +264,15 @@ class BankedBeliefSource(BeliefSource):
     it gets them from *inner*, the producer, and they are added to the bank.
 
     *inner* is any ``BeliefSource`` with ``bank_fields`` (what, besides
-    the query, decides its beliefs): the extractor
-    (``LLMBeliefSource``: model, query shape, cap, prompt hash) or TRQA's
-    gold producer (``trqa_gold.py``: the
-    writer of the texts and its prompt hash).
+    the query, decides its beliefs) and, per query,
+    ``inner.query_bank_fields``: the extractor (``LLMBeliefSource``:
+    model, query shape, cap, prompt hash) or a gold producer
+    (``fact_gold.GoldFromFacts``: the writer, the query shape, the prompt
+    hash, the checks' version and a hash of the query's facts).
 
     The bank (``layout.belief_bank_path``) is a JSONL file, one line per
-    query and setting: the query id and text, ``inner.bank_fields``, the
+    query and setting: the query id and text, ``inner.bank_fields`` (and
+    ``inner.query_bank_fields``, in the key only), the
     beliefs, the info and the producer's bank-only data (``BANK_ONLY`` of
     its info, e.g. a gold annotation row; never returned).  A line is used
     only when all of these match, so a changed prompt or cap makes the
@@ -316,7 +325,8 @@ class BankedBeliefSource(BeliefSource):
         self._offset += end
 
     def _key(self, query_id: Optional[str], query: str) -> str:
-        fields = {"query_id": query_id, "query": query, **self._fields}
+        fields = {"query_id": query_id, "query": query, **self._fields,
+                  **self._inner.query_bank_fields(query_id, query)}
         return hashlib.sha1(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def _banked(self, rec: Dict[str, Any]) -> Tuple[List[Belief], Dict[str, Any]]:
@@ -385,13 +395,14 @@ class BankedBeliefSource(BeliefSource):
         return beliefs, {**info, "bank": "added" if beliefs else "failed"}
 
 
-# Model name in the belief info of gold beliefs (``trqa_gold.py``).
+# Model name in the belief info of gold beliefs (``fact_gold.py``).
 GOLD_BELIEF_MODEL = "gold"
 
 
 class FallbackBeliefSource(BeliefSource):
-    """The gold beliefs of a query from *gold* (a training dataset's rows, or
-    TRQA's banked gold), and for a query without them (no beliefs) the
+    """The gold beliefs of a query from *gold* (the banked gold beliefs
+    written from its facts or members, ``fact_gold.py``, ``trqa_gold.py``),
+    and for a query without them (no beliefs) the
     silver ones of *fallback*, with the reason, the gold source's
     ``errors``, in its info as ``gold_missing``.  The bank-only part of the
     info (``BANK_ONLY``) is never returned."""

@@ -1,12 +1,19 @@
-"""Look up corpus documents by id without loading the corpus.
+"""Look up corpus documents by id or by row without loading the corpus.
 
 A corpus JSONL (``{"id", "contents"}`` per line) can be tens of GB, so
 :class:`CorpusLookup` keeps a byte-offset index next to it,
 ``{corpus}.offsets.npz``: the 64-bit hash of every doc id, sorted, with the
 byte offset of its line.  The index is built by one pass over the corpus the
-first time it is needed (minutes for the largest corpus) and memory-mapped
+first time it is needed (minutes for the largest corpus) and loaded
 afterwards, so fetching a few hundred documents is a few hundred seeks.  The
-index is rebuilt when the corpus file is newer than it.
+index is rebuilt when the corpus file is newer than it, also while a lookup
+is open (a corpus replaced under it, ``os.replace``, is seen by its next
+fetch).
+
+The rows of the corpus are its non-blank lines in file order, as the index
+builder encodes them (index row i is corpus row i): the byte offsets of
+the index sorted are the offsets of the rows (``row_offsets``), so a dense
+retriever fetches its hits by row (``rows``) from the same file.
 """
 
 import hashlib
@@ -15,14 +22,13 @@ import os
 import re
 from array import array
 from pathlib import Path
-from typing import Dict, Iterable, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 import numpy as np
 from tqdm import tqdm
 
-# The id field at the start of a corpus line, read without parsing the line:
-# a string, or a number (InfoSeek's wiki-25-512), read as its text.
-_ID_RE = re.compile(rb'^\{\s*"id"\s*:\s*(?:"((?:[^"\\]|\\.)*)"|(-?\d+)\s*[,}])')
+# The string id at the start of a corpus line, read without parsing the line.
+_ID_RE = re.compile(rb'^\{\s*"id"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 def _id_hash(doc_id: str) -> int:
@@ -32,7 +38,7 @@ def _id_hash(doc_id: str) -> int:
 def _line_id(line: bytes) -> str:
     m = _ID_RE.match(line)
     if m:
-        return json.loads(b'"' + m.group(1) + b'"') if m.group(1) is not None else m.group(2).decode("ascii")
+        return json.loads(b'"' + m.group(1) + b'"')
     return str(json.loads(line)["id"])
 
 
@@ -55,6 +61,9 @@ class CorpusLookup:
         self.index_path = self.corpus_path.with_name(self.corpus_path.name + ".offsets.npz")
         self._hashes: np.ndarray | None = None
         self._offsets: np.ndarray | None = None
+        self._rows: np.ndarray | None = None
+        # The corpus file's (mtime_ns, size) when the index was loaded.
+        self._version: Tuple[int, int] | None = None
 
     def _build_index(self) -> None:
         # Typed arrays: tens of millions of Python ints would take gigabytes.
@@ -76,14 +85,22 @@ class CorpusLookup:
         np.savez(tmp, hashes=hashes_arr[order], offsets=np.frombuffer(offsets, dtype=np.uint64)[order])
         os.replace(tmp, self.index_path)
 
+    def _corpus_version(self) -> Tuple[int, int]:
+        stat = self.corpus_path.stat()
+        return stat.st_mtime_ns, stat.st_size
+
     def _load_index(self) -> None:
-        if self._hashes is not None:
+        version = self._corpus_version()
+        if self._hashes is not None and version == self._version:
             return
+        # Not loaded, or the corpus changed since (replaced under this lookup).
+        self._hashes = self._offsets = self._rows = None
         if (not self.index_path.exists()
                 or self.index_path.stat().st_mtime < self.corpus_path.stat().st_mtime):
             self._build_index()
         with np.load(self.index_path) as index:
             self._hashes, self._offsets = index["hashes"], index["offsets"]
+        self._version = version
 
     def ensure_index(self) -> None:
         """Build the offset index now when it is missing or older than the
@@ -111,6 +128,28 @@ class CorpusLookup:
                         break
                     i += 1
         return found
+
+    def row_offsets(self) -> np.ndarray:
+        """The byte offset of every corpus row, in row order (its length is
+        the corpus's row count)."""
+        self._load_index()
+        if self._rows is None:
+            self._rows = np.sort(self._offsets)
+        return self._rows
+
+    def rows(self, row_idxs: Iterable[int]) -> List[dict]:
+        """The records (the parsed lines) of the corpus rows *row_idxs*, in
+        their order; a row out of range raises IndexError."""
+        offsets = self.row_offsets()
+        out = []
+        with open(self.corpus_path, "rb") as f:
+            for i in row_idxs:
+                i = int(i)
+                if not 0 <= i < len(offsets):
+                    raise IndexError(f"row {i} of {self.corpus_path} ({len(offsets):,} rows)")
+                f.seek(int(offsets[i]))
+                out.append(json.loads(f.readline()))
+        return out
 
     def get(self, doc_ids: Iterable[str]) -> Dict[str, Dict[str, str]]:
         """``{doc_id: {"title", "text"}}`` for the ids found in the corpus."""

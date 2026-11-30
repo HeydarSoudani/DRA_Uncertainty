@@ -6,10 +6,10 @@ members, property and aggregation) are in its line of the annotations file
 (``facts.py``).  The rows hold no beliefs: the belief model makes its gold
 beliefs when it first needs them, as at inference
 (``belief_model_component/init``), as the dataset's ``gold_beliefs``
-(``layout.DATASET_SPECS``) says: from the question (infoseek_hard,
-webshaper: multi-clue), or, for a multi-member query (trqa_val), from its
-members (``init/trqa_gold.py``, the row with its annotation line,
-``facts.member_rows``); frames (multi-hop, ``annotation``) gets none yet.
+(``layout.DATASET_SPECS``) says: from its facts (infoseek_hard, frames:
+multi-hop; webshaper: multi-clue; ``init/fact_gold.py``), or, for a
+multi-member query (the TRQA datasets), from its members (``init/trqa_gold.py``,
+the row with its annotation line, ``facts.member_rows``).
 
 Every row has the same keys, whatever the source; what the source does not
 state is an empty value (``[]``), never a missing key.
@@ -24,14 +24,17 @@ Query row::
      "entity_names": [...]}     every entity name of the source structure
                                 (InfoSeek's tree, TRQA's members;
                                 ``names.mentions`` skips an answer inside a
-                                longer one); else []
+                                longer one); else [].  The gold belief
+                                writer hides those the query does not name
+                                (``init/fact_gold.hidden_names``; TRQA's
+                                are its members' names, never hidden)
 
 A multi-member query (TRQA, ``member_row``) is read as its row with
 ``members`` (TRQA's ``entity_values``, each with its value and documents,
 ``passage_ids``, named by the Wikipedia title of its first document: "San
 Fernando, La Union", not TRQA's label "San Fernando"; the label stays among
 ``entity_names``), ``property`` (the label) and ``aggregation``; the
-trqa_val build writes the row without them (``query_row``) and them as the
+TRQA builds write the row without them (``query_row``) and them as the
 query's annotation line (``facts.member_line``).  The split sets ``split``
 (``pipeline/relevance.finish``).
 

@@ -3,7 +3,7 @@ a ``key`` that identifies the page across questions::
 
     {"key": "wiki:{lang}:{title}", "kind": "wiki", "lang": str, "title": str}
     {"key": "web:{url}", "kind": "web", "url": str}
-    {"key": "doc:{id}", "kind": "doc", "id": str}        (trqa_val: a corpus id)
+    {"key": "doc:{id}", "kind": "doc", "id": str}        (TRQA: a corpus id)
 """
 
 import re

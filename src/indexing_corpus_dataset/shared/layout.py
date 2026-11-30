@@ -17,7 +17,18 @@ Canonical layout::
 The training datasets (``BUILT_DATASETS``) share one ``data_path``,
 ``TRAINING_DATASETS_ROOT``, with one file per dataset holding every split
 (``queries/{dataset}.jsonl``, ``qrels/{dataset}.txt``; the loaders take
-the dataset name).
+the dataset name).  infoseek_hard, frames and webshaper search one corpus,
+``DATA_ROOT/wiki_web/corpus/corpus_wiki_web.jsonl`` (``WIKI_WEB_DATASETS``).
+
+TRQA: ``DATA_ROOT/trqa_raw`` holds the release as downloaded (test and
+validation files, ``queries_{subset}_{test|validation}.jsonl`` with their
+``_intermediate_info.jsonl``; ``trqa_raw_files``), the input of the TRQA
+builds only.  ``trqa_test`` (built by ``trqa_test/build_trqa_test.py``) is the
+test set, laid out as above with the subset as the split, plus
+``annotations/annotations_{subset}.jsonl`` (``annotations_path``) and the
+corpus and indices; ``trqa_wiki12_val`` and ``trqa_ecommerce_val`` are
+training datasets built from the validation files, searching
+``trqa_test``'s corpus.
 
 Record schemas:
     queries : {"id": str, "text": str, "answer"?: str}   (NeuCLIR/RAGTIME add topic
@@ -30,8 +41,8 @@ Record schemas:
               (``aggregator`` and ``answer_docs``, the supporting documents of
               each answer, where the source gives them: NeuCLIR)
     corpus  : {"id": str, "contents": str}   (the title, if any, is the first
-              line of ``contents``; InfoSeek's
-              wiki-25-512 numbers its chunks, read as strings)
+              line of ``contents``; every id a string, also the chunk
+              numbers of InfoSeek's wiki-25-512 in corpus_wiki_web)
 
 Per-dataset defaults (split, query key, relevance threshold, task type, encoder
 lengths) live in :data:`DATASET_SPECS`, read by the inference CLI, the index
@@ -56,8 +67,8 @@ class DatasetSpec:
     """Defaults for one dataset, applied wherever the run leaves a value null.
 
     Attributes:
-        dataset_year:        Year of the release; TRQA carries its eval split
-                             (test|validation) here.  None = not used.
+        dataset_year:        Year of the release (NeuCLIR, RAGTIME).  None =
+                             not used.
         subset:              Subset / collection.  None = not used.
         query_key:           Queries-file field used as the query text.
         min_relevance_score: Lowest qrel grade counted as relevant by the
@@ -82,24 +93,26 @@ class DatasetSpec:
                              whose extracted beliefs are its gold
                              (``gold_beliefs == "question"``) has None; for
                              the others it caps the silver extraction (the
-                             members of a TRQA set).
+                             members of a TRQA set, the hops of a
+                             multi-hop question).
         gold_beliefs:        Where the dataset's gold beliefs come from:
                              ``"question"`` (the beliefs the extractor
                              takes from the question are the gold: every
-                             clue of a BrowseComp-Plus, infoseek_hard or
-                             webshaper question, every requirement of a
-                             report request; they are banked as gold) or
-                             ``"annotation"`` (from the dataset's
-                             annotation: the members of trqa_val's
-                             annotation lines, ``annotations_path``,
-                             none for frames; TRQA's intermediate
-                             info, made on demand into its gold bank,
-                             ``belief_model_component/init/trqa_gold.py``).  A query of
+                             clue of a BrowseComp-Plus question, every
+                             requirement of a report request; they are
+                             banked as gold) or ``"annotation"`` (from the
+                             dataset's annotation, made on demand into its
+                             gold bank: the members of the annotation lines
+                             of trqa_test and the TRQA training datasets,
+                             ``belief_model_component/init/trqa_gold.py``;
+                             the facts of infoseek_hard, frames and
+                             webshaper, ``init/fact_gold.py``).  A query of
                              an annotation dataset without gold beliefs
                              gets silver ones, extracted
                              from the question by an LLM.
         belief_choice:       ``belief_source`` picks between the gold and
-                             the silver beliefs of every query (TRQA);
+                             the silver beliefs of every query (TRQA and
+                             the training datasets);
                              else it has no effect: the dataset's
                              queries use their gold, a query without it
                              silver.
@@ -129,11 +142,12 @@ class DatasetSpec:
 
 
 DATASET_SPECS = {
-    # TRQA passages are short; answers are numeric.  Up to 52 beliefs, as
-    # the gold: one per member (up to 50), the rest and the aggregate
+    # TRQA's test set; the subset (wiki1|wiki2|ecommerce) is the split.
+    # TRQA passages are short; answers are numeric.  Up to 52 silver
+    # beliefs: one per member and the aggregate, as the gold
     # (training_datasets/annotation/rows.py).
-    "trqa": DatasetSpec(
-        dataset_year="test", subset="wiki2", query_key="text", min_relevance_score=1,
+    "trqa_test": DatasetSpec(
+        dataset_year=None, subset="wiki2", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_member", max_beliefs=52, gold_beliefs="annotation", belief_choice=True, answer_eval="numeric_match", doc_max_length=512, query_max_length=512,
     ),
     # Long web pages and long multi-clue questions; grades: gold=2, evidence=1.
@@ -166,47 +180,54 @@ DATASET_SPECS = {
     # Training datasets built by this project (experiments/training/train_belief_model.py
     # --stage data_prepare, then data_relevance), under TRAINING_DATASETS_ROOT; ``subset`` is the
     # split (TRAINING_SPLITS).
-    # infoseek_hard: InfoSeek-Hard questions over the original release's
-    # corpus, wiki-25-512 (Wikipedia 2025 in chunks of 512 tokens, kept under
-    # DATA_ROOT/infoseek with its indices, ``_CORPUS_IN_DATA_ROOT``); binary
+    # infoseek_hard: InfoSeek-Hard questions over corpus_wiki_web
+    # (``WIKI_WEB_DATASETS``: the original release's wiki-25-512, Wikipedia
+    # 2025 in chunks of 512 tokens, plus WebShaper's web gold pages); binary
     # qrels: per gold page the chunks its claims are stated in (InfoSeek
     # writes them from the first 1024 tokens of a page: an LLM judges each
     # claim on chunks 1 and 2; chunk 1 for a page without a judged one).
-    # Multi-clue, as
-    # BrowseComp-Plus: the beliefs are the extractor's, from the question.
+    # Multi-hop (a chain of entities); gold beliefs from its facts, silver
+    # from the question (``belief_choice``).
     "infoseek_hard": DatasetSpec(
         dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
-        task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="question", belief_choice=False, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
+        task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
-    # trqa_val: the TRQA wiki1 + wiki2 validation queries, qrels and
-    # intermediate info merged; TRQA's settings, corpus and indices.
-    "trqa_val": DatasetSpec(
+    # trqa_wiki12_val: the TRQA wiki1 + wiki2 validation queries, qrels and
+    # intermediate info merged; trqa_ecommerce_val: the ecommerce ones.
+    # trqa_test's settings, corpus and indices (``_CORPUS_OF``).
+    "trqa_wiki12_val": DatasetSpec(
         dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_member", max_beliefs=52, gold_beliefs="annotation", belief_choice=True, answer_eval="numeric_match", doc_max_length=512, query_max_length=512,
     ),
-    # frames and webshaper: FRAMES and WebShaper questions over the corpus of
-    # infoseek_hard (corpus_wiki, plus corpus_web: WebShaper's web gold pages
-    # in chunks of 512 tokens, merged by the user for the index).  Binary
+    "trqa_ecommerce_val": DatasetSpec(
+        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        task="qa", query_shape="multi_member", max_beliefs=52, gold_beliefs="annotation", belief_choice=True, answer_eval="numeric_match", doc_max_length=512, query_max_length=512,
+    ),
+    # frames and webshaper: FRAMES and WebShaper questions over
+    # corpus_wiki_web, as infoseek_hard.  Binary
     # qrels from an LLM judge of each (fact, passage) pair on the first 10
     # passages of a page: a passage is relevant when it states a fact of
     # the question; a gold page without a judged relevant passage gets its
     # first passage, except a web page whose every pair is unrelated
     # (``empty_web``, no gold passage).
-    # frames has no gold beliefs (silver multi-hop ones from the
-    # extractor); webshaper is multi-clue, as infoseek_hard.
+    # frames is multi-hop, webshaper multi-clue; both, as infoseek_hard,
+    # take gold beliefs from their facts and silver from the question.
     "frames": DatasetSpec(
         dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
-        task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs="annotation", belief_choice=False, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
+        task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
     "webshaper": DatasetSpec(
         dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
-        task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="question", belief_choice=False, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
+        task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
 }
 
-# Datasets built by this project, kept under ``TRAINING_DATASETS_ROOT``
-# (the others are downloaded inputs under ``DATA_ROOT``).
-BUILT_DATASETS = frozenset({"infoseek_hard", "trqa_val", "frames", "webshaper"})
+# The training datasets, built by this project and kept under
+# ``TRAINING_DATASETS_ROOT``.  The others live under ``DATA_ROOT``: the
+# downloaded ones, and trqa_test (built from the download, ``trqa_raw``)
+# with corpus_wiki_web (``DATA_ROOT/wiki_web``, the corpus of the training
+# datasets but the TRQA ones).
+BUILT_DATASETS = frozenset({"infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper"})
 
 # Splits of a training dataset: ``all`` holds every query of the dataset as
 # built, one row per query with its ``split`` (training_datasets/annotation/rows.py);
@@ -216,18 +237,25 @@ BUILT_DATASETS = frozenset({"infoseek_hard", "trqa_val", "frames", "webshaper"})
 ALL_SPLIT = "all"
 TRAINING_SPLITS = ("sft", "rl", "val")
 
-# Built datasets that search another dataset's corpus and indices.
-_SHARED_CORPUS = {"trqa_val": "trqa"}
+# Built datasets that search another dataset's corpus and indices:
+# (that dataset, the subset naming its corpus file).
+_CORPUS_OF = {"trqa_wiki12_val": ("trqa_test", "wiki2"), "trqa_ecommerce_val": ("trqa_test", "ecommerce")}
 
-# Built datasets whose corpus is a downloaded one, kept with its indices
-# under ``DATA_ROOT/{folder}``: (folder, corpus file stem).  The folder is
-# named after the corpus's release, not the dataset: InfoSeek's
-# (corpus_wiki; webshaper's web gold pages are
-# ``TRAINING_DATASETS_ROOT/corpus/corpus_web.jsonl`` until the user merges
-# them into it, ``training_datasets/corpus/``).
-_CORPUS_IN_DATA_ROOT = {name: ("infoseek", "wiki-25-512") for name in ("infoseek_hard", "frames", "webshaper")}
+# TRQA: the test set (``trqa_test``), its subsets, and the folder of the
+# release as downloaded (``trqa_raw_files``).
+TRQA_TEST = "trqa_test"
+TRQA_SUBSETS = ("wiki1", "wiki2", "ecommerce")
+TRQA_RAW_FOLDER = "trqa_raw"
 
-# Datasets with a local corpus + index under ``DATA_ROOT/{dataset}``.
+# The datasets searching corpus_wiki_web, kept with its indices under
+# ``DATA_ROOT/{WIKI_WEB_FOLDER}``: InfoSeek's wiki-25-512 (downloaded) then
+# WebShaper's web gold pages (built by webshaper's data_prepare), every id
+# a string (``training_datasets/corpus/corpus_file.py``).
+WIKI_WEB_DATASETS = frozenset({"infoseek_hard", "frames", "webshaper"})
+WIKI_WEB_FOLDER, WIKI_WEB_CORPUS = "wiki_web", "corpus_wiki_web"
+
+# Every dataset of the inference CLI and the index builder; its corpus and
+# indices are under ``corpus_root``.
 DATASETS = tuple(DATASET_SPECS)
 
 
@@ -306,38 +334,77 @@ def dataset_root(dataset: str) -> Path:
 
 
 def corpus_root(dataset: str) -> Path:
-    """Folder of a dataset's corpus and indices: ``DATA_ROOT/{folder}``
-    for a built dataset with a downloaded corpus (``_CORPUS_IN_DATA_ROOT``),
-    else its ``dataset_root`` (a dataset searching another's corpus:
-    that one's)."""
-    dataset = _SHARED_CORPUS.get(dataset, dataset)
-    if dataset in _CORPUS_IN_DATA_ROOT:
-        return DATA_ROOT / _CORPUS_IN_DATA_ROOT[dataset][0]
+    """Folder of a dataset's corpus and indices: ``DATA_ROOT/wiki_web``
+    for the datasets of corpus_wiki_web (``WIKI_WEB_DATASETS``), else its
+    ``dataset_root`` (a dataset searching another's corpus: that one's)."""
+    dataset = _CORPUS_OF.get(dataset, (dataset, None))[0]
+    if dataset in WIKI_WEB_DATASETS:
+        return DATA_ROOT / WIKI_WEB_FOLDER
     return dataset_root(dataset)
+
+
+def valid_subsets(dataset: str | None) -> tuple[str, ...] | None:
+    """The subsets (splits) of *dataset* where they are fixed: a training
+    dataset's ``TRAINING_SPLITS`` and ``ALL_SPLIT``, trqa_test's
+    ``TRQA_SUBSETS``; None for the others."""
+    if dataset in BUILT_DATASETS:
+        return TRAINING_SPLITS + (ALL_SPLIT,)
+    if dataset == TRQA_TEST:
+        return TRQA_SUBSETS
+    return None
+
+
+def check_subset(dataset: str | None, subset: str | None) -> None:
+    """Raise ValueError when *subset* is not a subset of *dataset*
+    (``valid_subsets``)."""
+    valid = valid_subsets(dataset)
+    if valid is not None and subset not in valid:
+        raise ValueError(f"{dataset} has no subset {subset!r}; valid subsets: {', '.join(valid)}")
 
 
 def queries_base(data_path: Path | str, split: str, dataset: str | None = None) -> Path:
     """Return the suffix-less queries path, e.g. ``.../queries/queries_test``;
     for a training *dataset* (``BUILT_DATASETS``) its one file of every
-    split, ``.../queries/{dataset}``."""
+    split, ``.../queries/{dataset}``.  A *split* that is no subset of
+    *dataset* raises ValueError (``check_subset``)."""
+    check_subset(dataset, split)
     return Path(data_path) / "queries" / (dataset if dataset in BUILT_DATASETS else f"queries_{split}")
 
 
 def qrels_base(data_path: Path | str, split: str, dataset: str | None = None) -> Path:
     """Return the suffix-less qrels path, e.g. ``.../qrels/qrels_test``;
     for a training *dataset* ``.../qrels/{dataset}`` (``queries_base``)."""
+    check_subset(dataset, split)
     return Path(data_path) / "qrels" / (dataset if dataset in BUILT_DATASETS else f"qrels_{split}")
 
 
-def annotations_path(dataset: str, data_path: Path | str | None = None) -> Path:
-    """The fact annotations of a training *dataset*, one line per query of
-    its queries file: ``{data_path}/annotations/{dataset}.jsonl``
-    (*data_path* None: ``dataset_root``;
-    ``training_datasets/annotation/facts.py``)."""
-    if dataset not in BUILT_DATASETS:
-        raise ValueError(f"fact annotations exist for the training datasets only ({sorted(BUILT_DATASETS)}), "
-                         f"not {dataset!r}")
-    return Path(data_path if data_path is not None else dataset_root(dataset)) / "annotations" / f"{dataset}.jsonl"
+def annotations_path(dataset: str, data_path: Path | str | None = None, split: str | None = None) -> Path:
+    """The fact annotations of *dataset*, one line per query of its queries
+    file (``training_datasets/annotation/facts.py``; *data_path* None:
+    ``dataset_root``): a training dataset's
+    ``{data_path}/annotations/{dataset}.jsonl``, trqa_test's
+    ``{data_path}/annotations/annotations_{split}.jsonl``."""
+    root = Path(data_path if data_path is not None else dataset_root(dataset)) / "annotations"
+    if dataset in BUILT_DATASETS:
+        return root / f"{dataset}.jsonl"
+    if dataset == TRQA_TEST:
+        if not split:
+            raise ValueError("the annotations of trqa_test are per split (subset)")
+        return root / f"annotations_{split}.jsonl"
+    raise ValueError(f"fact annotations exist for the training datasets and {TRQA_TEST} only, not {dataset!r}")
+
+
+def trqa_raw_files(subset: str, split: str, root: Path | str | None = None) -> dict[str, Path]:
+    """The files of TRQA *subset* (wiki1|wiki2|ecommerce), *split*
+    (test|validation) as downloaded, under ``DATA_ROOT/trqa_raw`` (*root*
+    None): ``queries`` (``{"id", "text", "answer"}``), ``info`` (the
+    intermediate info, ``{"qid", "entity_values", "property",
+    "aggregation", "answer"}``) and ``qrels``."""
+    root = Path(root) if root is not None else DATA_ROOT / TRQA_RAW_FOLDER
+    name = f"{subset}_{split}"
+    return {"queries": root / "queries" / f"queries_{name}.jsonl",
+            "info": root / "queries" / f"queries_{name}_intermediate_info.jsonl",
+            "qrels": root / "qrels" / f"qrels_{name}.txt"}
 
 
 def nuggets_base(data_path: Path | str, split: str) -> Path:
@@ -367,11 +434,11 @@ def belief_bank_path(dataset: str, split: str, kind: str | None = None) -> Path:
     """Return the bank of the beliefs the extractor lists for a split
     (*kind*: ``extraction_kind`` by default), e.g.
     ``BELIEF_ROOT/ragtime/belief_bank/gold/beliefs_2025.jsonl`` or
-    ``BELIEF_ROOT/trqa/belief_bank/silver/beliefs_wiki2_test.jsonl``.
+    ``BELIEF_ROOT/trqa_test/belief_bank/silver/beliefs_wiki2.jsonl``.
     A training dataset has one bank for all its splits, in the folder of
     the training datasets, e.g.
     ``BELIEF_ROOT/training_datasets/belief_bank/gold/infoseek_hard.jsonl``
-    or ``BELIEF_ROOT/training_datasets/belief_bank/silver/trqa_val.jsonl``.
+    or ``BELIEF_ROOT/training_datasets/belief_bank/silver/trqa_wiki12_val.jsonl``.
     The belief model reads and adds to them (``belief_model_component.init.factory``)."""
     kind = kind or extraction_kind(dataset)
     if kind not in BELIEF_SOURCES:
@@ -392,13 +459,13 @@ def is_split_view(dataset: str | None, split: str) -> bool:
 def gold_beliefs_path(dataset: str) -> Path:
     """Return the rows of a training dataset: its queries file, one row
     per query (every split), e.g.
-    ``TRAINING_DATASETS_ROOT/queries/trqa_val.jsonl``
+    ``TRAINING_DATASETS_ROOT/queries/trqa_wiki12_val.jsonl``
     (``training_datasets/annotation/rows.py``); the gold beliefs of a
     dataset with ``gold_beliefs == "annotation"`` are made from the rows
-    with their members (``annotations_path``; those of a
-    ``"question"`` one are the extractor's, ``belief_bank_path``).  TRQA's gold beliefs are made
-    on demand into its gold bank (``belief_bank_path(..., "gold")``,
-    ``belief_model_component/init/trqa_gold.py``); the other datasets' are the extractor's."""
+    with their facts (``annotations_path``; those of a
+    ``"question"`` one are the extractor's, ``belief_bank_path``).  trqa_test's
+    gold beliefs are made the same way from its queries and annotations files
+    (``belief_model_component/init/trqa_gold.py``)."""
     if dataset not in BUILT_DATASETS:
         raise ValueError(f"gold belief files exist for the training datasets only ({sorted(BUILT_DATASETS)}), "
                          f"not {dataset!r}")
@@ -407,7 +474,7 @@ def gold_beliefs_path(dataset: str) -> Path:
 
 def effective_belief_source(requested: str, dataset: str) -> str:
     """The belief source a run of *dataset* uses: the *requested* one on
-    a dataset with a choice (``DatasetSpec.belief_choice``, TRQA), else
+    a dataset with a choice (``DatasetSpec.belief_choice``), else
     gold (each query's gold beliefs, silver for a query without them)."""
     if requested not in BELIEF_SOURCES:
         raise ValueError(f"unknown belief source {requested!r}; expected one of {BELIEF_SOURCES}")
@@ -462,29 +529,27 @@ def resolve_split_id(
 
     Mirrors the conventions used across the pipeline:
       neuclir         -> "{year}_{subset}"  (falls back to subset/year)
-      trqa            -> "{subset}_{eval}"  (eval split carried in dataset_year)
+      trqa_test       -> subset or "wiki2"
       ragtime         -> "{year}"           (single task; subset unused)
       browsecomp_plus -> subset or "test"
       training datasets -> subset or the dataset's default split (TRAINING_SPLITS, ALL_SPLIT)
       other           -> subset or "set1"
+
+    A trqa_test or training dataset subset outside ``valid_subsets``
+    raises ValueError.
     """
     if dataset == "neuclir":
         if dataset_year and subset:
             return f"{dataset_year}_{subset}"
         return subset or dataset_year or "2024_news"
-    if dataset == "trqa":
-        # TRQA splits combine the collection (subset: wiki1/wiki2/ecommerce)
-        # with the evaluation split (test/validation), carried in dataset_year
-        # to reuse the existing two-dimensional arg plumbing.  This matches the
-        # HuggingFace split names, e.g. "wiki1_test".
-        eval_split = dataset_year or "test"
-        return f"{subset}_{eval_split}" if subset else eval_split
+    if dataset == TRQA_TEST or dataset in BUILT_DATASETS:
+        split = subset or DATASET_SPECS[dataset].subset
+        check_subset(dataset, split)
+        return split
     if dataset == "ragtime":
         return dataset_year or "2025"
     if dataset == "browsecomp_plus":
         return subset or "test"
-    if dataset in BUILT_DATASETS:
-        return subset or DATASET_SPECS[dataset].subset
     return subset or "set1"
 
 
@@ -504,12 +569,12 @@ def default_corpus_path(
     """
     if dataset == "neuclir":
         return DATA_ROOT / "neuclir" / "corpus" / f"{corpus_name(subset)}.jsonl"
-    if dataset in _SHARED_CORPUS:
-        return default_corpus_path(_SHARED_CORPUS[dataset], DATASET_SPECS[_SHARED_CORPUS[dataset]].subset, partial=partial)
-    if dataset in _CORPUS_IN_DATA_ROOT:
-        return corpus_path(corpus_root(dataset), _CORPUS_IN_DATA_ROOT[dataset][1])
-    if dataset == "trqa":
-        return DATA_ROOT / "trqa" / "corpus" / f"{trqa_corpus_name(subset, partial)}.jsonl"
+    if dataset in _CORPUS_OF:
+        return default_corpus_path(*_CORPUS_OF[dataset], partial=partial)
+    if dataset in WIKI_WEB_DATASETS:
+        return corpus_path(corpus_root(dataset), WIKI_WEB_CORPUS)
+    if dataset == TRQA_TEST:
+        return DATA_ROOT / TRQA_TEST / "corpus" / f"{trqa_corpus_name(subset or DATASET_SPECS[TRQA_TEST].subset, partial)}.jsonl"
     if dataset == "ragtime":
         return DATA_ROOT / "ragtime" / "corpus" / f"{RAGTIME_CORPUS_NAME}.jsonl"
     if dataset == "browsecomp_plus":
@@ -518,11 +583,27 @@ def default_corpus_path(
     return corpus_path(dataset_root(dataset))
 
 
+def index_path(retriever: str, index_dir: Path | str, corpus_path: Path | str) -> Path:
+    """The index of *retriever* over the corpus file *corpus_path* in
+    *index_dir*, named after the corpus file's stem as the index builder
+    names it: ``{stem}_bm25_index`` (bm25 and the rerankers on it),
+    ``{stem}_{retriever}_index`` (SPLADE), else
+    ``{stem}_{retriever}_Flat.index`` (dense, Flat)."""
+    stem = Path(corpus_path).stem
+    if retriever in ("bm25", "rerank_l6", "rerank_l12"):
+        name = f"{stem}_bm25_index"
+    elif retriever in ("spladepp", "spladev3"):
+        name = f"{stem}_{retriever}_index"
+    else:
+        name = f"{stem}_{retriever}_Flat.index"
+    return Path(index_dir) / name
+
+
 def default_index_dir(dataset: str) -> Path:
     """Canonical index output directory for a dataset, ``{dataset_root}/indices``.
 
     Sibling of the ``corpus/`` directory, matching the production layout
     (``corpus_root``): a dataset that searches another dataset's corpus uses
-    that dataset's indices, InfoSeek's those under ``DATA_ROOT/infoseek``.
+    that dataset's indices; corpus_wiki_web's under ``DATA_ROOT/wiki_web``.
     """
     return corpus_root(dataset) / "indices"

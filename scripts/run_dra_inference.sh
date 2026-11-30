@@ -14,10 +14,10 @@
 #   |---------|-----------------|-------------------|-------------------------|
 #   | oss_20b | browsecomp_plus | N x 1.4 + 3 min   | 50 queries, 71 min (3w) |
 #   | glm     | browsecomp_plus | N x 3.2 + 3 min   | 29 queries, 95 min (3w) |
-#   | oss_20b | trqa wiki2      | N x 1.0 + 3 min   | 50 queries, 51 min (3w) |
-#   | glm     | trqa wiki2      | N x 0.2 + 3 min   | 1 query, 1.1 min        |
-#   | glm     | trqa wiki1      | N x 3.3 + 3 min   | 27 queries, 90 min (3w) |
-#   | oss_20b | trqa wiki1      | N x 1.0 + 3 min   | 50 queries, 52 min (3w) |
+#   | oss_20b | trqa_test wiki2 | N x 1.0 + 3 min   | 50 queries, 51 min (3w) |
+#   | glm     | trqa_test wiki2 | N x 0.2 + 3 min   | 1 query, 1.1 min        |
+#   | glm     | trqa_test wiki1 | N x 3.3 + 3 min   | 27 queries, 90 min (3w) |
+#   | oss_20b | trqa_test wiki1 | N x 1.0 + 3 min   | 50 queries, 52 min (3w) |
 
 # Loads modules, venv and project env vars; run from the repo root (paths are relative).
 source scripts/_activate.sh
@@ -28,8 +28,8 @@ mkdir -p script_logging
 export OMP_NUM_THREADS=18
 
 # DATASET + RETRIEVER must match the built index (see scripts/run_index_builder.sh).
-DATASET=trqa                       # trqa | neuclir | browsecomp_plus | ragtime
-SUBSET=wiki2                       # empty = the dataset's default (layout.DATASET_SPECS); trqa: wiki1|wiki2|ecommerce; neuclir: news|technical
+DATASET=trqa_test                  # trqa_test | neuclir | browsecomp_plus | ragtime | infoseek_hard | frames | webshaper | trqa_wiki12_val | trqa_ecommerce_val
+SUBSET=wiki2                       # empty = the dataset's default (layout.DATASET_SPECS); trqa_test: wiki1|wiki2|ecommerce; training datasets: sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test
 RETRIEVER=qwen3_emb_4b
 POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
 STAGE=${STAGE:-generate}                # generate | belief | eval | all (= generate, then belief)

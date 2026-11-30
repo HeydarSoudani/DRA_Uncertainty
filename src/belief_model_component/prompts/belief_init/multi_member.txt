@@ -1,10 +1,25 @@
 ---rules---
-- Every member of the set the query computes over is one belief, "<member>: <property>". Name each member, the one kind of entity you may add, and list only members that fit the query's definition, not related entities (for example a predecessor, a broader group).
-- Write the property with the query's qualifiers (for example a year, a unit) but no condition on its value.
+- Every member of the set the query computes over is one belief, "<member>: <property>". Name each member, the one kind of entity you may add: every one that fits the query's definition of the set, including those a condition on the property's value rules out (for example "located in Europe"), but no related entity (for example a predecessor, a broader group).
+- The property is what the query looks up for each member, with the query's qualifiers (for example a year, a unit) but no condition on its value (for example "award received", not "received the award X").
 - The last belief is what the query computes (for example a count, a sum, the earliest value), with every condition on the set and the values.
 
 ---example---
 Query: What was the highest total fertility rate in 2014 among the autonomous countries within the Kingdom of Denmark that are located north of Denmark?
+
+Output:
+{
+  "beliefs": [
+    {"id": "B1", "text": "Greenland: total fertility rate in 2014"},
+    {"id": "B2", "text": "Faroe Islands: total fertility rate in 2014"},
+    {"id": "B3", "text": "the highest total fertility rate in 2014 among the autonomous countries within the Kingdom of Denmark that are located north of Denmark"}
+  ]
+}
+
+---example_with_facts---
+Query: What was the highest total fertility rate in 2014 among the autonomous countries within the Kingdom of Denmark that are located north of Denmark?
+Facts:
+F1: the total fertility rate of Greenland is [___] (value: 2.04)
+F2: the total fertility rate of Faroe Islands is [___] (value: 2.41)
 
 Output:
 {

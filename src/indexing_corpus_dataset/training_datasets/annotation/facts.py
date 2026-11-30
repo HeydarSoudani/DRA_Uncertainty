@@ -12,12 +12,14 @@ Line (infoseek_hard, frames, webshaper)::
                 "doc_ids",      the fact's gold passages, in page order
                 "value"}]}      the value; None: not known
 
-Line (trqa_val: a multi-member query)::
+Line (the TRQA datasets and trqa_test: a multi-member query)::
 
     {"id",
      "facts": [{"entity",       the member (the page title of its first
                                 document, as in ``rows.member_row``)
-                "statement", "doc_ids", "value"}],   one per member
+                "doc_ids", "value"}],   one per member; no statement (the
+                                gold belief writer states each member's
+                                fact, ``init/trqa_gold.member_facts``)
      "property",                the property label of the members' values
      "aggregation"}             how the answer follows from them (TRQA, e.g.
                                 ``AVG_TOP_K``)
@@ -25,7 +27,7 @@ Line (trqa_val: a multi-member query)::
 The facts are the dataset's (``gold_passages/facts.py``): InfoSeek's
 claims, the facts of FRAMES' and WebShaper's LLM, TRQA's members.
 
-- statement: every occurrence of the value is blanked (``blank_statement``),
+- statement (not of a member): every occurrence of the value is blanked (``blank_statement``),
   so the statement does not state its answer; the values of other facts of
   the question stay as names (a later hop names an earlier hop's answer).
   An InfoSeek attribute claim ("A was created in 1965 ...") has no value
@@ -54,7 +56,7 @@ BLANK_TERM = "[___]"
 LINE_KEYS = ("id", "facts")
 FACT_KEYS = ("statement", "doc_ids", "value")
 MEMBER_LINE_KEYS = ("id", "facts", "property", "aggregation")
-MEMBER_FACT_KEYS = ("entity", "statement", "doc_ids", "value")
+MEMBER_FACT_KEYS = ("entity", "doc_ids", "value")
 
 
 def blank_statement(statement: str, value: Any) -> str:
@@ -78,8 +80,8 @@ def line(qid: str, facts: List[dict]) -> dict:
 
 
 def member_line(qid: str, facts: List[dict], prop: Optional[str], aggregation: Optional[str]) -> dict:
-    """The line of a multi-member query (trqa_val); *facts*: ``{"entity",
-    "statement", "doc_ids", "value"}`` each."""
+    """The line of a multi-member query (the TRQA datasets, trqa_test); *facts*: ``{"entity",
+    "doc_ids", "value"}`` each (other keys are dropped)."""
     return {"id": qid, "facts": [{k: f[k] for k in MEMBER_FACT_KEYS} for f in facts], "property": prop,
             "aggregation": aggregation}
 
@@ -126,7 +128,7 @@ def stats(lines: List[dict], mismatched: List[str]) -> dict:
             "facts_with_value": sum(f["value"] is not None for f in facts),
             "facts_without_value": sum(f["value"] is None for f in facts),
             "facts_without_docs": sum(not f["doc_ids"] for f in facts),
-            "facts_without_blank": sum(BLANK_TERM not in f["statement"] for f in facts),
+            "facts_without_blank": sum(BLANK_TERM not in f["statement"] for f in facts if "statement" in f),
             "docs_per_fact": round(sum(len(f["doc_ids"]) for f in facts) / n, 2) if n else None,
             "queries_docs_not_qrels": len(mismatched)}
 
@@ -168,8 +170,9 @@ def member_rows(rows: Iterable[dict], lines: Dict[str, dict]) -> Dict[str, dict]
 
 def read_member_rows(queries: Path | str, annotations: Path | str) -> Dict[str, dict]:
     """``member_rows`` of the queries file *queries* with the annotations
-    file *annotations* ({} without the queries file)."""
-    queries = Path(queries)
-    if not queries.exists():
-        return {}
+    file *annotations*; FileNotFoundError when either is missing (every
+    query would read as one without members)."""
+    for path in (Path(queries), Path(annotations)):
+        if not path.exists():
+            raise FileNotFoundError(f"multi-member rows: {path} not found")
     return member_rows(iter_jsonl(queries), read(annotations))

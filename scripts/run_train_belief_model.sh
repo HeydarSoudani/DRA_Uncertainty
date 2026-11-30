@@ -14,8 +14,9 @@
 #   data_prepare (CPU, no LLM; infoseek_hard and frames read their 18.5 GB corpus once for new titles):
 #     sbatch --partition=rome --gpus=0 --time=04:00:00 --mem=32GB \
 #       --export=ALL,STAGE=data_prepare,DATASET=infoseek_hard scripts/run_train_belief_model.sh
-#     (trqa_val and frames the same; webshaper also fetches its web gold pages: DRA_CONTACT in .env,
-#      and a rerun fetches the pages still pending)
+#     (trqa_wiki12_val and frames the same; webshaper also fetches its web gold pages: DRA_CONTACT in .env,
+#      and a rerun fetches the pages still pending; trqa_ecommerce_val needs the ecommerce corpus, added later:
+#      until it is built the other stages skip it with a warning)
 #   data_relevance (CPU; the judge and the writers on OpenRouter):
 #     sbatch --partition=rome --gpus=0 --time=12:00:00 --mem=32GB \
 #       --export=ALL,STAGE=data_relevance,DATASET=infoseek_hard,LIMIT=500 scripts/run_train_belief_model.sh
@@ -42,8 +43,8 @@ ARGS=(--stage "${STAGE:?set STAGE=data_prepare|data_relevance|generate|teacher|f
 [ -n "$SUBSET" ] && ARGS+=(--subset "$SUBSET")
 [ -n "$POLICY_MODEL" ] && ARGS+=(--policy-model "$POLICY_MODEL")
 [ -n "$LIMIT" ] && ARGS+=(--limit "$LIMIT")
-[ -n "$TEACHER" ] && ARGS+=(--teacher "$TEACHER")
-[ -n "$STUDENT" ] && ARGS+=(--student "$STUDENT")
+[ -n "$BELIEF_TEACHER" ] && ARGS+=(--belief-teacher "$BELIEF_TEACHER")
+[ -n "$BELIEF_STUDENT" ] && ARGS+=(--belief-student "$BELIEF_STUDENT")
 [ -n "$INIT_MODEL" ] && ARGS+=(--init-model "$INIT_MODEL")
 [ -n "$BELIEFS" ] && ARGS+=(--beliefs "$BELIEFS")
 [ -n "$BELIEF_MODEL" ] && ARGS+=(--belief-model "$BELIEF_MODEL")

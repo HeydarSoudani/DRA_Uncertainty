@@ -52,6 +52,11 @@ class WebConfig:
     # status, also those failed for good); a page fetched since keeps it.
     # For one data_prepare run, then false again.
     refetch_failed: bool = False
+    # Write corpus_wiki_web again when its web rows are not corpus_web's
+    # (``corpus/corpus_file.py``); then its whole index must be built again.
+    # False: such a corpus is reported with a warning, never rewritten.  For
+    # one data_prepare run, then false again.
+    write_corpus: bool = False
 
 
 @dataclass
@@ -205,6 +210,13 @@ class DatasetPaths:
         return self.raw / "web_pages" / "corpus_web.json"
 
     @property
+    def web_corpus(self) -> Path:
+        """webshaper: corpus_web, the passages of the fetched web pages, the
+        source of the web rows of corpus_wiki_web, after its wiki rows
+        (``corpus/web.py``, ``corpus/corpus_file.py``)."""
+        return self.raw / "web_pages" / "corpus_web.jsonl"
+
+    @property
     def web_text(self) -> Path:
         """webshaper: the extracted text of each fetched web page
         (``{"url", "text"}``, the latest row of a URL wins), from which
@@ -240,9 +252,9 @@ class DatasetPaths:
     @property
     def corpus(self) -> Path:
         """The corpus the dataset searches (``layout.default_corpus_path``):
-        corpus_wiki (InfoSeek's wiki-25-512 under ``DATA_ROOT/infoseek``)
-        for infoseek_hard, frames and webshaper (plus corpus_web,
-        ``corpus/web.web_corpus_path``); TRQA's wiki_partial for trqa_val."""
+        corpus_wiki_web under ``DATA_ROOT/wiki_web`` for infoseek_hard,
+        frames and webshaper; trqa_test's wiki_partial for trqa_wiki12_val,
+        its ecommerce corpus for trqa_ecommerce_val."""
         return default_corpus_path(self.dataset)
 
     # ── Build files ─────────────────────────────────────────────────────────

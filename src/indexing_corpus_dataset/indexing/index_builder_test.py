@@ -14,9 +14,10 @@ Tests that the indexing pipeline works correctly by:
 High recall indicates the indexing pipeline is working correctly (gold passages are in the corpus
 and should be retrievable when the index is built properly).
 
-Dataset loading follows run_sequential_pipeline.py conventions:
-  - Queries and qrels are loaded from data/{dataset}/ via the dataset module.
-  - Corpus is read from DATA_ROOT (auto-selected per dataset/subset).
+Dataset loading follows the inference CLI (experiments/inference/dra_inference.py):
+  - Queries and qrels are loaded from layout.dataset_root(dataset) (DATA_ROOT/{dataset},
+    or data/training_datasets for a training dataset) via shared/dataset_loaders.py.
+  - The corpus file is layout.default_corpus_path(dataset, subset) (auto-selected).
 
 Index creation follows index_builder.py conventions:
   - Index_Builder is constructed with all parameters including device_id.
@@ -115,40 +116,11 @@ def get_gold_passage_ids_for_queries(qrels: dict, query_ids: set) -> set:
     return gold_ids
 
 
-def create_small_corpus(full_corpus_path: str, gold_passage_ids: set, output_path: str, max_size: int = None):
-    """
-    Create sub corpus: gold passages plus distractors up to max_size.
-    - Gold passages: all relevant passages for the query subset (from qrels).
-    - If max_size is set: add non-gold passages (distractors) until total length = max_size.
-    - If max_size is None: sub corpus = only gold passages (no limit).
-    """
-    gold_ids = frozenset(gold_passage_ids)
-    found_gold = set()
-    written = 0
-
-    with open(full_corpus_path, 'r', encoding='utf-8') as infile, \
-         open(output_path, 'w', encoding='utf-8') as outfile:
-        # Phase 1: write all gold passages
-        for line in tqdm(infile, desc="Phase 1: extracting gold passages", unit="line"):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                doc = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            doc_id = doc.get('id', doc.get('doc_id', doc.get('passage_id')))
-            if doc_id is not None and str(doc_id) in gold_ids:
-                outfile.write(json.dumps(doc, ensure_ascii=False) + '\n')
-                written += 1
-                found_gold.add(str(doc_id))
-
-        # Phase 2: if max_size set, add distractors (non-gold) until we reach max_size
-        if max_size is not None and written < max_size:
-            infile.seek(0)
-            for line in tqdm(infile, desc="Phase 2: adding distractors", unit="line"):
-                if written >= max_size:
-                    break
+def _iter_corpus_docs(corpus_paths: list[str], desc: str):
+    """``(doc_id, doc)`` of every parsable line of the corpus files, in order."""
+    for path in corpus_paths:
+        with open(path, 'r', encoding='utf-8') as infile:
+            for line in tqdm(infile, desc=f"{desc} ({os.path.basename(path)})", unit="line"):
                 line = line.strip()
                 if not line:
                     continue
@@ -157,8 +129,37 @@ def create_small_corpus(full_corpus_path: str, gold_passage_ids: set, output_pat
                 except json.JSONDecodeError:
                     continue
                 doc_id = doc.get('id', doc.get('doc_id', doc.get('passage_id')))
-                if doc_id is not None and str(doc_id) not in gold_ids:
-                    outfile.write(json.dumps(doc, ensure_ascii=False) + '\n')
+                if doc_id is not None:
+                    yield str(doc_id), doc
+
+
+def create_small_corpus(corpus_paths: list[str], gold_passage_ids: set, output_path: str, max_size: int = None):
+    """
+    Create sub corpus: gold passages plus distractors up to max_size.
+    - Gold passages: all relevant passages for the query subset (from qrels).
+    - If max_size is set: add non-gold passages (distractors) until total length = max_size.
+    - If max_size is None: sub corpus = only gold passages (no limit).
+    The corpus files are read in order.
+    """
+    gold_ids = frozenset(gold_passage_ids)
+    found_gold = set()
+    written = 0
+
+    with open(output_path, 'w', encoding='utf-8') as outfile:
+        # Phase 1: write all gold passages
+        for doc_id, doc in _iter_corpus_docs(corpus_paths, "Phase 1: extracting gold passages"):
+            if doc_id in gold_ids:
+                outfile.write(json.dumps({**doc, 'id': doc_id}, ensure_ascii=False) + '\n')
+                written += 1
+                found_gold.add(doc_id)
+
+        # Phase 2: if max_size set, add distractors (non-gold) until we reach max_size
+        if max_size is not None and written < max_size:
+            for doc_id, doc in _iter_corpus_docs(corpus_paths, "Phase 2: adding distractors"):
+                if written >= max_size:
+                    break
+                if doc_id not in gold_ids:
+                    outfile.write(json.dumps({**doc, 'id': doc_id}, ensure_ascii=False) + '\n')
                     written += 1
 
     missing = gold_ids - found_gold
@@ -274,7 +275,7 @@ def _parse_args():
 
     parser.add_argument('--config', type=str, default=TEST_CONFIG_DEFAULT, help='Path to the YAML config holding the mostly-fixed test variables. Any value in it can be overridden by passing the matching --flag.')
     parser.add_argument('--retriever', type=str, default='qwen3_emb_4b', dest='retriever', choices=['bm25', 'spladepp', 'spladev3', 'contriever', 'dpr', 'e5', 'bge', 'qwen3_emb_0.6b', 'qwen3_emb_4b', 'qwen3_emb_8b', 'rerank_l6', 'rerank_l12'])
-    parser.add_argument('--dataset', type=str, default='trqa', choices=list(DATASETS), help='Dataset name; corpus and index paths are derived from it.')
+    parser.add_argument('--dataset', type=str, default='trqa_test', choices=list(DATASETS), help='Dataset name; corpus and index paths are derived from it.')
 
     args, extras = parser.parse_known_args()
 
@@ -379,27 +380,10 @@ def main():
         if not gold_ids:
             print("Error: No gold passage IDs found")
             return 1
-        # Expand corpus_path glob if needed (when a *.jsonl pattern is passed)
-        import glob
-        corpus_files = sorted(glob.glob(args.corpus_path)) if '*' in args.corpus_path else [args.corpus_path]
-        if not corpus_files:
-            print(f"Error: No corpus files found matching: {args.corpus_path}")
+        if not os.path.isfile(args.corpus_path):
+            print(f"Error: corpus file not found: {args.corpus_path}")
             return 1
-        if len(corpus_files) == 1:
-            create_small_corpus(corpus_files[0], gold_ids, small_corpus_path, max_size=args.sub_corpus_max_size)
-        else:
-            # Multi-file corpus: stream through all files
-            import tempfile as _tf
-            _tmp = _tf.NamedTemporaryFile(delete=False, suffix='.jsonl')
-            _tmp_path = _tmp.name
-            _tmp.close()
-            with open(_tmp_path, 'w', encoding='utf-8') as _out:
-                for _f in corpus_files:
-                    with open(_f, 'r', encoding='utf-8') as _in:
-                        for _line in _in:
-                            _out.write(_line)
-            create_small_corpus(_tmp_path, gold_ids, small_corpus_path, max_size=args.sub_corpus_max_size)
-            os.unlink(_tmp_path)
+        create_small_corpus([args.corpus_path], gold_ids, small_corpus_path, max_size=args.sub_corpus_max_size)
 
     # 3. Build index on small corpus (following index_builder.py main())
     print("\n=== 3. Building index ===")
@@ -517,6 +501,6 @@ if __name__ == "__main__":
 #
 # python src/indexing_corpus_dataset/indexing/index_builder_test.py
 # python src/indexing_corpus_dataset/indexing/index_builder_test.py --dataset neuclir --retriever bge
-# python src/indexing_corpus_dataset/indexing/index_builder_test.py --dataset trqa
+# python src/indexing_corpus_dataset/indexing/index_builder_test.py --dataset trqa_test
 # python src/indexing_corpus_dataset/indexing/index_builder_test.py --dataset ragtime
 # python src/indexing_corpus_dataset/indexing/index_builder_test.py --dataset infoseek_hard

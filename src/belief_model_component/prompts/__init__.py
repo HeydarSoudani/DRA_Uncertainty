@@ -5,7 +5,8 @@ One folder per belief model call (stage), each laid out the same way:
     <stage>/system.txt    the core system prompt, shared by every query shape
     <stage>/user.txt      the user template
     <stage>/<shape>.txt   the parts of one query shape, as ``---name---``
-                          sections: rules, example
+                          sections: rules, example (belief_init also
+                          example_with_facts)
 
 The stages are ``belief_init`` (the beliefs of a query), ``belief_update``
 (the new belief state after a turn) and ``belief_score`` (the WEP that
@@ -20,7 +21,15 @@ definitions of the shape's belief types (``SHAPE_WEP_TYPES``).  Shape
 rules are written as ``- `` lines, numbered after the core's last rule
 when the core numbers its rules, else kept as bullets.
 A placeholder alone on its line whose text is empty is removed with its
-line.  Every prompt is built at import, which fails on a section the core
+line.
+
+The gold belief writer (``init.fact_gold``, ``init.trqa_gold``: the gold
+beliefs of the training datasets and of trqa_test) uses the init prompt with facts: the ``{facts_<part>}`` placeholders of
+``belief_init/system.txt`` take the sections of
+``belief_init/with_facts.txt`` (empty, so removed, for the initializer),
+the shape's ``---example_with_facts---`` is its example, and its user
+message adds the facts (``{facts}`` of
+``belief_init/user.txt``).  Every prompt is built at import, which fails on a section the core
 has no placeholder for, an unknown section or an unknown placeholder.
 """
 
@@ -32,11 +41,14 @@ from ..core.types import MULTI_ASPECT, MULTI_CLUE, MULTI_HOP, MULTI_MEMBER, QUER
 
 _PROMPTS_DIR = Path(__file__).resolve().parent
 
-SHAPE_SECTIONS = ("rules", "example")
+SHAPE_SECTIONS = ("rules", "example", "example_with_facts")
+# The sections of ``belief_init/with_facts.txt`` that fill ``{facts_<part>}``.
+FACTS_PARTS = ("input",)
 
 _SECTION_RE = re.compile(r"^---(\w+)---$", re.MULTILINE)
-_PLACEHOLDER_RE = re.compile(r"\{(shape_\w+|wep_definitions|example)\}")
-_KNOWN_PLACEHOLDERS = {f"shape_{s}" for s in SHAPE_SECTIONS if s != "example"} | {"wep_definitions", "example"}
+_PLACEHOLDER_RE = re.compile(r"\{(shape_\w+|facts_\w+|wep_definitions|example)\}")
+_KNOWN_PLACEHOLDERS = ({"shape_rules", "wep_definitions", "example"}
+                       | {f"facts_{part}" for part in FACTS_PARTS})
 _RULE_NUMBER_RE = re.compile(r"^(\d+)\. ", re.MULTILINE)
 
 
@@ -86,19 +98,32 @@ def _number_rules(core: str, rules: str) -> str:
     return "\n".join(lines)
 
 
-def _compose(stage: str, shape: str) -> str:
-    """The system prompt of *stage* for a *shape* query."""
+def _compose(stage: str, shape: str, with_facts: bool = False) -> str:
+    """The system prompt of *stage* for a *shape* query; *with_facts*: the
+    init prompt with facts (``belief_init`` only)."""
     core = _read(f"{stage}/system.txt")
     used = set(_PLACEHOLDER_RE.findall(core))
     unknown = used - _KNOWN_PLACEHOLDERS
     if unknown:
         raise ValueError(f"{stage}/system.txt: unknown placeholders {sorted(unknown)}")
     fills = {"wep_definitions": "\n\n".join(WEP_DEFINITIONS[t] for t in SHAPE_WEP_TYPES[shape])}
-    for name, body in _sections(f"{stage}/{shape}.txt").items():
+    sections = _sections(f"{stage}/{shape}.txt")
+    for name, body in sections.items():
+        if name == "example_with_facts":
+            if "facts_input" not in used:
+                raise ValueError(f"{stage}/{shape}.txt: section ---{name}--- has no place in {stage}/system.txt")
+            continue
         key = "example" if name == "example" else f"shape_{name}"
         if name not in SHAPE_SECTIONS or key not in used:
             raise ValueError(f"{stage}/{shape}.txt: section ---{name}--- has no place in {stage}/system.txt")
         fills[key] = _number_rules(core, body) if name == "rules" else body
+    if with_facts:
+        if "example_with_facts" not in sections:
+            raise ValueError(f"{stage}/{shape}.txt: no section ---example_with_facts---")
+        fills["example"] = sections["example_with_facts"]
+        parts = _sections(f"{stage}/with_facts.txt")
+        for part in FACTS_PARTS:
+            fills[f"facts_{part}"] = parts[part]
     for key in used:
         body = fills.get(key, "")
         if not body:
@@ -117,6 +142,10 @@ def _systems(stage: str) -> dict:
 
 
 BELIEF_INIT_SYSTEMS = _systems("belief_init")
+# The init prompt with facts (the gold belief writer's), for every shape
+# with an example with facts.
+BELIEF_INIT_WITH_FACTS_SYSTEMS = {shape: _compose("belief_init", shape, with_facts=True) for shape in QUERY_SHAPES
+                                  if "example_with_facts" in _sections(f"belief_init/{shape}.txt")}
 BELIEF_UPDATE_SYSTEMS = _systems("belief_update")
 BELIEF_SCORE_SYSTEMS = _systems("belief_score")
 for _stage, _systems_of in (("belief_init", BELIEF_INIT_SYSTEMS), ("belief_update", BELIEF_UPDATE_SYSTEMS)):
@@ -154,4 +183,14 @@ def belief_init_user(shape: str, query: str, max_beliefs: Optional[int]) -> str:
     """The initializer's user message for a *shape* query, within
     *max_beliefs* (None: uncapped; stated to a multi-hop query only)."""
     cap = "" if max_beliefs is None or shape != MULTI_HOP else _BELIEF_INIT_CAP.format(max_beliefs=max_beliefs)
-    return BELIEF_INIT_USER.format(query=query, cap=cap)
+    return BELIEF_INIT_USER.format(query=query, cap=cap, facts="")
+
+
+_WITH_FACTS = _sections("belief_init/with_facts.txt")
+
+
+def belief_init_with_facts_user(query: str, facts: str) -> str:
+    """The initializer's user message with facts (the gold belief
+    writer's): uncapped, with the query's *facts*
+    (``init.fact_gold.facts_block``)."""
+    return BELIEF_INIT_USER.format(query=query, cap="", facts="\n" + _WITH_FACTS["user"].format(facts=facts))

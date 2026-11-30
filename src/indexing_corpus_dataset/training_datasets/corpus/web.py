@@ -1,7 +1,8 @@
 """corpus_web: the web gold pages of webshaper, fetched and cut like
-corpus_wiki (``wiki.py``), in ``TRAINING_DATASETS_ROOT/corpus/corpus_web.jsonl``
-(``web_corpus_path``) until the user merges it into the corpus under
-``DATA_ROOT``.
+corpus_wiki (``wiki.py``), a build file of webshaper
+(``web_pages/corpus_web.jsonl`` of its raw folder, ``web_corpus_path``),
+the source of the web rows of corpus_wiki_web, after its wiki rows
+(``corpus_file.py``).
 
 Fetch: each web gold page (a WebShaper URL that is not an English Wikipedia
 page; other-language Wikipedia pages are fetched as web pages) live, else
@@ -24,8 +25,15 @@ whole sentences where a sentence fits, the page title on the first line of
 each passage as in corpus_wiki; a passage id is ``web_<url hash>_<k>``.
 Written again (atomically) from the fetched pages when they or the cut
 changed since it was written (``web_pages/corpus_web.json`` of the raw
-folder records what it was written from), so its ids are stable.  It holds the web gold pages of WebShaper only: a web
-passage a retriever returns is always some question's gold page.
+folder records what it was written from), so its ids are stable.  It holds
+the web gold pages of WebShaper only: a web passage a retriever returns is
+always some question's gold page.
+
+corpus_wiki_web is not rewritten by default: every change of its rows means
+building its whole index again.  A corpus whose web rows are not corpus_web's
+(by its sidecar, ``corpus_file.web_status``) is reported with a warning;
+``web.write_corpus`` of the build config writes it again
+(``corpus_file.write_corpus``) for one data_prepare run.
 """
 
 import hashlib
@@ -40,20 +48,15 @@ from urllib.parse import urlsplit
 
 from tqdm import tqdm
 
-from indexing_corpus_dataset.shared.layout import corpus_path
-from utils.paths import TRAINING_DATASETS_ROOT
 from utils.io import atomic_open, atomic_write_text, drop_partial_line, iter_jsonl
 from utils.documents import MAX_PASSAGE_TOKENS, PASSAGE_TOKENIZER, token_ends
 
 from ..config import DatasetPaths, WebConfig
+from .corpus_file import WEB_ID_PREFIX, corpus_file, web_status, write_corpus
 from .fetch.http_client import HttpClient, error_text
 
 log = logging.getLogger(__name__)
 
-# The file stem of corpus_web (``web_corpus_path``).
-WEB_CORPUS_NAME = "corpus_web"
-# The ids of corpus_web's passages (``passage_id``).
-WEB_ID_PREFIX = "web_"
 
 # A page that failed transiently is fetched this many times in all; then
 # its failure is final.
@@ -90,9 +93,8 @@ def redirected_home(url: str, final_url: Optional[str]) -> bool:
 
 
 def web_corpus_path() -> Path:
-    """corpus_web: ``TRAINING_DATASETS_ROOT/corpus/corpus_web.jsonl``,
-    until the user merges it into the corpus under ``DATA_ROOT``."""
-    return corpus_path(TRAINING_DATASETS_ROOT, WEB_CORPUS_NAME)
+    """corpus_web: ``web_pages/corpus_web.jsonl`` of webshaper's raw folder."""
+    return DatasetPaths("webshaper").web_corpus
 
 
 def failed_transiently(row: dict) -> bool:
@@ -249,9 +251,10 @@ def _read_web_corpus(path: Path) -> Dict[str, List[str]]:
     return out
 
 
-def write_web_corpus(store: PageStore) -> Dict[str, List[str]]:
+def write_web_corpus(cfg: WebConfig, store: PageStore) -> Dict[str, List[str]]:
     """corpus_web from every fetched page of *store*, replaced atomically
-    (kept when it was written from the same pages and cut); returns the
+    (kept when it was written from the same pages and cut), then compared
+    with the web rows of corpus_wiki_web (``check_corpus``); returns the
     passage ids of each page (URL -> ids, in page order)."""
     path = web_corpus_path()
     record = store.paths.web_corpus_record
@@ -261,6 +264,7 @@ def write_web_corpus(store: PageStore) -> Dict[str, List[str]]:
         if written.get("signature") == signature and written.get("corpus_bytes") == path.stat().st_size:
             out = _read_web_corpus(path)
             print(f"[web] corpus_web unchanged: {sum(map(len, out.values()))} passages of {len(out)} pages ({path})")
+            check_corpus(cfg, path)
             return out
     texts = store.texts()
     ok = [u for u, r in store.rows.items() if r["status"] == "ok" and u in texts]
@@ -276,4 +280,22 @@ def write_web_corpus(store: PageStore) -> Dict[str, List[str]]:
             out[url] = ids
     atomic_write_text(record, json.dumps({"signature": signature, "corpus_bytes": path.stat().st_size}, indent=2) + "\n")
     print(f"[web] corpus_web: {sum(map(len, out.values()))} passages of {len(out)} pages -> {path}")
+    check_corpus(cfg, path)
     return out
+
+
+def check_corpus(cfg: WebConfig, path: Path) -> None:
+    """Compare corpus_web *path* with the web rows of corpus_wiki_web (when
+    that is there: ``wiki.ensure_corpus`` adds corpus_web when it makes it).
+    ``cfg.write_corpus``: write corpus_wiki_web again when they differ
+    (``corpus_file.write_corpus``); else warn and go on."""
+    if not corpus_file().exists():
+        return
+    if cfg.write_corpus:
+        write_corpus(corpus_file(), path)
+        return
+    behind = web_status(path)
+    if behind is not None:
+        print(f"[web] WARNING: corpus_wiki_web is behind corpus_web ({behind}; {corpus_file()}, {path}); "
+              "rerun with web.write_corpus: true, then rebuild the index "
+              "(indexing/index_builder.py --dataset infoseek_hard)")

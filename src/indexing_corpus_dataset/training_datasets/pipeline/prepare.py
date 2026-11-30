@@ -56,8 +56,12 @@ def source_code_hash(dataset: str) -> str:
     dataset's package and the shared modules it builds them with.  A
     change of any of them (a change of the annotation, the gold entries)
     rebuilds the raw file (``load_raw``); one of the package's other
-    modules rebuilds it too, at no cost but the source read."""
-    files = sorted((_PACKAGE / "datasets" / dataset).glob("*.py")) + [_PACKAGE / p for p in _SHARED_SOURCE_CODE]
+    modules rebuilds it too, at no cost but the source read.  A package
+    that delegates to a shared one (the TRQA datasets to ``datasets/trqa``)
+    names it in its source module's ``SHARED_PACKAGES``."""
+    packages = (dataset, *getattr(registry.source(dataset), "SHARED_PACKAGES", ()))
+    files = [f for name in packages for f in sorted((_PACKAGE / "datasets" / name).glob("*.py"))]
+    files += [_PACKAGE / p for p in _SHARED_SOURCE_CODE]
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.relative_to(_PACKAGE).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")

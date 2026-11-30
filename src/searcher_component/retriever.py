@@ -3,6 +3,7 @@
 # ===========================
 import os
 import shutil
+from pathlib import Path
 
 # Disable safetensors auto-conversion (avoids background thread errors when
 # HuggingFace Hub is unreachable or returns empty responses).
@@ -29,6 +30,8 @@ from tqdm import tqdm
 from typing import List
 from sentence_transformers import CrossEncoder
 
+from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
+from indexing_corpus_dataset.shared.layout import index_path
 from searcher_component.shared.pooling import pooling
 
 # pyserini boots the JVM at import time, so this import is the single point
@@ -141,37 +144,11 @@ def load_model(retriever, model_path: str, use_fp16: bool = False, device=None):
     return model, tokenizer
 
 def load_corpus(corpus_path: str):
-    """Load corpus from local filesystem or S3.
+    """Load a corpus JSONL as a HuggingFace Dataset.
 
-    For local paths, checks for a pre-built Arrow cache in the same directory
-    as the corpus file (``<corpus_dir>/arrow_cache``). If found, loads from
-    there via memory-mapping (near-instant, regardless of corpus size).
-    To build the cache once, run::
-
-        python -c "
-        import datasets
-        corpus = datasets.load_dataset(
-            'json',
-            data_files='<corpus_path>',
-            split='train'
-        )
-        corpus.save_to_disk('<corpus_dir>/arrow_cache')
-        "
-
-        TMPDIR=/mnt/sagemaker-nvme/tmp \
-        HF_DATASETS_CACHE=/mnt/sagemaker-nvme/hf_cache \
-        python -c "
-        import datasets
-        print('Loading JSONL (this takes a while, one-time cost)...')
-        corpus = datasets.load_dataset(
-            'json',
-            data_files='<corpus_path>',
-            split='train'
-        )
-        print(f'Loaded {len(corpus)} docs. Saving Arrow cache...')
-        corpus.save_to_disk('<corpus_dir>/arrow_cache')
-        print('Done. Future loads will use the cache.')
-        "
+    ``datasets`` caches the parsed file under ``HF_DATASETS_CACHE``, keyed by
+    the file's fingerprint, so a rewritten corpus is parsed again and an
+    unchanged one is memory-mapped from the cache.
 
     Args:
         corpus_path: Path to corpus file
@@ -179,40 +156,14 @@ def load_corpus(corpus_path: str):
     Returns:
         HuggingFace Dataset object
     """
-    import os
-    # Check for pre-built Arrow cache next to the corpus file.
-    # Supports two naming conventions:
-    #   1. arrow_cache_<stem>  (per-file, e.g. arrow_cache_corpus_en_news)
-    #   2. arrow_cache         (legacy single-corpus layout)
-    corpus_dir = os.path.dirname(corpus_path)
-    stem = os.path.splitext(os.path.basename(corpus_path))[0]
-    arrow_cache_per_file = os.path.join(corpus_dir, f"arrow_cache_{stem}")
-    arrow_cache_legacy = os.path.join(corpus_dir, "arrow_cache")
-    if os.path.isdir(arrow_cache_per_file):
-        arrow_cache = arrow_cache_per_file
-    elif os.path.isdir(arrow_cache_legacy):
-        arrow_cache = arrow_cache_legacy
-    else:
-        arrow_cache = None
-
-    if arrow_cache:
-        print(f"Loading corpus from Arrow cache (memory-mapped): {arrow_cache}")
-        corpus = datasets.load_from_disk(arrow_cache)
-    else:
-        suggested = arrow_cache_per_file
-        print(f"Loading corpus from JSONL (slow for large corpora). "
-              f"Run save_to_disk('{suggested}') once to build a fast Arrow cache.")
-        corpus = datasets.load_dataset(
-            'json',
-            data_files=corpus_path,
-            split="train"
-        )
-    return corpus
+    return datasets.load_dataset('json', data_files=corpus_path, split="train")
 
 def load_or_build_id2idx(corpus, corpus_path, desc="Building id2idx mapping"):
     """Load or build mapping from document ID to corpus position.
 
-    Caches the mapping in the same directory as the corpus for faster loading.
+    Caches the mapping next to the corpus file, one cache per corpus
+    (``id2idx_{corpus stem}.pkl``), built again when the corpus file is
+    newer than it.
 
     Args:
         corpus: HuggingFace dataset with 'id' field
@@ -222,15 +173,12 @@ def load_or_build_id2idx(corpus, corpus_path, desc="Building id2idx mapping"):
     Returns:
         Dict mapping document ID (str) to corpus position (int)
     """
-    import os
     import pickle
 
-    # Determine cache file path: put cache next to corpus file
-    corpus_dir = os.path.dirname(corpus_path)
-    cache_path = os.path.join(corpus_dir, "id2idx_cache.pkl")
+    cache_path = os.path.join(os.path.dirname(corpus_path), f"id2idx_{Path(corpus_path).stem}.pkl")
 
-    # Try to load from cache
-    if os.path.exists(cache_path):
+    # Try to load from cache (not older than the corpus)
+    if os.path.exists(cache_path) and os.path.getmtime(cache_path) >= os.path.getmtime(corpus_path):
         print(f"Loading id2idx mapping from cache: {cache_path}")
         try:
             with open(cache_path, 'rb') as f:
@@ -260,13 +208,17 @@ def load_or_build_id2idx(corpus, corpus_path, desc="Building id2idx mapping"):
         if doc_id is not None:
             id2idx[str(doc_id)] = idx
 
-    # Save to cache
+    # Save to cache (per process temp file, then moved into place)
+    tmp_path = f"{cache_path}.{os.getpid()}.tmp"
     try:
-        with open(cache_path, 'wb') as f:
+        with open(tmp_path, 'wb') as f:
             pickle.dump(id2idx, f)
+        os.replace(tmp_path, cache_path)
         print(f"Saved id2idx mapping to cache: {cache_path}")
     except Exception as e:
         print(f"Warning: Failed to save cache ({e})")
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
     return id2idx
 
@@ -443,30 +395,16 @@ class BaseRetriever:
         self.retriever_name = config.retriever_name
         self.corpus_path = config.corpus_path
         self.topk = config.retrieval_topk
-        corpus_path = getattr(config, 'corpus_path', None)
-        if corpus_path and not corpus_path.endswith("*.jsonl"):
-            from pathlib import Path as _P
-            corpus_stem = _P(corpus_path).stem  # e.g. "corpus_en_news"
-        else:
-            corpus_stem = None
-
+        # The index of the corpus file, named after its stem (e.g.
+        # "corpus_en_news_qwen3_emb_4b_Flat.index"; layout.index_path).
+        self.index_path = str(index_path(config.retriever_name, config.index_dir, config.corpus_path))
         if config.retriever_name in ['bm25', 'rerank_l6', 'rerank_l12']:
-            suffix = f"{corpus_stem}_bm25_index" if corpus_stem else "bm25_index"
-            self.index_path = f"{config.index_dir}/{suffix}"
             self.pooling_method = None
             self.retrieval_model_path = "cross-encoder/ms-marco-MiniLM-L-6-v2" # "cross-encoder/ms-marco-MiniLM-L-6-v2", "cross-encoder/ms-marco-MiniLM-L12-v2"
         elif config.retriever_name in ('spladepp', 'spladev3'):
-            suffix = f"{corpus_stem}_{config.retriever_name}_index" if corpus_stem else f"{config.retriever_name}_index"
-            self.index_path = f"{config.index_dir}/{suffix}"
             self.pooling_method = None
             self.retrieval_model_path = MODEL2PATH[config.retriever_name]
         else:
-            # The retriever name is the index file method (e.g. "qwen3_emb_4b")
-            file_method = config.retriever_name
-            if corpus_stem:
-                self.index_path = f"{config.index_dir}/{corpus_stem}_{file_method}_Flat.index"
-            else:
-                self.index_path = f"{config.index_dir}/{file_method}_Flat.index"
             self.retrieval_model_path = MODEL2PATH[config.retriever_name]
             self.pooling_method = MODEL2POOLING[config.retriever_name]
 
@@ -778,6 +716,17 @@ class DenseRetriever(BaseRetriever):
         print('loading index ...')
         # Use memory mapping for faster loading of large indices (29GB+)
         self.index = faiss.read_index(self.index_path, faiss.IO_FLAG_MMAP)
+        # The documents of the hits are read from the corpus file by row
+        # (CorpusLookup: the row byte offsets, built once next to the corpus),
+        # not loaded.  Index row i is corpus row i: a corpus rewritten after
+        # its index was built would map hits to other documents.  Checked
+        # before the index is copied to the GPU.
+        print('loading corpus row offsets ...')
+        self.corpus = CorpusLookup(self.corpus_path)
+        n_rows = len(self.corpus.row_offsets())
+        if self.index.ntotal != n_rows:
+            raise SystemExit(f"{self.index_path}: {self.index.ntotal:,} rows, its corpus {self.corpus_path} "
+                             f"{n_rows:,}; build the index again")
         # FAISS GPU is only supported for CUDA (not MPS)
         if config.faiss_gpu and torch.cuda.is_available():
             # Check if GPU features are available
@@ -808,9 +757,6 @@ class DenseRetriever(BaseRetriever):
         elif config.faiss_gpu and torch.backends.mps.is_available():
             print("Note: FAISS GPU not supported on MPS. Using CPU FAISS with MPS-accelerated encoder.")
 
-        print('loading corpus ...')
-        self.corpus = load_corpus(self.corpus_path)
-
         # Get device for encoder
         self.device = get_device()
         self.encoder = Encoder(
@@ -831,7 +777,7 @@ class DenseRetriever(BaseRetriever):
         idxs = idxs[0].tolist()
         scores = scores[0].tolist()
 
-        results = load_docs(self.corpus, idxs)
+        results = self.corpus.rows(idxs)
         _attach_embeddings(self.index, idxs, results)
         # Attach retriever score and rank to each doc
         for rank, (doc, score) in enumerate(zip(results, scores), 1):
@@ -839,9 +785,3 @@ class DenseRetriever(BaseRetriever):
                 doc["score"] = score
                 doc["rank"] = rank
         return (results, scores) if return_score else results
-
-        # results = load_docs(self.corpus, idxs)
-        # if return_score:
-        #     return results, scores.tolist()
-        # else:
-        #     return results

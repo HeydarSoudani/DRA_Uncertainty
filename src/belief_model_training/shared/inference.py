@@ -12,11 +12,14 @@ DRA_INFERENCE = REPO_ROOT / "experiments" / "inference" / "dra_inference.py"
 
 
 def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: Optional[str], policy_model: str,
-                      belief_model: Optional[str] = None, limit: Optional[int] = None) -> None:
+                      belief_model: Optional[str] = None, belief_source: Optional[str] = None,
+                      limit: Optional[int] = None) -> None:
     """``dra_inference.py --stage {stage}`` (generate or belief) on *subset*
     of *dataset* with *policy_model*'s run (and *belief_model* for the
-    belief stage); the generate stage takes the ``generate`` settings,
-    the belief stage the ``belief_stage`` ones.  Stops when it fails."""
+    belief stage, with ``--belief-source {belief_source}`` when given, so
+    the inference config's ``belief_source`` does not decide it); the
+    generate stage takes the ``generate`` settings, the belief stage the
+    ``belief_stage`` ones.  Stops when it fails."""
     cmd = [sys.executable, str(DRA_INFERENCE), "--stage", stage, "--config", str(cfg.inference_config_path),
            "--dataset", dataset, "--policy-model", policy_model, "--retriever", cfg.shared.retriever]
     if subset is not None:
@@ -28,6 +31,8 @@ def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: 
         if belief_model is None:
             raise ValueError("the belief stage needs a belief model")
         cmd += ["--belief-model", belief_model]
+        if belief_source is not None:
+            cmd += ["--belief-source", belief_source]
         if cfg.belief_stage.belief_workers is not None:
             cmd += ["--belief-workers", str(cfg.belief_stage.belief_workers)]
         quiet = cfg.belief_stage.quiet

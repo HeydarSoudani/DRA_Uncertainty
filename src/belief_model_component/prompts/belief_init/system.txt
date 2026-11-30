@@ -3,6 +3,7 @@ A belief is a single statement about one part of the hidden state behind the que
 
 Input:
 - Query: the user's query.
+{facts_input}
 
 == Rules ==
 - Each belief is one statement, distinct from the others.

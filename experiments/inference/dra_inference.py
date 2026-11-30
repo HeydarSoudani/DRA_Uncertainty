@@ -268,13 +268,13 @@ def parse_args():
     parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="Path to the YAML file holding the mostly-fixed pipeline variables. Any value in it can be overridden by passing the matching --flag on the CLI.")
     # ── Generation (the belief and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")
-    parser.add_argument("--subset", type=_none_if_null, default=None, help="Dataset subset/collection (unset or null = the dataset's default in layout.DATASET_SPECS). trqa: wiki1|wiki2|ecommerce; neuclir: news|technical; browsecomp_plus: test; ragtime: unused.")
+    parser.add_argument("--subset", type=_none_if_null, default=None, help="Dataset subset/collection (unset or null = the dataset's default in layout.DATASET_SPECS). trqa_test: wiki1|wiki2|ecommerce; the training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): the split sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run.")
     parser.add_argument("--policy-model", type=str, default="glm", choices=list(POLICY_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
     parser.add_argument("--retriever", type=str, default="qwen3_emb_4b", choices=["bm25", "spladepp", "spladev3", "rerank_l6", "rerank_l12", "contriever", "dpr", "e5", "bge", "qwen3_emb_0.6b", "qwen3_emb_4b", "qwen3_emb_8b", "agentir_4b"], help="Retriever; its index must be built for --dataset.")
     parser.add_argument("--workers", type=int, default=1, help="Query-level worker processes of the generate stage; each loads its own retriever and agent. On a GPU machine one worker per GPU (capped at the GPUs, or at --gpu-ids); on a CPU machine CPU processes (the retriever on CPU, one copy in RAM each). 0 = auto: the GPU count, 1 without GPU. Ignored by the belief and eval stages (no GPU; the belief stage runs --belief-workers threads).")
     # ── Belief ──────────────────────────────────────────────────────────────
     parser.add_argument("--belief-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(BELIEF_MODEL_TO_LLM), help="Belief model (its folder belief/{name}/ of the run, one per model); its LLM is selected from src/utils/models.py BELIEF_MODEL_TO_LLM: qwen3.5_4b (Qwen/Qwen3.5-4B on local vLLM: the belief stage starts its server on the first visible GPU, port 7010, and stops it after; needs a GPU), qwen3.5_9b (openrouter/qwen/qwen3.5-9b) or qwen3.6_27b (openrouter/qwen/qwen3.6-27b). One LLM for its three calls: belief init (banked under the LLM id), belief update and final score.")
-    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="Beliefs of the belief model: gold (TRQA: made from the intermediate info; trqa_val: the dataset rows) or silver (extracted by --belief-model). A choice only on TRQA and trqa_val; elsewhere the dataset's own source is used. Unset = belief_source in --config.")
+    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="Beliefs of the belief model: gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --belief-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Unset = belief_source in --config.")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, the belief stage's trajectories left without a belief file. The evaluation still scores every finished query of the run (as with --query-ids-file).")
     parser.add_argument("--quiet", type=parse_bool, nargs="?", const=True, default=False, help="Print minimal logs (overrides verbose)")
@@ -334,12 +334,12 @@ if __name__ == "__main__":
 # EXAMPLE USAGE
 # ============================================================================
 #   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 1 --workers 1 
-#   python experiments/inference/dra_inference.py --stage generate --dataset trqa --subset wiki2 --limit 3 --workers 1 --quiet
-#   python experiments/inference/dra_inference.py --stage belief --dataset browsecomp_plus --limit 1 --workers 1 --belief_model qwen3.5_9b
-#   python experiments/inference/dra_inference.py --stage belief --dataset trqa --subset wiki2 --limit 1
-#   python experiments/inference/dra_inference.py --stage eval --dataset trqa --subset wiki2 --workers 1 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --workers 1 --quiet
+#   python experiments/inference/dra_inference.py --stage belief --dataset browsecomp_plus --limit 1 --belief-model qwen3.5_9b
+#   python experiments/inference/dra_inference.py --stage belief --dataset trqa_test --subset wiki2 --limit 1
+#   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet
 
 #   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 2 --workers 2 --quiet
-#   python experiments/inference/dra_inference.py --stage generate --dataset trqa --subset wiki2 --limit 2 --workers 2 --quiet
-#   python experiments/inference/dra_inference.py --stage belief --dataset browsecomp_plus --limit 2 --workers 2 --quiet
-#   python experiments/inference/dra_inference.py --stage belief --dataset trqa --subset wiki2 --limit 1 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 2 --workers 2 --quiet
+#   python experiments/inference/dra_inference.py --stage belief --dataset browsecomp_plus --limit 2 --quiet
+#   python experiments/inference/dra_inference.py --stage belief --dataset trqa_test --subset wiki2 --limit 1 --quiet

@@ -14,3 +14,22 @@ Output:
     {"id": "B4", "text": "the composer that meets B1 to B3"}
   ]
 }
+
+---example_with_facts---
+Query: A composer studied in Vienna in the 1880s. He wrote an opera about a lighthouse keeper, and his brother was the mayor of a port town. What is the composer's name?
+Facts:
+F1: the [place of study from 1883 to 1887] of [Aren Holt] is [___] (value: Vienna)
+F2: the [opera written] of [Aren Holt] is [___] (value: The Keeper)
+F3: the [brother] of [Aren Holt] is [___] (value: Sven Holt)
+F4: the [town as mayor] of [Sven Holt] is [___] (value: Varnhavn)
+F5: the [main subject] of [The Keeper] is [___] (value: not given)
+
+Output:
+{
+  "beliefs": [
+    {"id": "B1", "text": "the composer who studied in Vienna in the 1880s"},
+    {"id": "B2", "text": "the composer who wrote an opera about a lighthouse keeper"},
+    {"id": "B3", "text": "the composer whose brother was the mayor of a port town"},
+    {"id": "B4", "text": "the composer that meets B1 to B3"}
+  ]
+}

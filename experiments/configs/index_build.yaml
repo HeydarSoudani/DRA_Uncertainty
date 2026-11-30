@@ -17,18 +17,18 @@
 #   max_length             -> auto-selected from --dataset + --retriever
 #   corpus_path            -> <corpus root>/corpus/<stem>.jsonl (per subset)
 #   save_dir               -> <corpus root>/indices/
-#                             corpus root (layout.corpus_root): DATA_ROOT/<dataset>; infoseek_hard:
-#                             DATA_ROOT/infoseek; trqa_val: trqa's
+#                             corpus root (layout.corpus_root): DATA_ROOT/<dataset>; infoseek_hard,
+#                             frames, webshaper: DATA_ROOT/wiki_web; trqa_wiki12_val, trqa_ecommerce_val: trqa_test's
 #   index_path             -> derived from corpus stem + retrieval method
 # ============================================================================
 
 # ── Dataset selection (--retriever and --dataset are CLI) ─────────────
-dataset_year: null      # null = per dataset (layout.DATASET_SPECS); trqa: test|validation
-subset: null            # null = per dataset (layout.DATASET_SPECS); neuclir: news|technical; trqa: wiki1|wiki2|ecommerce
-trqa_partial: true      # trqa: use wiki_partial corpus (vs full wiki) when true
+dataset_year: null      # null = per dataset (layout.DATASET_SPECS); neuclir: 2023|2024; ragtime: 2025
+subset: null            # null = per dataset (layout.DATASET_SPECS); neuclir: news|technical; trqa_test: wiki1|wiki2|ecommerce
+trqa_partial: true      # trqa_test: use wiki_partial corpus (vs full wiki) when true
 
 # ── Path overrides (null = auto-derive from dataset/subset) ──────────────────
-corpus_path: null       # full corpus JSONL (or glob); auto-selected if null
+corpus_path: null       # full corpus: one JSONL file or a directory of them; auto-selected if null
 save_dir: null          # index output directory; auto-selected if null
 index_path: null        # explicit output index path; derived from corpus stem if null
 embedding_path: null    # pre-computed embeddings (.memmap); skips encoding if set

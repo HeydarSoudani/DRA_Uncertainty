@@ -50,7 +50,7 @@ BUILD_DEFAULTS = {
     # Dataset selection (--retriever and --dataset stay on the CLI).
     "dataset_year": None,        # null = per dataset (layout.DATASET_SPECS)
     "subset": None,              # null = per dataset (layout.DATASET_SPECS)
-    "trqa_partial": True,        # use wiki_partial vs full wiki corpus (trqa only)
+    "trqa_partial": True,        # use wiki_partial vs full wiki corpus (trqa_test only)
     # Path overrides (null = auto-derive from dataset/subset).
     "corpus_path": None,
     "save_dir": None,

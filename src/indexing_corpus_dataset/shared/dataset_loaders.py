@@ -22,8 +22,7 @@ import json
 # call sites.
 from .layout import (  # noqa: F401
     ALL_SPLIT,
-    BUILT_DATASETS,
-    annotations_path,
+    check_subset,
     is_split_view,
     queries_base,
     qrels_base,
@@ -37,14 +36,16 @@ from .layout import (  # noqa: F401
 # Training dataset views
 # ===========================================================================
 
-# Training dataset queries file -> ((mtime_ns, size), {split: ids}): the queries, qrels
-# and intermediate info of a view read the file once.
+# Training dataset queries file -> ((mtime_ns, size), {split: ids}): the queries and
+# qrels of a view read the file once.
 _VIEW_IDS: dict[Path, tuple[tuple[int, int], dict[str, set[str]]]] = {}
 
 
 def _split_view_ids(data_path: Path | str, split: str, dataset: str | None) -> set[str] | None:
     """The ids of the queries of split view *split* (``layout.is_split_view``),
-    or None when *split* is no view."""
+    or None when *split* is no view.  A split that is no subset of a
+    training dataset raises ValueError (``layout.check_subset``)."""
+    check_subset(dataset, split)
     if not is_split_view(dataset, split):
         return None
     file_path = queries_base(data_path, ALL_SPLIT, dataset).with_suffix(".jsonl")
@@ -73,6 +74,12 @@ def _file_split(split: str, dataset: str | None) -> str:
 # Queries + answers (single-pass)
 # ===========================================================================
 
+def queries_file(data_path: Path | str, split: str, dataset: str | None = None) -> Path | None:
+    """The queries file of *split* (``.tsv`` or ``.jsonl``; a split view's:
+    its dataset's file), or None when it is not on disk."""
+    return _resolve_split_file(queries_base(data_path, _file_split(split, dataset), dataset), (".tsv", ".jsonl"))
+
+
 def _load_queries_and_answers(
     data_path: Path | str, split: str, query_key: str = "text", dataset: str | None = None
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -83,9 +90,9 @@ def _load_queries_and_answers(
     answers.
     """
     view = _split_view_ids(data_path, split, dataset)
-    base = queries_base(data_path, _file_split(split, dataset), dataset)
-    file_path = _resolve_split_file(base, (".tsv", ".jsonl"))
+    file_path = queries_file(data_path, split, dataset)
     if file_path is None:
+        base = queries_base(data_path, _file_split(split, dataset), dataset)
         print(f"Error reading queries file: No valid file found for {base}")
         return {}, {}
 
@@ -216,71 +223,6 @@ def load_nuggets(data_path: Path | str, data_set: str) -> dict[str, list[dict]]:
                 rec = json.loads(line)
                 nuggets[rec["id"]] = rec["nuggets"]
     return nuggets
-
-
-def load_query_intermediate_info(data_path: Path | str, data_set: str,
-                                 dataset: str | None = None) -> dict[str, dict]:
-    """Load the per-query intermediate information (TRQA).
-
-    Reads ``queries/queries_{split}_intermediate_info.jsonl`` and returns
-    ``{query_id: record}``, where a record is ``{"qid", "entity_values":
-    [{"entity", "value", "passage_ids"}], "property": {"label", ...}, "aggregation",
-    "answer"}``.  A training *dataset* has no such file: its annotations file
-    holds the information (the facts of a multi-member query with their
-    ``entity``, its ``property`` and ``aggregation``;
-    ``training_datasets/annotation/facts.py``), returned in the same record
-    format for the queries with members.  Empty for datasets without either.
-    """
-    if dataset in BUILT_DATASETS:
-        return _dataset_intermediate_info(data_path, data_set, dataset)
-    base = queries_base(data_path, data_set)
-    file_path = base.with_name(f"{base.name}_intermediate_info.jsonl")
-    if not file_path.exists():
-        return {}
-    info: dict[str, dict] = {}
-    with open(file_path, "r", encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                rec = json.loads(line)
-                info[str(rec["qid"])] = rec
-    return info
-
-
-def _dataset_intermediate_info(data_path: Path | str, data_set: str, dataset: str) -> dict[str, dict]:
-    """The intermediate information of the multi-member queries of a
-    training dataset (``load_query_intermediate_info``), from its
-    annotations file: a line with members (trqa_val, its facts with their
-    ``entity``; ``training_datasets/annotation/facts.py``)."""
-    view = _split_view_ids(data_path, data_set, dataset)
-    file_path = annotations_path(dataset, data_path)
-    if not file_path.exists():
-        return {}
-    answers = {}
-    queries = queries_base(data_path, ALL_SPLIT, dataset).with_suffix(".jsonl")
-    if queries.exists():
-        with open(queries, "r", encoding="utf-8") as f:
-            answers = {str(r["id"]): r.get("answer") for r in map(json.loads, filter(str.strip, f))}
-    info: dict[str, dict] = {}
-    with open(file_path, "r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            item = json.loads(line)
-            facts = item.get("facts") or []
-            if not facts or "entity" not in facts[0]:
-                continue
-            qid = str(item["id"])
-            if view is not None and qid not in view:
-                continue
-            info[qid] = {
-                "qid": qid,
-                "entity_values": [{"entity": m["entity"], "value": m["value"], "passage_ids": m["doc_ids"]}
-                                  for m in facts],
-                "property": {"label": item.get("property")},
-                "aggregation": item.get("aggregation"),
-                "answer": answers.get(qid),
-            }
-    return info
 
 
 # ===========================================================================

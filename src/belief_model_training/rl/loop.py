@@ -1,7 +1,7 @@
 """Stage rl: RL of the student belief model (GRPO-style over belief chains,
 the PPO update of Agent-BRACE's BeliefStateLMTrainer; the agent is frozen).
 
-The episodes are stage filter's (``filter/rl_episodes.jsonl``): the train
+The episodes are stage filter's (``filter/{teacher}/rl_episodes.jsonl``): the train
 set from the ``rl`` split, the validation set from the ``val`` split
 (every training dataset and agent).  Each iteration, on one GPU
 shared by the vLLM engine and the trainer:
@@ -65,16 +65,15 @@ class Group:
     def __init__(self, episode: Episode, chains: List[ChainResult], extras: List[List[CallRecord]]) -> None:
         self.episode = episode
         self.chains = chains
-        # Per chain: its final-score replies (every attempt of its own call, then the extras).
-        self.score_replies = [[c for c in ch.calls if c.kind == SCORE] + ex for ch, ex in zip(chains, extras)]
+        # Per chain: its K final-score replies, the first attempt of its own
+        # call (a parse retry's prompt is not the call's) and the extras on
+        # the same prompt; the ones the reward R is the mean over.
+        self.score_replies = [[c for c in ch.calls if c.kind == SCORE and c.attempt == 1][:1] + ex
+                              for ch, ex in zip(chains, extras)]
         self.score_rewards = [[score_reward(c.reply, episode.y, c.finish_reason) for c in replies]
                               for replies in self.score_replies]
-        # The chain's reward over its K replies: its own first attempt and the extras.
         self.gates = [chain_gate(ch) for ch in chains]
-        self.rewards = []
-        for ch, gate, replies, rs in zip(chains, self.gates, self.score_replies, self.score_rewards):
-            k_rewards = [r for c, r in zip(replies, rs) if c.attempt == 1]
-            self.rewards.append(float(gate) * (mean(k_rewards) or 0.0))
+        self.rewards = [float(gate) * (mean(rs) or 0.0) for gate, rs in zip(self.gates, self.score_rewards)]
 
     @property
     def has_spread(self) -> bool:
@@ -205,8 +204,8 @@ def run_rl(cfg: TrainingConfig) -> None:
     from ..shared.student import load_processor, quiet_libraries
 
     rc, sh = cfg.rl, cfg.shared
-    paths = RunPaths(sh.student)
-    run_name = f"{sh.student}_{RL_RUNS[rc.beliefs]}"
+    paths = RunPaths(sh.belief_student, sh.belief_teacher)
+    run_name = f"{sh.belief_student}_{RL_RUNS[rc.beliefs]}"
     run_dir = paths.rl_dir(rc.beliefs)
     final_dir = paths.rl_final(rc.beliefs)
     init = Path(rc.init_model) if rc.init_model else paths.sft_final

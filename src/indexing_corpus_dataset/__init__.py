@@ -6,11 +6,12 @@ imported across the repo (``shared/``):
     shared/layout.py           canonical paths, split-id + corpus-name rules (the data
                                root itself: ``utils.paths``)
     shared/dataset_loaders.py  read queries / qrels / answers / nuggets from that layout
-    shared/doc_lookup.py       fetch corpus documents by id (byte-offset index)
+    shared/doc_lookup.py       fetch corpus documents by id or row (byte-offset index)
 
 and one subpackage per job:
 
     download/             fetch TRQA / BrowseComp-Plus / NeuCLIR / RAGTIME into the canonical layout
+    trqa_test/            build trqa_test (queries, qrels, annotations) from TRQA's release (trqa_raw)
     indexing/             build BM25 / SPLADE / dense indexes over a corpus (configs in
                           experiments/configs/index_build*.yaml)
     training_datasets/    build the training datasets and their gold annotation
@@ -39,7 +40,6 @@ from .shared.dataset_loaders import (
     load_queries,
     load_qrels,
     load_nuggets,
-    load_query_intermediate_info,
     load_split,
 )
 
@@ -48,7 +48,6 @@ __all__ = [
     "load_queries",
     "load_qrels",
     "load_nuggets",
-    "load_query_intermediate_info",
     "load_split",
     "resolve_split_id",
     "queries_base",

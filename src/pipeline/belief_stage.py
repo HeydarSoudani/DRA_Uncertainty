@@ -59,12 +59,15 @@ def run_belief(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
     Its settings are its entry of the ``belief_models`` section of
     ``run_config.json`` (``build_belief_config``; the passage cut, retriever
     and agent are the generate stage's, read from the file; the corpus is
-    this call's, of the run's dataset and split, ``check_run_dataset``);
+    this call's, of the run's dataset and split, ``check_run_dataset``;
+    ``gold_producer``: what wrote the gold beliefs and its check version);
     when they differ from the saved ones, the model's beliefs
     (``belief/{model}/``) are removed, then the
     new settings saved, and every query is run again.  A belief file of an
     older schema is made again too.  With ``--limit`` (``--stage all``),
     the queries this call generated come first."""
+    from belief_model_component import gold_producer
+
     run_dir = Path(plan.run_dir)
     name = kwargs["belief_model_name"]
     saved = read_run_config(run_dir)
@@ -73,6 +76,9 @@ def run_belief(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
         plan.dataset, max_passage_tokens=max_passage_tokens,
         **{k: kwargs[k] for k in ("belief_model", "max_beliefs", "belief_source")},
     )
+    # What wrote the gold beliefs (None: none written from facts): beliefs
+    # of another producer or check version are made again.
+    section["gold_producer"] = gold_producer(plan.dataset, kwargs["belief_source"])
     diffs = belief_config_diffs(run_dir, name, section)
     if diffs:
         print(f"\n[Belief] Other {name} settings than the run's ({'; '.join(diffs)}): removing its beliefs "
@@ -130,7 +136,8 @@ def _believe(plan: RunPlan, todo: List[str], saved: dict, max_passage_tokens: in
     # Beliefs, made and banked before the workers start; the workers'
     # belief models share this source and read every query's from the bank.
     source = build_belief_source(plan.dataset, plan.split, belief_model=kwargs["belief_model"],
-                                 max_beliefs=kwargs["max_beliefs"], belief_source=kwargs["belief_source"])
+                                 max_beliefs=kwargs["max_beliefs"], belief_source=kwargs["belief_source"],
+                                 data_root=kwargs.get("data_path"))
     questions = {qid: plan.all_questions[qid] for qid in todo}
     if prepare_workers:
         prepare_beliefs(source, questions, workers=prepare_workers)

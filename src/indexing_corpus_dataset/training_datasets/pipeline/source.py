@@ -7,7 +7,7 @@ dataset's raw folder (``DatasetPaths.raw_questions``).
 Record (one JSON line per question)::
 
     {"id": "infoseek_00123", "source": "infoseek" | "webshaper" | "frames"
-                                       | "trqa_wiki1" | "trqa_wiki2",
+                                       | "trqa_wiki1" | "trqa_wiki2" | "trqa_ecommerce",
      "question": str, "answer": str,
      "gold": [{"key": str, "kind": "wiki", "lang": str, "title": str}
               | {"key": str, "kind": "web", "url": str}

@@ -9,22 +9,22 @@ Per query:
 
 1. The kind of its beliefs, gold or silver
    (``layout.effective_belief_source``): the requested kind on a dataset
-   with a choice (TRQA, trqa_val), else gold.  A query without
+   with a choice (trqa_test and the training datasets), else gold.  A query without
    gold beliefs gets silver ones.
 2. Its beliefs of that kind: read from the bank when there, else made,
    added to the bank and used (``BankedBeliefSource``):
 
    - the extractor's beliefs (``LLMBeliefSource``): gold where they are
-     the question's own (BrowseComp-Plus, NeuCLIR, RAGTIME, and the
-     training datasets infoseek_hard and webshaper), silver
+     the question's own (BrowseComp-Plus, NeuCLIR, RAGTIME), silver
      elsewhere (``layout.extraction_kind``); bank
      ``layout.belief_bank_path``;
-   - TRQA's gold beliefs, made from the intermediate info, and those of
-     a training dataset whose gold beliefs are its annotation, made from
-     the dataset's rows (trqa_val; frames' rows have none), with texts by
-     the belief model (``trqa_gold.py``); bank
-     ``layout.belief_bank_path(..., "gold")``; a query without them gets
-     silver ones.
+   - the gold beliefs written by the belief model with the init prompt
+     from a query's facts (``fact_gold.py``): those of trqa_test and the
+     TRQA training datasets from their members (``trqa_gold.py``), those
+     of infoseek_hard, frames and webshaper from their annotated facts
+     (``dataset_gold_beliefs``);
+     bank ``layout.belief_bank_path(..., "gold")``; a query without them
+     gets silver ones.
 
 Functions:
 
@@ -32,6 +32,8 @@ Functions:
 - ``check_belief_inputs``: before any model is loaded (no LLM call).
 - ``build_belief_source``: the source of a split, built once and shared
   by the belief stage's workers.
+- ``dataset_gold_beliefs``: the gold belief producer of an annotation
+  dataset.
 - ``prepare_beliefs``: makes the missing beliefs of the run's queries
   before the workers start, so they read them from the bank.
 - ``belief_llm``: the client of a belief model LLM.
@@ -43,15 +45,17 @@ import os
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from indexing_corpus_dataset.shared.layout import (
     ANNOTATION_GOLD, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path,
-    annotations_path, effective_belief_source, extraction_kind, gold_beliefs_path,
+    effective_belief_source, extraction_kind,
 )
 from reasoner_component import create_generator, disable_native_thinking
 from utils.progress import step_iter
 
+from ..core.types import MULTI_MEMBER
 from .sources import BankedBeliefSource, BeliefSource, FallbackBeliefSource, LLMBeliefSource
 
 logger = logging.getLogger(__name__)
@@ -116,23 +120,24 @@ def bank_model_id(model: str) -> str:
 
 def check_max_beliefs(dataset: str, max_beliefs: Optional[int]) -> None:
     """*max_beliefs* (after the dataset's default) caps silver beliefs
-    only: TRQA's and trqa_val's members, FRAMES' hops.  Stops
-    when it is set on a dataset whose beliefs are all gold (BrowseComp-Plus,
-    NeuCLIR, RAGTIME, infoseek_hard, webshaper: the question's own, never
+    only: the members of the TRQA datasets, the hops of infoseek_hard and
+    frames.  Stops when it is set on a dataset whose extracted beliefs are
+    gold (BrowseComp-Plus, NeuCLIR, RAGTIME: the question's own, never
     capped)."""
     if max_beliefs is not None and extraction_kind(dataset) != SILVER_BELIEFS:
-        raise SystemExit(f"max_beliefs {max_beliefs}: the cap is for silver beliefs only (TRQA, "
-                         f"trqa_val); the beliefs of {dataset} are gold, never capped. "
-                         "Set max_beliefs to null")
+        raise SystemExit(f"max_beliefs {max_beliefs}: the cap is for silver beliefs only; the beliefs of "
+                         f"{dataset} are gold, never capped. Set max_beliefs to null")
 
 
 def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional[str],
-                        max_beliefs: Optional[int] = None) -> None:
-    """Check the belief settings of a run of *dataset* before any model is
-    loaded, and say where its beliefs come from.  Stops when there is no
-    *belief_model* (it makes the beliefs), when *max_beliefs* is set on a
-    dataset without silver beliefs (``check_max_beliefs``) or when a
-    training dataset's gold belief file is missing."""
+                        max_beliefs: Optional[int] = None, split: Optional[str] = None,
+                        data_root: Optional[Path | str] = None) -> None:
+    """Check the belief settings of a run of *split* of *dataset* before
+    any model is loaded, and say where its beliefs come from.  Stops when
+    there is no *belief_model* (it makes the beliefs), when *max_beliefs*
+    is set on a dataset without silver beliefs (``check_max_beliefs``) or
+    when the files the gold beliefs are made from are missing (under
+    *data_root*, the run's ``--data-path``; None: ``layout.dataset_root``)."""
     if not belief_model:
         raise SystemExit("The belief stage needs a belief model: pass --belief-model")
     check_max_beliefs(dataset, max_beliefs)
@@ -143,19 +148,21 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
               f"beliefs" + (", silver for a query without them" if spec.gold_beliefs == ANNOTATION_GOLD else ""))
     if source != GOLD_BELIEFS or spec.gold_beliefs != ANNOTATION_GOLD:
         print(f"[INFO] beliefs: {extraction_kind(dataset)}, extracted from each query by {belief_model}")
-    elif dataset in BUILT_DATASETS:
-        missing = [p for p in (gold_beliefs_path(dataset), annotations_path(dataset)) if not p.exists()]
-        path = gold_beliefs_path(dataset)
-        if missing:
-            raise SystemExit(f"belief_source gold: {missing[0]} not found; build the dataset with "
-                             f"experiments/training/train_belief_model.py --stage data_prepare, then "
-                             f"--stage data_relevance, --dataset {dataset}"
-                             + (", or run with --belief-source silver" if spec.belief_choice else ""))
-        print(f"[INFO] beliefs: gold, made from the rows of {path} (texts by {belief_model}), silver for a "
-              f"query without them")
     else:
-        print(f"[INFO] beliefs: gold, made from the intermediate info (texts by {belief_model}), silver for a "
-              f"query without them")
+        from .fact_gold import gold_inputs
+
+        path, annotations = gold_inputs(dataset, split, data_root)
+        if dataset in BUILT_DATASETS:
+            build = (f"build the dataset with experiments/training/train_belief_model.py --stage data_prepare, "
+                     f"then --stage data_relevance, --dataset {dataset}")
+        else:
+            build = "build it with src/indexing_corpus_dataset/trqa_test/build_trqa_test.py"
+        missing = [p for p in (path, annotations) if not p.exists()]
+        if missing:
+            raise SystemExit(f"belief_source gold: {missing[0]} not found; {build}"
+                             + (", or run with --belief-source silver" if spec.belief_choice else ""))
+        print(f"[INFO] beliefs: gold, made from the rows of {path} with {annotations} "
+              f"(texts by {belief_model}), silver for a query without them")
 
 
 def build_belief_source(
@@ -166,14 +173,17 @@ def build_belief_source(
     max_beliefs: Optional[int],
     belief_source: str = GOLD_BELIEFS,
     fallback: bool = True,
+    data_root: Optional[Path | str] = None,
 ) -> BeliefSource:
     """The belief source of the queries of *split* of *dataset* (see the
     module docstring).
 
     *belief_model* extracts the beliefs from the question and writes
-    TRQA's gold belief texts; *max_beliefs* caps the extraction (None:
+    the gold belief texts; *max_beliefs* caps the extraction (None:
     uncapped).  *fallback* false: a query without gold beliefs gets none
-    (stage teacher, ``belief_model_training.teacher.run``)."""
+    (stage teacher, ``belief_model_training.teacher.run``).  *data_root*:
+    the folder of the files the gold beliefs are made from (the run's
+    ``--data-path``; None: ``layout.dataset_root``)."""
     if not belief_model:
         raise ValueError("the belief source needs a belief model")
     spec = DATASET_SPECS[dataset]
@@ -190,22 +200,46 @@ def build_belief_source(
     if effective_belief_source(belief_source, dataset) != GOLD_BELIEFS or spec.gold_beliefs != ANNOTATION_GOLD:
         return source
 
-    from .trqa_gold import DatasetGoldBeliefs, TRQAGoldBeliefs
-
     gold_bank = belief_bank_path(dataset, split, GOLD_BELIEFS)
-    if dataset in BUILT_DATASETS:
-        gold: BeliefSource = BankedBeliefSource(DatasetGoldBeliefs(dataset, writer=model_id, llm_client=llm),
-                                                gold_bank)
-        made_from = f"the rows of {gold_beliefs_path(dataset)} with the members of {annotations_path(dataset)}"
-    else:
-        gold = BankedBeliefSource(TRQAGoldBeliefs(split, writer=model_id, llm_client=llm), gold_bank)
-        made_from = "the intermediate info"
+    producer = dataset_gold_beliefs(dataset, model_id, llm, split, data_root)
+    gold: BeliefSource = BankedBeliefSource(producer, gold_bank)
+    made_from = f"the rows of {producer.path} with {producer.annotations}"
     print(f"Belief model: gold beliefs from the bank {gold_bank}, missing ones made from {made_from} "
           f"(texts by {model_id})")
     if not fallback:
         return gold
     print(f"Belief model: a query without gold beliefs gets the {kind} ones above")
     return FallbackBeliefSource(gold, source)
+
+
+def dataset_gold_beliefs(dataset: str, writer: str, llm_client: Any = None, split: Optional[str] = None,
+                         data_root: Optional[Path | str] = None):
+    """The gold belief producer of *dataset*, an annotation dataset (texts
+    by *writer*; *split*: trqa_test's subset; *data_root*: the folder of
+    its queries and annotations, None: ``layout.dataset_root``): from its
+    members (trqa_test and the TRQA training datasets, multi-member,
+    ``trqa_gold.MemberGoldBeliefs``), else from its facts
+    (``fact_gold.FactGoldBeliefs``)."""
+    from .fact_gold import FactGoldBeliefs
+    from .trqa_gold import MemberGoldBeliefs
+
+    if DATASET_SPECS[dataset].query_shape == MULTI_MEMBER:
+        return MemberGoldBeliefs(dataset, writer=writer, llm_client=llm_client, split=split, data_root=data_root)
+    return FactGoldBeliefs(dataset, writer=writer, llm_client=llm_client, data_root=data_root)
+
+
+def gold_producer(dataset: str, belief_source: str) -> Optional[str]:
+    """What makes the gold beliefs of a run of *dataset* with
+    *belief_source*, recorded in the run's belief settings (the belief
+    stage): ``fact_gold/<GOLD_CHECK_VERSION>`` for an annotation dataset's
+    gold, so beliefs made by another producer or version are made again;
+    None when the run uses no gold beliefs written from facts."""
+    if (effective_belief_source(belief_source, dataset) != GOLD_BELIEFS
+            or DATASET_SPECS[dataset].gold_beliefs != ANNOTATION_GOLD):
+        return None
+    from .fact_gold import GOLD_CHECK_VERSION
+
+    return f"fact_gold/{GOLD_CHECK_VERSION}"
 
 
 def prepare_beliefs(source: BeliefSource, queries: Dict[str, str], workers: int = PREPARE_WORKERS) -> Dict[str, Any]:

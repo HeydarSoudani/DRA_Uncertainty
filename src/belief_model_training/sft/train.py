@@ -1,9 +1,10 @@
 """Stage sft: SFT of the student on the teacher's replies (Agent-BRACE's belief
 SFT: completion-only loss, LoRA, then merged into full weights).
 
-The samples are stage filter's (``filter/sft_samples.jsonl``, its teacher
-in ``filter/stats.json``).  The input is the chat-template prompt the inference belief model
-sends, then the reply and the end-of-turn token; the loss is on the reply
+The samples are stage filter's (``filter/{teacher}/sft_samples.jsonl`` of
+the teacher ``shared.belief_teacher``, its stats in
+``filter/{teacher}/stats.json``).  The input is the chat-template prompt
+the inference belief model sends, then the reply and the end-of-turn token; the loss is on the reply
 and end-of-turn token only, averaged over the reply tokens of the batch
 (token-mean); the logits are computed at the reply positions only.
 Samples longer than ``shared.max_seq_len`` are dropped.
@@ -114,8 +115,8 @@ def run_sft(cfg: TrainingConfig) -> None:
     from transformers import Trainer, TrainingArguments
 
     sc, sh = cfg.sft, cfg.shared
-    paths = RunPaths(sh.student)
-    weights = student_weights(sh.student)
+    paths = RunPaths(sh.belief_student, sh.belief_teacher)
+    weights = student_weights(sh.belief_student)
     state = PartialState()
     checkpoints = paths.sft_dir / "checkpoints"
     filter_stats = read_filter_stats(cfg, paths, "[stage sft]")
@@ -154,8 +155,8 @@ def run_sft(cfg: TrainingConfig) -> None:
         trainable, total = model.get_nb_trainable_parameters()
         print("\n".join([
             "[stage sft] SFT",
-            f"  student        {sh.student} ({weights})",
-            f"  samples        {paths.sft_samples} (teacher {filter_stats.get('teacher')})",
+            f"  student        {sh.belief_student} ({weights})",
+            f"  samples        {paths.sft_samples} (teacher {filter_stats.get('belief_teacher')})",
             f"  LoRA           r {sc.lora_r}, alpha {sc.lora_alpha}, dropout {sc.lora_dropout}; "
             f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
             f"  train samples  {describe(train, train_dropped, max_len)}",
@@ -205,4 +206,4 @@ def run_sft(cfg: TrainingConfig) -> None:
         shutil.rmtree(paths.sft_final, ignore_errors=True)
         merged.save_pretrained(str(paths.sft_final))
         processor.save_pretrained(str(paths.sft_final))
-        print(f"[stage sft] merged model saved to {paths.sft_final} (served as {sh.student}_sft)")
+        print(f"[stage sft] merged model saved to {paths.sft_final} (served as {sh.belief_student}_sft)")

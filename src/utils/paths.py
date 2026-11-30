@@ -52,17 +52,22 @@ DATA_ROOT = Path(os.environ.get(
 # like ``DRA_DATA_ROOT`` does for the data.
 OUTPUT_ROOT = Path(os.environ.get("DRA_OUTPUT_ROOT", str(REPO_ROOT / "run_outputs")))
 
-# The repo's data folder: the data built by this project (not DATA_ROOT,
-# which only holds downloaded inputs); it follows the checkout.
+# The repo's data folder: the training datasets and the belief banks built
+# by this project, and copies of TRQA's files (trqa_raw, trqa_test without
+# its corpus and indices); it follows the checkout.  DATA_ROOT holds the downloaded
+# inputs and the large built data: trqa_test (built from the download,
+# trqa_raw) and wiki_web (corpus_wiki_web and its index).
 REPO_DATA_ROOT = REPO_ROOT / "data"
 
 # The training datasets (``BUILT_DATASETS``), all in one folder like an
 # inference dataset's: ``TRAINING_DATASETS_ROOT/queries/{dataset}.jsonl``,
-# ``qrels/{dataset}.txt``, ``belief_bank/{gold,silver}/{dataset}.jsonl`` and the
-# shared ``corpus/`` (corpus_web).  Each is built in its own folder of
-# ``TRAINING_RAW_ROOT/{dataset}``: the source as loaded, the caches, the
-# prepared questions (stage data_prepare), the LLM memories (stage
-# data_relevance), the dropped questions and the build stats.
+# ``qrels/{dataset}.txt``, ``belief_bank/{gold,silver}/{dataset}.jsonl`` and
+# ``annotations/{dataset}.jsonl`` (their corpus: ``DATA_ROOT/wiki_web``'s for
+# ``layout.WIKI_WEB_DATASETS``, trqa_test's for the TRQA ones).  Each is
+# built in its own folder of ``TRAINING_RAW_ROOT/{dataset}``: the source as
+# loaded, the caches, the prepared questions (stage data_prepare), the LLM
+# memories (stage data_relevance), the dropped questions and the build
+# stats.
 TRAINING_DATASETS_ROOT = REPO_DATA_ROOT / "training_datasets"
 TRAINING_RAW_ROOT = REPO_DATA_ROOT / "training_datasets_raw"
 

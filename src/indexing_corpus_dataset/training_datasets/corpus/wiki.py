@@ -1,10 +1,10 @@
-"""corpus_wiki, the corpus every training dataset but trqa_val searches:
-``wiki-25-512.jsonl`` of ``Lk123/wiki-25-512`` (pinned, ``CORPUS``),
-InfoSeek's release: Wikipedia 2025 in chunks of 512 tokens, the page title
-on the first line of each chunk, the doc id the chunk's line (as a
-string).  Downloaded once into ``DATA_ROOT/infoseek/corpus``
-(``ensure_corpus``), used unchanged.  The web gold pages of webshaper are
-in corpus_web (``web.py``); the user merges the two files for the index.
+"""corpus_wiki, the wiki rows of corpus_wiki_web (``corpus_file.py``), the
+corpus every training dataset but the TRQA ones searches: ``wiki-25-512.jsonl``
+of ``Lk123/wiki-25-512`` (pinned, ``CORPUS``), InfoSeek's release:
+Wikipedia 2025 in chunks of 512 tokens, the page title on the first line
+of each chunk, the doc id the chunk's line.  Downloaded once and written
+into corpus_wiki_web with its ids as strings (``ensure_corpus``), the
+download then removed.
 
 A gold page of a question is found in corpus_wiki by its title
 (``title_key`` on both sides: the page title of the source, the first line
@@ -16,6 +16,7 @@ data_prepare reads the corpus only for new titles.
 import html
 import json
 import re
+import shutil
 import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -23,11 +24,11 @@ from typing import Dict, List, Optional, Set, Tuple
 from huggingface_hub import hf_hub_download
 from tqdm import tqdm
 
-from indexing_corpus_dataset.shared.layout import default_corpus_path
 from utils.io import drop_partial_line, iter_jsonl, write_jsonl
 
 from ..config import DatasetPaths
 from ..pipeline.stats import read_stats
+from .corpus_file import corpus_file, is_web_line, write_corpus
 
 # The corpus of InfoSeek's release (Hugging Face dataset repo), pinned.
 CORPUS = ("Lk123/wiki-25-512", "wiki-25-512.jsonl", "fc1e312568b14385c04f41bc09157d8fa4c20658")
@@ -37,13 +38,10 @@ CORPUS = ("Lk123/wiki-25-512", "wiki-25-512.jsonl", "fc1e312568b14385c04f41bc091
 TITLE_KEY_VERSION = 2
 
 # The id and the title (the first line of ``contents``, up to its escaped
-# newline) at the start of a corpus line, read without parsing the line.
+# newline) at the start of a corpus line, read without parsing the line: a
+# string id as corpus_wiki_web holds it, or the numeric id of a line of the
+# raw release (wiki-25-512, before ``write_corpus`` writes it as a string).
 _LINE = re.compile(rb'^\{\s*"id"\s*:\s*"?(-?\d+|(?:[^"\\]|\\.)*)"?\s*,\s*"contents"\s*:\s*"((?:[^"\\]|\\[^n])*)\\n')
-
-
-def wiki_corpus_path() -> Path:
-    """corpus_wiki: ``DATA_ROOT/infoseek/corpus/wiki-25-512.jsonl``."""
-    return default_corpus_path("infoseek_hard")
 
 
 def title_key(title: str) -> str:
@@ -73,18 +71,22 @@ def _line_title(line: bytes) -> Optional[Tuple[str, str]]:
 
 
 def ensure_corpus() -> None:
-    """Download corpus_wiki (``CORPUS``) into its place under ``DATA_ROOT``
-    when it is not there."""
-    path = wiki_corpus_path()
+    """When corpus_wiki_web is not there: download corpus_wiki (``CORPUS``)
+    next to it, write it into corpus_wiki_web (with corpus_web when built,
+    ``web.web_corpus_path``) and remove the download."""
+    from .web import web_corpus_path
+
+    path = corpus_file()
     if path.exists():
         return
     repo, filename, revision = CORPUS
-    print(f"[corpus] downloading {repo}/{filename} at {revision[:12]} (18.5 GB) -> {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    download = path.parent / "download"
+    print(f"[corpus] downloading {repo}/{filename} at {revision[:12]} (18.5 GB) -> {download}")
+    download.mkdir(parents=True, exist_ok=True)
     got = hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", revision=revision,
-                          local_dir=str(path.parent))
-    if Path(got).resolve() != path.resolve():
-        raise SystemExit(f"downloaded to {got}, expected {path}")
+                          local_dir=str(download))
+    write_corpus(Path(got), web_corpus_path())
+    shutil.rmtree(download)
 
 
 def check_corpus(paths: DatasetPaths) -> None:
@@ -101,7 +103,7 @@ def check_corpus(paths: DatasetPaths) -> None:
 def corpus_stats(paths: DatasetPaths, looked_up: Set[str], titles: Dict[str, List[str]]) -> dict:
     """The ``corpus`` section of ``stats.json``: corpus_wiki and its title
     lookups."""
-    return {"repo": CORPUS[0], "file": CORPUS[1], "revision": CORPUS[2], "path": str(wiki_corpus_path()),
+    return {"repo": CORPUS[0], "file": CORPUS[1], "revision": CORPUS[2], "path": str(corpus_file()),
             "titles": {"looked_up": len(looked_up), "found": sum(bool(titles.get(t)) for t in looked_up)}}
 
 
@@ -127,12 +129,14 @@ def lookup_titles(paths: DatasetPaths, wanted: Set[str], known: Dict[str, List[s
     new = wanted - set(known)
     if not new:
         return known
-    corpus = wiki_corpus_path()
+    corpus = corpus_file()
     found: Dict[str, List[str]] = {t: [] for t in new}
     print(f"[gold] {len(new)} new titles: one pass over {corpus}")
     with open(corpus, "rb") as fh, tqdm(total=corpus.stat().st_size, unit="B", unit_scale=True,
                                         desc="[gold] corpus", mininterval=30) as bar:
         for line in fh:
+            if is_web_line(line):
+                break  # corpus_web: the last rows, no wiki page
             bar.update(len(line))
             got = _line_title(line)
             if got is not None and got[1] in found:

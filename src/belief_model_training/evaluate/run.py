@@ -8,19 +8,40 @@ belief measures).  *name* is any ``--belief-model`` of dra_inference: a
 trained one (``{student}_sft``, ``{student}_rl``, ``{student}_rl_own_init``,
 served from its checkpoint on local vLLM) or a prompted one (the
 baselines).  The runs must be generated (stage generate for the training
-datasets' val split; the test sets' own runs otherwise).
+datasets' val split; the test sets' own runs otherwise).  On a training
+dataset without --subset the val split is evaluated; a training dataset
+not built yet is skipped with a warning.
+
+The beliefs are pinned (``--belief-source``) to the ones the model was
+trained from: gold (the starting beliefs of the teacher's replies, of
+SFT and of RL run ``rl``), silver for the RL run ``rl_own_init`` (its own
+init call on the question, which is the silver extraction at inference).
+The choice matters on trqa_test and the training datasets only; elsewhere
+dra_inference uses the dataset's own beliefs.
 """
 
 from typing import List, Optional
 
+from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, GOLD_BELIEFS, SILVER_BELIEFS
 from utils.models import BELIEF_MODEL_TO_LLM, TRAINED_BELIEF_RUNS, trained_belief_checkpoint
 
-from ..shared.config import TrainingConfig
+from ..shared.config import OWN_INIT, RL_RUNS, TrainingConfig
 from ..shared.inference import run_dra_inference
+from ..shared.runs import dataset_built, not_built_message
+
+#: The split stage evaluate takes on a training dataset when --subset is not given.
+EVAL_SPLIT = "val"
 
 
 def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset: Optional[str],
                    policy_models: List[str], limit: Optional[int]) -> None:
+    if dataset in BUILT_DATASETS:
+        if not dataset_built(dataset):
+            print(f"[stage evaluate] WARNING {not_built_message(dataset)}")
+            return
+        if subset is None:
+            subset = EVAL_SPLIT
+            print(f"[stage evaluate] {dataset}: no --subset, evaluating the {subset} split")
     if belief_model not in BELIEF_MODEL_TO_LLM:
         raise SystemExit(f"--belief-model {belief_model}: expected one of {sorted(BELIEF_MODEL_TO_LLM)}")
     if belief_model in TRAINED_BELIEF_RUNS:
@@ -28,7 +49,10 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
         if not (checkpoint / "config.json").exists():
             raise SystemExit(f"--belief-model {belief_model}: no checkpoint at {checkpoint}; train it first "
                              f"(--stage sft for sft, --stage rl for rl)")
+    own_init = TRAINED_BELIEF_RUNS.get(belief_model, (None, None))[1] == RL_RUNS[OWN_INIT]
+    belief_source = SILVER_BELIEFS if own_init else GOLD_BELIEFS
     for policy in policy_models:
-        print(f"\n[stage evaluate] {belief_model} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {policy}")
+        print(f"\n[stage evaluate] {belief_model} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {policy}, "
+              f"{belief_source} beliefs")
         run_dra_inference(cfg, stage="belief", dataset=dataset, subset=subset, policy_model=policy,
-                          belief_model=belief_model, limit=limit)
+                          belief_model=belief_model, belief_source=belief_source, limit=limit)

@@ -12,3 +12,20 @@ Output:
     {"id": "B3", "text": "the lighthouse that was designed by B2"}
   ]
 }
+
+---example_with_facts---
+Query: Which lighthouse was designed by an engineer who was born in the town where the Varn Folk Museum was founded?
+Facts:
+F1: the [designer] of [Skarp Light] is [___] (value: Ole Brenn)
+F2: the [place of birth] of [Ole Brenn] is [___] (value: Tolvik)
+F3: the [place of founding] of [Varn Folk Museum] is [___] (value: Tolvik)
+F4: the [educated at] of [Ole Brenn] is [___] (value: not given)
+
+Output:
+{
+  "beliefs": [
+    {"id": "B1", "text": "the town where the Varn Folk Museum was founded"},
+    {"id": "B2", "text": "the engineer who was born in B1"},
+    {"id": "B3", "text": "the lighthouse that was designed by B2"}
+  ]
+}

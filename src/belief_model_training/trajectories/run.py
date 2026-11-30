@@ -6,13 +6,15 @@ and the judged correctness of its answers (``eval/generation/``), the y
 of training.  The stage resumes (the queries already done are skipped);
 ``limit`` caps the queries it runs.  Then the statistics of the runs
 (``trajectories.stats``).  The teacher's beliefs on these trajectories
-are stage teacher (``teacher``).
+are stage teacher (``teacher``).  A training dataset not built yet is
+skipped with a warning.
 """
 
 from typing import List, Optional
 
 from ..shared.config import TrainingConfig
 from ..shared.inference import run_dra_inference
+from ..shared.runs import dataset_built, not_built_message
 from .stats import run_stats
 
 
@@ -24,6 +26,9 @@ def run_trajectories(cfg: TrainingConfig, dataset: str, split: str, policy_model
         raise SystemExit(f"--dataset {dataset}: stage generate runs on a training dataset ({sorted(BUILT_DATASETS)})")
     if split not in TRAINING_SPLITS:
         raise SystemExit(f"--subset {split}: expected one of {list(TRAINING_SPLITS)}")
+    if not dataset_built(dataset):
+        print(f"[stage generate] WARNING {not_built_message(dataset)}")
+        return
     for policy in policy_models:
         print(f"\n[stage generate] {dataset}/{split}/{policy}: generate")
         run_dra_inference(cfg, stage="generate", dataset=dataset, subset=split, policy_model=policy, limit=limit)

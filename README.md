@@ -26,7 +26,7 @@ The project has two parts:
 | RL-trained (vLLM) | `searchr1`, `research`, `stepsearch`, `drtulu`, `glm`, `oss_20b`, `oss_120b`, `tongyi`, `cpm_explore` |
 | Report (vLLM) | `cpm_report` |
 
-**Datasets:** `trqa` (Wikipedia / e-commerce), `neuclir` (news + technical, 2022–2024), `browsecomp_plus`,
+**Datasets:** `trqa_test` (TRQA test: Wikipedia / e-commerce), `neuclir` (news + technical, 2022–2024), `browsecomp_plus`,
 `ragtime` (multilingual news, 2025).
 
 **Retrievers:** `bm25`, `spladepp`, `spladev3` (sparse); `bge`, `e5`, `dpr`, `contriever`,
@@ -51,7 +51,9 @@ experiments/
 ├── training/                 train_belief_model.py (the eight training stages)
 └── configs/                  YAML defaults of every script
 scripts/                      Slurm wrappers (run_*.sh)
-data/                         belief banks, training datasets
+data/                         belief banks ({dataset}/belief_bank, training_datasets/belief_bank), the training
+                              datasets (training_datasets/; build files in training_datasets_raw/), and copies of
+                              TRQA's release (trqa_raw/) and of trqa_test without its corpus and indices (trqa_test/)
 ```
 
 ## Installation
@@ -72,8 +74,14 @@ Inference and training both read the datasets and indices built here.
 ### Download datasets
 
 ```bash
-# trqa  (subset: wiki1 | wiki2 | ecommerce)
+# trqa  (subset: wiki1 | wiki2 | ecommerce): the release into DATA_ROOT/trqa_raw, the corpus into
+# DATA_ROOT/trqa_test/corpus; then build trqa_test (queries, qrels, annotations per subset) from trqa_raw.
+# The intermediate info files (queries_{subset}_{split}_intermediate_info.jsonl) are not part of the download:
+# copy them into trqa_raw/queries by hand (the downloader names each missing one; copies are in the repo's
+# data/trqa_raw/queries). --out-dir / --corpus-dir move the release and the corpus. A subset whose corpus is not
+# on disk gets queries and qrels only (no annotations; the ecommerce corpus is not available yet).
 python src/indexing_corpus_dataset/download/download_datasets.py trqa --subset wiki1
+python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py
 
 # neuclir  (subset: news | technical; 2024 news also writes report nuggets)
 python src/indexing_corpus_dataset/download/download_datasets.py neuclir --year 2024 --subset news
@@ -85,14 +93,23 @@ python src/indexing_corpus_dataset/download/download_datasets.py ragtime
 python src/indexing_corpus_dataset/download/download_datasets.py browsecomp_plus --skip-queries-qrels
 ```
 
-Canonical layout written under `$DRA_DATA_ROOT/<dataset>/`:
+Canonical layout written under `$DRA_DATA_ROOT/<dataset>/` (`src/indexing_corpus_dataset/shared/layout.py`):
 
 ```
 queries/queries_{split}.jsonl     {"id","text","answer"?}
 qrels/qrels_{split}.txt           TREC: qid 0 docid rel
 nuggets/nuggets_{split}.jsonl     {"id","nuggets":[{"id","question","answers","importance","support_docs"}]}
 corpus/{name}.jsonl               {"id","contents"}
+indices/                          the indices built from the corpus
 ```
+
+Exceptions: `trqa_raw/` holds TRQA's release as downloaded (`queries_{subset}_{test|validation}.jsonl`, their
+`_intermediate_info.jsonl`, `qrels_{subset}_{test|validation}.txt`), the input of the TRQA builds only;
+`trqa_test/` uses the subset as the split and adds `annotations/annotations_{subset}.jsonl`; `wiki_web/` holds
+`corpus/corpus_wiki_web.jsonl` (InfoSeek's wiki-25-512, then WebShaper's web gold pages) and its indices, the
+corpus of infoseek_hard, frames and webshaper, whose queries and qrels are in the repo's
+`data/training_datasets/` (see [training](experiments/training/README.md)); trqa_wiki12_val and
+trqa_ecommerce_val search trqa_test's corpus.
 
 ### Build an index
 
@@ -103,7 +120,12 @@ python -m indexing_corpus_dataset.indexing.index_builder \
 ```
 
 On Slurm: `sbatch scripts/run_index_builder.sh` (sets per-retriever arguments automatically). Build defaults live in
-`experiments/configs/index_build.yaml`.
+`experiments/configs/index_build.yaml`. `--dataset infoseek_hard` (or frames, webshaper) builds the index of
+corpus_wiki_web in `DATA_ROOT/wiki_web/indices` (about 115 GB for qwen3_emb_4b Flat). The index builder has no
+incremental mode: any change of the corpus rows means encoding every row again, and the dense retriever stops when
+the index rows and the corpus rows differ. corpus_wiki_web is therefore not rewritten by default when WebShaper's
+web pages change: webshaper's data_prepare warns that it is behind corpus_web, and `web.write_corpus: true` in the
+data section of the training config rewrites it.
 
 To test a build, a small smoke index over gold and distractor passages checks entity recall:
 

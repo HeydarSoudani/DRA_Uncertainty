@@ -13,27 +13,32 @@ one finished query of a run with a judged answer and gold beliefs:
   (``eval/generation/accuracy.jsonl``; a query without a verdict, or whose
   judge failed, is not an episode);
 * its gold beliefs (``read_gold_rows``), banked by stage teacher
-  (``teacher.run.bank_teacher_beliefs``): the teacher's init beliefs
-  where they come from the question (infoseek_hard, webshaper:
-  multi-clue, as BrowseComp-Plus), the gold beliefs made from the
-  dataset's rows with the teacher's texts where they are the annotation's
-  (trqa_val, as TRQA's at inference);
+  (``teacher.run.bank_teacher_beliefs``): made from the dataset's
+  annotation with the teacher's texts (``init.fact_gold``, ``init.trqa_gold``),
+  as trqa_test's at inference (the TRQA datasets: their members;
+  infoseek_hard, frames, webshaper: their facts); no training dataset has
+  gold beliefs from the question;
 * the run's settings the belief model needs: corpus, retriever (the
   document shape), the passage cut.
 
 The documents' text is read from the run's corpus by id (``DocumentStore``),
 as the belief stage reads it.
+
+A training dataset not built yet (no queries file, e.g. trqa_ecommerce_val
+before its corpus is added) is skipped by every stage with a warning
+(``built_datasets``).
 """
 
+import functools
 import json
 import logging
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from indexing_corpus_dataset.shared.layout import (
-    ALL_SPLIT, DATASET_SPECS, GOLD_BELIEFS, QUESTION_GOLD, belief_bank_path, build_dataset_dir_name, extraction_kind,
+    ALL_SPLIT, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path, build_dataset_dir_name,
     gold_beliefs_path,
 )
 from utils.io import iter_jsonl
@@ -58,7 +63,7 @@ class Episode:
     saved: Any
     # Correctness of the agent's final answer.
     y: bool
-    # Gold beliefs: [{id, text, kind, ...}] (the dataset row's or the teacher's banked ones).
+    # Gold beliefs: [{id, text, kind, ...}] (the teacher's banked ones, made from the dataset's annotation).
     gold_beliefs: List[Dict[str, Any]]
     corpus_path: str
     retriever_name: str
@@ -69,6 +74,30 @@ class Episode:
     @property
     def key(self) -> str:
         return f"{self.dataset}/{self.split}/{self.policy_model}/{self.qid}"
+
+
+def dataset_built(dataset: str) -> bool:
+    """*dataset* has its queries file (stage data_relevance wrote it)."""
+    return gold_beliefs_path(dataset).exists()
+
+
+def not_built_message(dataset: str) -> str:
+    return f"{dataset}: not built yet (no {gold_beliefs_path(dataset)}); skipped"
+
+
+def built_datasets(datasets: List[str], tag: str, warnings: Optional[List[str]] = None) -> List[str]:
+    """The datasets of *datasets* that are built; each other one is
+    printed as a warning (and added to *warnings*)."""
+    out = []
+    for dataset in datasets:
+        if dataset_built(dataset):
+            out.append(dataset)
+            continue
+        message = not_built_message(dataset)
+        print(f"{tag} WARNING {message}")
+        if warnings is not None:
+            warnings.append(message)
+    return out
 
 
 def find_run(output_root: Path, dataset: str, split: str, retriever: str, policy_model: str) -> Optional[Path]:
@@ -102,34 +131,37 @@ def read_accuracy(run_dir: Path) -> Dict[str, Optional[bool]]:
     return out
 
 
-def teacher_bank(dataset: str, teacher: str):
-    """The bank of *dataset*'s gold beliefs as the belief stage of
+def teacher_bank(dataset: str, teacher: str, kind: str = GOLD_BELIEFS):
+    """The bank of *dataset*'s beliefs of *kind* as the belief stage of
     ``--belief-model {teacher}`` banks them (``build_belief_source``), read
-    only: the teacher's init beliefs of a dataset whose beliefs come from
-    the question (model, shape, cap and prompt in the key); else the gold
-    beliefs made from the dataset's rows with the teacher's texts
-    (``init.trqa_gold.DatasetGoldBeliefs``: writer and prompt in the key)."""
-    from belief_model_component import BankedBeliefSource, LLMBeliefSource, bank_model_id
-    from belief_model_component.init.trqa_gold import DatasetGoldBeliefs
+    only.  Silver: the extractor's (the teacher's init on the question;
+    model, shape, cap and prompt in the key).  Gold: those made from the
+    dataset's annotation with the teacher's texts
+    (``init.factory.dataset_gold_beliefs``: its producer sets the key)."""
+    from belief_model_component import BankedBeliefSource, LLMBeliefSource, bank_model_id, dataset_gold_beliefs
     from utils.models import BELIEF_MODEL_TO_LLM
 
     spec = DATASET_SPECS[dataset]
     model_id = bank_model_id(BELIEF_MODEL_TO_LLM[teacher])
-    if spec.gold_beliefs == QUESTION_GOLD:
+    if kind == SILVER_BELIEFS:
         extractor = LLMBeliefSource(llm_client=None, max_beliefs=spec.max_beliefs, model_name=model_id,
-                                    query_shape=spec.query_shape, kind=extraction_kind(dataset))
-        return BankedBeliefSource(extractor, belief_bank_path(dataset, ALL_SPLIT))
-    return BankedBeliefSource(DatasetGoldBeliefs(dataset, writer=model_id),
+                                    query_shape=spec.query_shape, kind=kind)
+        return BankedBeliefSource(extractor, belief_bank_path(dataset, ALL_SPLIT, kind))
+    if kind != GOLD_BELIEFS:
+        raise ValueError(f"{dataset} has no {kind} beliefs")
+    return BankedBeliefSource(dataset_gold_beliefs(dataset, writer=model_id),
                               belief_bank_path(dataset, ALL_SPLIT, GOLD_BELIEFS))
 
 
-def read_gold_rows(dataset: str, teacher: Optional[str]) -> Dict[str, Dict[str, Any]]:
+@functools.lru_cache(maxsize=None)
+def read_gold_rows(dataset: str, teacher: Optional[str], kind: str = GOLD_BELIEFS) -> Dict[str, Dict[str, Any]]:
     """``{qid: row}`` of the dataset's rows (the queries file) with usable
-    gold beliefs in ``beliefs`` (id, text, kind): the *teacher*'s banked
-    ones (``teacher_bank``); a query not banked yet, or without gold
-    beliefs (FRAMES), is left out.  *teacher* None (stage generate's
-    statistics, before stage teacher): every row, its ``beliefs`` empty."""
-    bank = teacher_bank(dataset, teacher) if teacher is not None else None
+    beliefs of *kind* in ``beliefs`` (id, text, kind): the *teacher*'s
+    banked ones (``teacher_bank``); a query not banked yet, or without
+    them, is left out.  *teacher* None (stage generate's statistics,
+    before stage teacher): every row, its ``beliefs`` empty.  Read once
+    per process (cached): the callers do not change the rows."""
+    bank = teacher_bank(dataset, teacher, kind) if teacher is not None else None
     rows = {}
     for row in iter_jsonl(gold_beliefs_path(dataset)):
         qid = str(row["id"])
@@ -143,9 +175,10 @@ def read_gold_rows(dataset: str, teacher: Optional[str]) -> Dict[str, Dict[str, 
 
 
 def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str,
-                      gold_rows: Dict[str, Dict[str, Any]], counts: Optional[Dict[str, int]] = None) -> List[Episode]:
+                      gold_rows: Dict[str, Dict[str, Any]], counts: Optional[Dict[str, int]] = None,
+                      qids: Optional[Set[str]] = None) -> List[Episode]:
     """The episodes of one run (see the module docstring); *counts* gets
-    the queries left out, by reason."""
+    the queries left out, by reason; *qids*: only these queries (None: all)."""
     from belief_model_component import read_saved_query
 
     counts = counts if counts is not None else {}
@@ -164,6 +197,8 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
     finished = scan_queries(run_dir)[0]
     episodes = []
     for qid in sorted(finished):
+        if qids is not None and qid not in qids:
+            continue
         y = accuracy.get(qid)
         if y is None:
             drop("no_verdict")
@@ -190,20 +225,28 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
 
 
 def load_episodes(output_root: Path, datasets: List[str], split: str, policy_models: List[str], retriever: str,
-                  teacher: str, tag: str = "") -> List[Episode]:
-    """The episodes of *split* over every dataset and agent (missing runs
-    are reported and skipped); *teacher*: whose banked beliefs are the gold
-    of a dataset whose beliefs come from the question (``read_gold_rows``)."""
+                  teacher: str, tag: str = "", wanted: Optional[Set[str]] = None) -> List[Episode]:
+    """The episodes of *split* over every dataset and agent (datasets not
+    built and missing runs are reported and skipped); *teacher*: whose
+    banked gold beliefs they take (``read_gold_rows``); *wanted*: only the
+    episodes of these keys (``Episode.key``; None: all)."""
     out: List[Episode] = []
     for dataset in datasets:
+        if not dataset_built(dataset):
+            print(f"{tag} WARNING {not_built_message(dataset)}")
+            continue
         gold_rows = read_gold_rows(dataset, teacher)
         for policy in policy_models:
+            prefix = f"{dataset}/{split}/{policy}/"
+            qids = None if wanted is None else {k[len(prefix):] for k in wanted if k.startswith(prefix)}
+            if qids is not None and not qids:
+                continue
             run_dir = find_run(output_root, dataset, split, retriever, policy)
             if run_dir is None:
                 print(f"{tag} {dataset}/{split}/{policy}: no run (stage generate not run)")
                 continue
             counts: Dict[str, int] = {}
-            episodes = load_run_episodes(run_dir, dataset, split, policy, gold_rows, counts)
+            episodes = load_run_episodes(run_dir, dataset, split, policy, gold_rows, counts, qids)
             print(f"{tag} {dataset}/{split}/{policy}: {len(episodes)} episodes"
                   + (f" (left out: {counts})" if counts else ""))
             out.extend(episodes)
