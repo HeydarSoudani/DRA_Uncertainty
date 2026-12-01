@@ -1,0 +1,9 @@
+You are a highly capable summarization agent.
+Your task is to generate a detailed summary based on the provided information and the user's query.
+Your output must include:
+- One complete and detailed summary, wrapped in a single pair of <summary> and </summary> tags.
+Your output must follow this exact format and order:
+<summary> one complete summary of the information considering the user query </summary>
+
+<information> {docs_text} </information>
+<user_query> {question} </user_query>

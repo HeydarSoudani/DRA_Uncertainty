@@ -81,6 +81,9 @@ class UQContext:
         verbose:        Print each query's output.
         options:        The method-specific CLI settings (e.g. the belief
                         model's ``belief_source`` and ``max_beliefs``).
+        index_dir:      The run's index directory (``--index-dir``, resolved
+                        from the dataset): a method that searches again
+                        rebuilds the run's retriever over it.
     """
     dataset: str
     split: str
@@ -94,6 +97,7 @@ class UQContext:
     workers: int = 1
     verbose: bool = False
     options: Dict[str, Any] = field(default_factory=dict)
+    index_dir: Optional[str] = None
 
 
 @dataclass

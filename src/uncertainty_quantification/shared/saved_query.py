@@ -52,14 +52,16 @@ class SearchCall:
 @dataclass
 class SearchIteration:
     """One search iteration of a saved trajectory: its queries, documents
-    and turn (``agent_turn_text``), its calls one by one, and the turn's
-    whole reasoning (``full_reasoning``; "" for ``NO_TURN_AGENTS``)."""
+    and turn (``agent_turn_text``), its calls one by one, the turn's whole
+    reasoning (``full_reasoning``; "" for ``NO_TURN_AGENTS``) and the output
+    tokens its lines record (``tokens``; 0 when none)."""
     agent_iteration: int
     subqueries: List[str]
     doc_ids: List[str]
     agent_turn: Optional[str]
     calls: List[SearchCall] = field(default_factory=list)
     reasoning: str = ""
+    output_tokens: int = 0
 
 
 @dataclass
@@ -121,6 +123,7 @@ def read_saved_query(run_dir: Path, qid: str, policy_model: str) -> Optional[Sav
             calls=[SearchCall(query=line.get("search_query") or line.get("query") or "",
                               doc_ids=list(line.get("seen_docs") or [])) for line in group],
             reasoning=full_reasoning([line.get("think") for line in group]) if reads_turn else "",
+            output_tokens=sum(int((line.get("tokens") or {}).get("output_tokens") or 0) for line in group),
         ))
     return SavedQuery(
         qid=qid, question=meta["question"], iterations=iterations,

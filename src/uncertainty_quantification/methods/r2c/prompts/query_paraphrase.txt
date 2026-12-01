@@ -1,0 +1,3 @@
+You are an expert in information retrieval.Given an original search query, generate {n} semantically diverse and effective paraphrased search queries that capture the same intent but use different wording or structure.These paraphrased queries should be suitable for improving search engine results by covering various phrasings a user might employ.Do not add extra information in the new queries.
+
+Here are some examples:

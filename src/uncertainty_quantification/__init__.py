@@ -10,7 +10,8 @@ Layout:
     shared/       what every method reads: a query's saved run, the agent's turns,
                   and what the trajectory baselines share (``shared.baseline``:
                   their base class, input and LLM client; ``shared.tool_steps``:
-                  the trajectory as DoG's code records it)
+                  the trajectory as DoG's code records it; ``shared.resampling``:
+                  the sampling methods' new runs of the agent and their agreement)
     methods/      one package per method:
         belief_model/   the belief model (a belief state over the query's
                         beliefs, updated per search iteration, and a final score)
@@ -35,6 +36,13 @@ Layout:
                         coherence per step, top-k + max risk (ported from
                         sinatayebati/agent-tracer; tuned out of fold in the
                         evaluation, as DoG App. K.4 tunes it)
+        self_consistency/     the sampling-based methods (ported from R2C's
+        reasoning_consistency/  code, HeydarSoudani/R2C): N new runs of the
+        rrr_consistency/      run's agent from the question, from a random
+        r2c/                  search iteration, after the whole trajectory
+                        (answer turn only), or after one of R2C's actions on
+                        a random search iteration; the share of answers
+                        equivalent to the agent's (``shared.resampling``)
 
 Adding a method: a package under ``methods/`` with a ``UQMethod`` subclass
 (``method.py``), listed in :data:`UQ_METHODS`.  This module and the method
@@ -49,6 +57,10 @@ from .methods.crg.method import CrgUQ
 from .methods.dog.method import DogUQ
 from .methods.hedging.method import HedgingUQ
 from .methods.p_true.method import PTrueUQ
+from .methods.r2c.method import R2CUQ
+from .methods.reasoning_consistency.method import ReasoningConsistencyUQ
+from .methods.rrr_consistency.method import RrrConsistencyUQ
+from .methods.self_consistency.method import SelfConsistencyUQ
 from .methods.sufficient_context.method import SufficientContextUQ
 from .methods.tracer.method import TracerUQ
 from .methods.verb_1s.method import Verb1SUQ
@@ -56,7 +68,9 @@ from .methods.verbalized_confidence.method import VerbalizedConfidenceUQ
 
 #: Every method, by its ``--uq-method`` name.
 UQ_METHODS: Dict[str, Type[UQMethod]] = {cls.name: cls for cls in (BeliefModelUQ, VerbalizedConfidenceUQ, PTrueUQ, Verb1SUQ, HedgingUQ,
-                                                                   DogUQ, CrgUQ, SufficientContextUQ, TracerUQ)}
+                                                                   DogUQ, CrgUQ, SufficientContextUQ, TracerUQ,
+                                                                   SelfConsistencyUQ, ReasoningConsistencyUQ,
+                                                                   RrrConsistencyUQ, R2CUQ)}
 
 
 def method_class(name: str) -> Type[UQMethod]:

@@ -62,12 +62,21 @@ The stages:
 | `all` | `generate`, then `uq`, then the evaluation of everything |
 
 The agent runs once; any number of uncertainty methods (and LLMs of a method) can then run over the same
-trajectories. The uq stage needs no agent, retriever or GPU: it reads each search iteration's queries, the ids of the
+trajectories. The uq stage needs no agent, retriever or GPU (except the sampling methods below): it reads each search iteration's queries, the ids of the
 documents the agent was shown and the agent's turn from `trajectory/{qid}.jsonl`, reads the documents' text from the
 corpus by id for a method that reads them (this call's corpus of the run's dataset and split; `CorpusLookup`, shaped
 as the run's retriever returns a document), and the answer as the agent returned it (`agent_generation` in the
 trajectory's meta line; read by `src/uncertainty_quantification/shared/saved_query.py`, run by
 `src/pipeline/uq_stage.py`). A method therefore reads what the agent read inside its loop.
+
+The sampling methods (`self_consistency`, `reasoning_consistency`, `rrr_consistency`, `r2c`; ported from R2C's
+code, `src/uncertainty_quantification/shared/resampling.py`) run the run's agent again, 5 times per query: from the
+question, from a random search iteration of the saved trajectory, after the whole trajectory without tools (answer
+turn only), or after one of R2C's actions on a random search iteration. The generation is not touched: its answer is
+the one scored, by the share of the 5 new answers an LLM judge (`--uq-model`) finds equivalent to it. These methods
+need what the generate stage needs for its agent and searcher: an API agent that continues from a prefix (`oss_20b`,
+`oss_120b`, `glm` on OpenRouter), the run's retriever and index (the same `--retriever`, `--dataset` and
+`--index-dir`; a dense retriever encodes on a GPU when one is visible) and the agent's API key.
 
 ```bash
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage generate --limit 3
@@ -400,7 +409,7 @@ columns of `per_query.csv` prefixed `{run}/` and their section (update issues) t
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
 | trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached | all |
-| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], Brier, `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default). Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER (tuned, CV) | QA |
+| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], Brier, `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER (tuned, CV) | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
 | cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM | all |
 | belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |

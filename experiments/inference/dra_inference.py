@@ -38,8 +38,11 @@ Stages (--stage):
                UQ_METHODS) over the finished trajectories without a file of
                their own, each in its folder uq/{run}/ (run: {method}/{model}
                for a method calling the LLM --uq-model, {method} for one
-               calling none; pipeline.uq_stage: no agent, no retrieval;
-               document text from the corpus by id), then evaluate those runs
+               calling none; pipeline.uq_stage: document text from the
+               corpus by id; no agent and no retrieval, except the sampling
+               methods self_consistency, reasoning_consistency,
+               rrr_consistency and r2c, which run the run's agent again
+               from saved prefixes with the run's retriever), then evaluate those runs
                and add them to the run's evaluation files.  One generation,
                many uq runs: each has its own folder and its own rows; other
                settings of a run replace that run's files only.
@@ -167,7 +170,9 @@ def main():
 
     # Workers and GPUs of the generate stage, set below when there are
     # queries to generate: the uq and eval stages use no GPU (they run on a
-    # CPU machine), so nothing here touches torch or CUDA for them.
+    # CPU machine), so nothing here touches torch or CUDA for them (the
+    # sampling uq methods load the run's retriever themselves, on a GPU
+    # when one is visible: shared.resampling).
     workers = 1
     gpu_ids = None
     total_gpus_on_machine = 0
@@ -273,7 +278,7 @@ def parse_args():
     )
 
     # ── Stage ───────────────────────────────────────────────────────────────
-    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories without a file of their own (uq/{run}/{qid}.jsonl, and .md for a method writing a readable view; one folder per run: {method}/{model} or {method}; no agent and no retrieval: the documents' text is read from the corpus by id), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
+    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories without a file of their own (uq/{run}/{qid}.jsonl, and .md for a method writing a readable view; one folder per run: {method}/{model} or {method}; the documents' text is read from the corpus by id; no agent and no retrieval, except the sampling methods self_consistency, reasoning_consistency, rrr_consistency and r2c, which run the run's agent again from saved prefixes with the run's retriever, loaded on a GPU when one is visible), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
     parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="Path to the YAML file holding the mostly-fixed pipeline variables. Any value in it can be overridden by passing the matching --flag on the CLI.")
     # ── Generation (the uq and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")

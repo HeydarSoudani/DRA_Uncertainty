@@ -4,7 +4,8 @@ agent's turns and answer) and the agent's turn text (``agent_turn``); what
 the post-hoc baselines read: the trajectory as DoG's code records it
 (``tool_steps``), the agent's committed answer (``agent_answer``), their
 method class, input and LLM client (``baseline``) and their prompt files
-(``prompts``)."""
+(``prompts``); what the sampling methods share: new runs of the run's agent
+(``resampling``) and the agreement of their answers (``answer_equivalence``)."""
 
 from .agent_answer import answer_candidates, committed_answer
 from .agent_turn import (FINAL_ANSWER_HEADER, agent_turn_text, answer_reasoning, answer_turn, full_answer_reasoning,

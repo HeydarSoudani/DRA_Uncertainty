@@ -60,6 +60,7 @@ class OSS_Agent(BasicAgent):
     """GPT-OSS deep research agent using the OpenAI Responses API."""
 
     AGENT_NAME = "OSS"
+    SUPPORTS_PREFIX = True
 
     def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5, model_url: Optional[str] = None, model_name: str = "openai/gpt-oss-20b", max_output_tokens: int = 20000, reasoning_effort: str = "high", verbose: bool = True, api_key: Optional[str] = None, task: str = "qa") -> None:
         super().__init__(llm_client, retriever, max_iteration, seen_top_k)
@@ -102,10 +103,17 @@ class OSS_Agent(BasicAgent):
 
     # ── Main inference loop ───────────────────────────────────────────────────
 
-    def inference( self, query: str, generation_temp: float = 0.7 ) -> Tuple[List[Dict[str, Any]], str, int]:
+    def inference( self, query: str, generation_temp: float = 0.7, prefix: Optional[List[Any]] = None,
+                   answer_only: bool = False ) -> Tuple[List[Dict[str, Any]], str, int]:
         """OSS Responses API inference loop.
 
         Faithful port of run_conversation_with_tools() from oss_client.py.
+
+        *prefix* and *answer_only* are for ``run_from_prefix`` only (the uq
+        stage's sampling methods; the generate stage passes neither, and
+        then nothing below differs): the run starts after the prefix's turns
+        (``_replay_prefix``), and with *answer_only* the requests carry no
+        tool, a tool call the model makes anyway ending the loop.
 
         Returns:
             reasoning_path  : list of per-step dicts (pipeline-compatible)
@@ -139,6 +147,8 @@ class OSS_Agent(BasicAgent):
         }
         if cfg.extra_body:
             initial_request["extra_body"] = cfg.extra_body
+        if answer_only:
+            del initial_request["tools"]
 
         reasoning_path: List[Dict[str, Any]] = []
         prediction = ""
@@ -148,6 +158,9 @@ class OSS_Agent(BasicAgent):
         self._reasoning_only_retries = 0
         iteration = 1
         _last_completed_iter = 0
+        if prefix:
+            _last_completed_iter = self._replay_prefix(messages, prefix, reasoning_path)
+            iteration = _last_completed_iter + 1
         while iteration <= self.max_iteration:
             try:
                 request = initial_request.copy()
@@ -195,6 +208,11 @@ class OSS_Agent(BasicAgent):
                     for item in response_dict["output"]
                 )
             ):
+                # Without tools (answer_only) the model has no tool to be
+                # pointed to: the forced final answer below instead.
+                if answer_only:
+                    _last_completed_iter = iteration
+                    break
                 self._reasoning_only_retries += 1
                 error = response_dict.get("error") or {}
                 last_reasoning = " ".join(
@@ -277,6 +295,14 @@ class OSS_Agent(BasicAgent):
                     "component_doc_ids": [],
                 })
                 prediction = cur_text
+
+            # Without tools (answer_only) the run never searches: a call the
+            # model makes anyway is dropped with its response and the loop
+            # ends (the forced final answer below when no text came).
+            if answer_only and function_calls:
+                del messages[len(messages) - len(response_dict["output"]):]
+                _last_completed_iter = iteration
+                break
 
             # Terminate if no function calls and last output is a message
             if not function_calls:

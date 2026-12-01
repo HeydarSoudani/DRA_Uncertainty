@@ -108,7 +108,7 @@ def save_uq_file(run_dir: Union[str, Path], run: str, query_id: str, question: s
 
 #: Text fields no evaluation reads (dropped by ``load_uq_files``, which
 #: keeps every query of a run in memory).
-_TEXT_KEYS = ("agent_turn", "reply", "references")
+_TEXT_KEYS = ("agent_turn", "reply", "references", "trajectory", "perturbation")
 
 UQFile = Tuple[Optional[Dict], List[Dict], Optional[Dict]]
 

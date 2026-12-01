@@ -1,8 +1,9 @@
 """Base class for retrieval agents."""
 
+import json
 import logging
 import traceback
-from typing import Callable, Dict, List, Any, Optional, Union
+from typing import Callable, Dict, Iterable, List, Any, Optional, Union
 
 from reasoner_component import REASONING_FALLBACK_PREFIX, BaseGenerator
 from searcher_component import normalize_retrieval_response
@@ -607,6 +608,106 @@ class BasicAgent(AgentVerboseMixin):
     def cleanup(self):
         """Release any resources held by the agent."""
         pass
+
+    # ------------------------------------------------------------------
+    # Continuing from a prefix (the uq stage's sampling methods only)
+    # ------------------------------------------------------------------
+
+    #: ``inference`` takes ``prefix`` and ``answer_only`` (the tool-calling
+    #: agents that implement :meth:`_replay_prefix`'s messages: GLM, OSS).
+    SUPPORTS_PREFIX: bool = False
+
+    def run_from_prefix(self, query_text: str, prefix: Iterable[Any] = (), answer_only: bool = False) -> Dict[str, Any]:
+        """One run of the agent on *query_text* that starts after *prefix*
+        (``deep_research_agents.shared.prefix.PrefixTurn``: search iterations
+        taken as the agent's own, with no LLM call and no search) and goes on
+        as a live run does.  *answer_only*: the agent's next turns have no
+        tool, so it answers from what the prefix showed.
+
+        Only the uncertainty methods that sample new runs call it (the
+        generate stage calls ``run_single``, whose path this never touches).
+        Nothing is logged to disk.  An API error inside the loop ends it in
+        the agent's forced final answer, as in a live run ("" or "No answer
+        found." when that fails too); any other exception propagates.
+
+        Returns ``{"generation", "trajectory", "num_iterations",
+        "token_usage"}``; the replayed steps are in the trajectory, marked
+        ``"replayed": True``.
+        """
+        if not self.SUPPORTS_PREFIX:
+            raise NotImplementedError(f"{type(self).__name__} does not continue from a prefix")
+        self._status_callback = None
+        self._traj_logger = None
+        self._search_steps = 0
+        meter = self._token_meter()
+        start = meter.snapshot() if meter is not None else None
+        if meter is not None:
+            meter.since_last_step()
+        reasoning_path, prediction, num_iterations = self.inference(
+            query_text, prefix=list(prefix), answer_only=answer_only)
+        return {
+            "generation": str(prediction) if prediction else "",
+            "trajectory": reasoning_path,
+            "num_iterations": num_iterations,
+            "token_usage": self._token_usage_delta(start),
+        }
+
+    def _replayed_reasoning_key(self) -> str:
+        """The assistant message field of a replayed turn's reasoning (Chat
+        Completions): ``reasoning`` on OpenRouter, ``reasoning_content`` on
+        vLLM, as each returns it."""
+        return "reasoning" if "openrouter.ai" in (getattr(self, "model_url", "") or "") else "reasoning_content"
+
+    def _replay_prefix(self, messages: List[Any], prefix: List[Any], reasoning_path: List[Dict[str, Any]]) -> int:
+        """Append the turns of *prefix* to *messages* as the agent's own
+        (its reasoning and search calls, then each call's output formatted by
+        ``_format_search_results``, as a live iteration appends them) and
+        record their steps in *reasoning_path* (``_record_iteration``,
+        ``"replayed": True``); returns the iteration number of the last turn
+        (0 for an empty prefix).  A turn's number is its ``iteration``, or
+        the one after the previous turn."""
+        cfg = self.inference_config
+        iteration = 0
+        for turn in prefix:
+            iteration = turn.iteration if turn.iteration is not None and turn.iteration > iteration else iteration + 1
+            calls = list(turn.calls)
+            call_ids = [f"call_replay_{iteration}_{j}" for j in range(len(calls))]
+            arguments = [json.dumps({"query": c.query}) for c in calls]
+            if cfg.api_type == "responses_api":
+                if turn.reasoning:
+                    messages.append({"type": "reasoning", "id": f"rs_replay_{iteration}", "summary": [],
+                                     "content": [{"type": "reasoning_text", "text": turn.reasoning}]})
+                for j, call_id in enumerate(call_ids):
+                    messages.append({"type": "function_call", "id": f"fc_replay_{iteration}_{j}", "call_id": call_id,
+                                     "name": "search", "arguments": arguments[j], "status": "completed"})
+            else:
+                message: Dict[str, Any] = {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{"id": call_id, "type": "function",
+                                    "function": {"name": "search", "arguments": arguments[j]}}
+                                   for j, call_id in enumerate(call_ids)],
+                }
+                if turn.reasoning:
+                    message[self._replayed_reasoning_key()] = turn.reasoning
+                messages.append(message)
+            for call_id, call in zip(call_ids, calls):
+                messages.append(self._build_tool_response_message(call_id, self._format_search_results(call.docs)))
+            sub = len(calls) > 1
+            steps = [{
+                "action_type": "search",
+                "think": turn.reasoning if j == 0 else "",
+                "search_query": call.query,
+                "docs": call.docs,
+                "all_docs": call.docs,
+                "component_doc_ids": [d.get("doc_id", "") for d in call.docs[: self.seen_top_k]],
+                "iteration": iteration,
+                "sub_iter": j if sub else None,
+                "tokens": None,
+                "replayed": True,
+            } for j, call in enumerate(calls)]
+            self._record_iteration(reasoning_path, steps, [c.query for c in calls],
+                                   [d for c in calls for d in c.docs[: self.seen_top_k]], iteration)
+        return iteration
 
     # ------------------------------------------------------------------
     # Helpers used by subclasses

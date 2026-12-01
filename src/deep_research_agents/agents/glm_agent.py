@@ -88,6 +88,7 @@ class GLM_Agent(BasicAgent):
     """GLM deep research agent using the OpenAI Chat Completions API."""
 
     AGENT_NAME = "GLM"
+    SUPPORTS_PREFIX = True
 
     def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5, model_url: Optional[str] = None, model_name: str = "zai-org/GLM-4.7-Flash", max_output_tokens: int = 20000, system_prompt: Optional[str] = None, verbose: bool = True, api_key: Optional[str] = None, task: str = "qa", **kwargs) -> None:
         super().__init__(llm_client, retriever, max_iteration, seen_top_k)
@@ -168,12 +169,20 @@ class GLM_Agent(BasicAgent):
 
     # ── Main inference loop ───────────────────────────────────────────────────
 
-    def inference(self, query: str, generation_temp: float = 0.7) -> Tuple[List[Dict[str, Any]], str, int]:
+    def inference(self, query: str, generation_temp: float = 0.7, prefix: Optional[List[Any]] = None,
+                  answer_only: bool = False) -> Tuple[List[Dict[str, Any]], str, int]:
         """GLM Chat Completions inference loop.
 
         Faithful to AgentIR/evaluation/search_agent/glm_client.py
         (run_conversation_with_tools), using vLLM's Chat Completions API
         with tool calling (--tool-call-parser glm47).
+
+        *prefix* and *answer_only* are for ``run_from_prefix`` only (the uq
+        stage's sampling methods; the generate stage passes neither, and
+        then nothing below differs): the run starts after the prefix's turns
+        (``_replay_prefix``; their output tokens count in the run's output
+        budget), and with *answer_only* the requests carry no tool, a tool
+        call the model makes anyway ending the loop.
 
         Returns:
             reasoning_path  : list of per-step dicts (pipeline-compatible)
@@ -190,7 +199,9 @@ class GLM_Agent(BasicAgent):
             {"role": "system", "content": cfg.system_prompt},
             {"role": "user", "content": formatted_query},
         ]
-        tools = self._get_tool_definitions()
+        tools = [] if answer_only else self._get_tool_definitions()
+        # The tools of every request (none without tools: answer_only).
+        tool_kwargs: Dict[str, Any] = {"tools": tools} if tools else {}
 
         reasoning_path: List[Dict[str, Any]] = []
         prediction = ""
@@ -200,6 +211,9 @@ class GLM_Agent(BasicAgent):
 
         self._reasoning_only_retries = 0
         iteration = 1
+        if prefix:
+            iteration = self._replay_prefix(messages, prefix, reasoning_path) + 1
+            self._cumulative_output_tokens = sum(turn.output_tokens for turn in prefix)
         while iteration <= self.max_iteration:
             remaining_tokens = min(self.max_output_tokens - self._cumulative_output_tokens, self._max_tokens_per_call)
             if remaining_tokens <= 0:
@@ -231,7 +245,7 @@ class GLM_Agent(BasicAgent):
                 response = client.chat.completions.create(
                     model=cfg.model_name,
                     messages=messages,
-                    tools=tools,
+                    **tool_kwargs,
                     max_tokens=remaining_tokens,
                     **self._chat_sampling_kwargs(),
                 )
@@ -340,6 +354,13 @@ class GLM_Agent(BasicAgent):
                     "component_doc_ids": [],
                 })
                 prediction = cur_text
+
+            # Without tools (answer_only) the run never searches: a call the
+            # model makes anyway (in its reasoning text) is dropped with its
+            # message and the loop ends (the forced final answer below).
+            if answer_only and function_calls:
+                messages.pop()
+                break
 
             # Terminate if no function calls
             if not function_calls:

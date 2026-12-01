@@ -9,8 +9,11 @@ finished queries: it reads each query's saved run back
 iteration its queries, the documents it showed and the agent's turn, then
 the answer turn) and gives it to the method's scorer, with the documents'
 text read from the corpus by id (``CorpusLookup``, shaped as the run's
-retriever returns a document, ``shared.corpus_doc``; nothing is retrieved
-again) for a method that reads them.
+retriever returns a document, ``shared.corpus_doc``) for a method that
+reads them.  Nothing is retrieved again and no agent runs, except in the
+sampling methods (``uncertainty_quantification.shared.resampling``), which
+rebuild the run's agent and search tool and run the agent again from
+saved prefixes; the generation itself is never changed.
 
 :func:`run_uq` is the stage: per method its run (``UQMethod.run_name``:
 ``{method}/{model}`` or ``{method}``), its settings in ``run_config.json``
@@ -70,6 +73,7 @@ def run_uq(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
             uq_model_name=kwargs["uq_model_name"] if cls.uses_llm else None,
             workers=kwargs["uq_workers"], verbose=verbose,
             options=uq_options(kwargs),
+            index_dir=(kwargs.get("worker_config") or {}).get("index_dir"),
         )
         _run_method(plan, cls(ctx), saved)
 
