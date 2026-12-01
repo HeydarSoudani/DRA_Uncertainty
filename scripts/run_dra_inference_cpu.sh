@@ -26,15 +26,22 @@ POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react |
 STAGE=${STAGE:-uq}                 # uq | eval
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence,belief_model}  # uq stage: methods, comma-separated (src/uncertainty_quantification UQ_METHODS)
 UQ_WORKERS=${UQ_WORKERS:-4}        # uq stage: queries at once per method (threads, API calls only)
-UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b (OpenRouter); qwen3.5_4b runs on local vLLM: scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}/, the others are kept
+UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b (OpenRouter); qwen3.5_4b and the trained belief models run on local vLLM: scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}/, the others are kept
 LIMIT=${LIMIT:-100}                # uq stage only: trajectories left without a file per method; empty = all
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"
         --policy-model "$POLICY_MODEL" --quiet)
 
-if [[ "$STAGE" == "uq" && "$UQ_MODEL" == "qwen3.5_4b" ]]; then
-    echo "[run_dra_inference_cpu] uq model qwen3.5_4b is served by vLLM and needs a GPU: use scripts/run_dra_inference.sh" >&2
-    exit 1
+# A uq model served on local vLLM (qwen3.5_4b, the trained belief models
+# {student}_sft / _rl / _rl_own_init: a vllm/ id in utils.models.BELIEF_MODEL_TO_LLM)
+# needs a GPU; so do p_true (token logprobs: its local route, utils.models.LOGPROB_LLM)
+# and tracer (its embedder), which stop on a CPU node in their own checks.
+if [[ "$STAGE" == "uq" ]]; then
+    UQ_LLM=$(python -c "from utils.models import BELIEF_MODEL_TO_LLM as m; print(m.get('$UQ_MODEL', ''))")
+    if [[ "$UQ_LLM" == vllm/* ]]; then
+        echo "[run_dra_inference_cpu] uq model $UQ_MODEL ($UQ_LLM) is served by local vLLM and needs a GPU: use scripts/run_dra_inference.sh" >&2
+        exit 1
+    fi
 fi
 
 case "$STAGE" in

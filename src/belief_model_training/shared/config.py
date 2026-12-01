@@ -51,15 +51,15 @@ class SharedConfig:
     # Frozen agents whose trajectories are the episodes (stage generate runs them).
     policy_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
     retriever: str = "qwen3_emb_4b"
-    # Teacher belief model (a --belief-model short name of dra_inference):
+    # Teacher belief model (a --uq-model short name of dra_inference, run as --uq-method belief_model):
     # its replies on the sft and val splits are the SFT samples (--belief-teacher).
     belief_teacher: str = "qwen3.6_27b"
-    # The student: a local base --belief-model of dra_inference
+    # The student: a local base --uq-model of dra_inference
     # (utils.models.STUDENT_BELIEF_MODELS), the SFT start; its runs are
     # under BELIEF_TRAINING_ROOT/{student} and served as {student}_{run} (--belief-student).
     belief_student: str = "qwen3.5_4b"
     # The inference settings of the stages generate, teacher and evaluate
-    # (agent, retriever, belief stage); its ``output`` is where the runs are
+    # (agent, retriever, uq stage); its ``output`` is where the runs are
     # (null = OUTPUT_ROOT).
     inference_config: str = "experiments/configs/dra_inference.yaml"
     seed: int = 0
@@ -78,12 +78,12 @@ class GenerateConfig:
 
 
 @dataclass
-class BeliefStageConfig:
-    """Stages teacher and evaluate: dra_inference --stage belief over the
-    generated trajectories (teacher: on the sft and val splits; evaluate: the
-    belief model evaluated)."""
-    # Belief stage threads (dra_inference --belief-workers); null = the inference config's.
-    belief_workers: Optional[int] = None
+class UQStageConfig:
+    """Stages teacher and evaluate: dra_inference --stage uq --uq-method
+    belief_model over the generated trajectories (teacher: on the sft and
+    val splits; evaluate: the belief model evaluated)."""
+    # Queries the uq stage runs at once (dra_inference --uq-workers); null = uq_workers of the inference config.
+    uq_workers: Optional[int] = None
     quiet: bool = True
 
 
@@ -176,7 +176,7 @@ class RLConfig:
 SECTIONS = {
     "shared": SharedConfig,
     "generate": GenerateConfig,
-    "belief_stage": BeliefStageConfig,
+    "uq_stage": UQStageConfig,
     "filter": FilterConfig,
     "sft": SFTConfig,
     "rl": RLConfig,
@@ -189,7 +189,7 @@ DATA_SECTION = "data"
 class TrainingConfig:
     shared: SharedConfig = field(default_factory=SharedConfig)
     generate: GenerateConfig = field(default_factory=GenerateConfig)
-    belief_stage: BeliefStageConfig = field(default_factory=BeliefStageConfig)
+    uq_stage: UQStageConfig = field(default_factory=UQStageConfig)
     filter: FilterConfig = field(default_factory=FilterConfig)
     sft: SFTConfig = field(default_factory=SFTConfig)
     rl: RLConfig = field(default_factory=RLConfig)
@@ -239,7 +239,7 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     if unknown:
         raise ValueError(f"shared.policy_models: unknown agents {unknown}")
     if sh.belief_teacher not in BELIEF_MODEL_TO_LLM:
-        raise ValueError(f"shared.belief_teacher: {sh.belief_teacher!r} is no --belief-model name ({sorted(BELIEF_MODEL_TO_LLM)})")
+        raise ValueError(f"shared.belief_teacher: {sh.belief_teacher!r} is no --uq-model name of dra_inference ({sorted(BELIEF_MODEL_TO_LLM)})")
     if sh.belief_student not in STUDENT_BELIEF_MODELS:
         raise ValueError(f"shared.belief_student: {sh.belief_student!r} is no student ({list(STUDENT_BELIEF_MODELS)})")
     if cfg.rl.beliefs not in RL_BELIEFS:

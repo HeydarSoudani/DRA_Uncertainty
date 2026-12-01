@@ -1,25 +1,79 @@
 """dra_inference calls of the stages generate, teacher and evaluate: the inference pipeline itself, run
 as a child process with the training's settings as its flags (nothing of
-the pipeline is repeated here)."""
+the pipeline is repeated here).
+
+The stages teacher and evaluate run dra_inference's uq stage with one
+method only, the belief model (:data:`UQ_METHOD`): training trains the
+belief model, so no other uncertainty method runs there.  Its files are
+those of the uq run ``belief_model/{model}`` (:func:`belief_uq_run`).
+"""
 
 import subprocess
 import sys
+from pathlib import Path
 from typing import Optional
 
 from .config import REPO_ROOT, TrainingConfig
 
 DRA_INFERENCE = REPO_ROOT / "experiments" / "inference" / "dra_inference.py"
 
+#: The uncertainty method of the stages teacher and evaluate (dra_inference
+#: ``--uq-method``): the belief model, the method training trains.
+UQ_METHOD = "belief_model"
+
+
+def belief_uq_run(model: str) -> str:
+    """The uq run of the belief model on *model* (a ``--uq-model`` name):
+    its folder under the run's ``uq/``, its key in ``run_config.json``'s
+    ``uq_methods`` and its ``uq_method`` in ``eval/metrics.md``."""
+    from uncertainty_quantification import method_class
+    return method_class(UQ_METHOD).run_name(model)
+
+
+def belief_uq_dir(run_dir: Path, model: str) -> Path:
+    """The folder of :func:`belief_uq_run` in *run_dir*."""
+    from utils.run_files import uq_dir
+    return uq_dir(run_dir, belief_uq_run(model))
+
+
+def belief_schema_version() -> int:
+    """The schema of the belief model's files (``BeliefModelUQ.schema_version``)."""
+    from uncertainty_quantification import method_class
+    return method_class(UQ_METHOD).schema_version
+
+
+def check_belief_source(run_dir: Optional[Path], dataset: str, model: str, belief_source: str) -> None:
+    """Stop when the run's belief model files on *model* were made from
+    other beliefs than *belief_source* gives on *dataset* (the effective
+    source: on a dataset without the choice both give its own beliefs):
+    the uq stage would remove them (other settings of a uq run replace its
+    files) and the other source's results would be lost.  Nothing to
+    check without a run or files."""
+    from indexing_corpus_dataset.shared.layout import effective_belief_source
+    from utils.run_files.run_config import read_run_config, uq_config_of
+
+    if run_dir is None:
+        return
+    saved = uq_config_of(read_run_config(run_dir), belief_uq_run(model)) or {}
+    old = saved.get("belief_source_effective")
+    new = effective_belief_source(belief_source, dataset)
+    if old is not None and old != new:
+        raise SystemExit(
+            f"{belief_uq_dir(run_dir, model)}: made from {old} beliefs; a run with {new} beliefs "
+            f"would remove those files (one belief source per model and run). Move or remove the folder "
+            f"and its entry {belief_uq_run(model)!r} in run_config.json uq_methods first.")
+
 
 def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: Optional[str], policy_model: str,
-                      belief_model: Optional[str] = None, belief_source: Optional[str] = None,
+                      uq_model: Optional[str] = None, belief_source: Optional[str] = None,
                       limit: Optional[int] = None) -> None:
-    """``dra_inference.py --stage {stage}`` (generate or belief) on *subset*
-    of *dataset* with *policy_model*'s run (and *belief_model* for the
-    belief stage, with ``--belief-source {belief_source}`` when given, so
-    the inference config's ``belief_source`` does not decide it); the
-    generate stage takes the ``generate`` settings, the belief stage the
-    ``belief_stage`` ones.  Stops when it fails."""
+    """``dra_inference.py --stage {stage}`` (generate or uq) on *subset*
+    of *dataset* with *policy_model*'s run.  The uq stage runs
+    ``--uq-method belief_model`` (:data:`UQ_METHOD`) on ``--uq-model
+    {uq_model}``, with ``--belief-source {belief_source}`` when given, so
+    the inference config's ``belief_source`` does not decide it.  The
+    generate stage takes the ``generate`` settings, the uq stage the
+    ``uq_stage`` ones.  Stops when it fails."""
     cmd = [sys.executable, str(DRA_INFERENCE), "--stage", stage, "--config", str(cfg.inference_config_path),
            "--dataset", dataset, "--policy-model", policy_model, "--retriever", cfg.shared.retriever]
     if subset is not None:
@@ -27,17 +81,17 @@ def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: 
     if stage == "generate":
         cmd += ["--workers", str(cfg.generate.workers)]
         quiet = cfg.generate.quiet
-    elif stage == "belief":
-        if belief_model is None:
-            raise ValueError("the belief stage needs a belief model")
-        cmd += ["--belief-model", belief_model]
+    elif stage == "uq":
+        if uq_model is None:
+            raise ValueError("the uq stage needs a belief model (--uq-model)")
+        cmd += ["--uq-method", UQ_METHOD, "--uq-model", uq_model]
         if belief_source is not None:
             cmd += ["--belief-source", belief_source]
-        if cfg.belief_stage.belief_workers is not None:
-            cmd += ["--belief-workers", str(cfg.belief_stage.belief_workers)]
-        quiet = cfg.belief_stage.quiet
+        if cfg.uq_stage.uq_workers is not None:
+            cmd += ["--uq-workers", str(cfg.uq_stage.uq_workers)]
+        quiet = cfg.uq_stage.quiet
     else:
-        raise ValueError(f"stage {stage!r}: expected generate or belief")
+        raise ValueError(f"stage {stage!r}: expected generate or uq")
     if limit is not None:
         cmd += ["--limit", str(limit)]
     if quiet:

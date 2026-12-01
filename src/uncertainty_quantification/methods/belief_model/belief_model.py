@@ -15,15 +15,41 @@ from .core.types import Belief
 from .init.sources import BeliefSource
 from .eval_signals.retrieval_gain import RetrievalGainSignal
 from uncertainty_quantification.shared.agent_turn import split_answer_turn
-from .update.final_score import LLMFinalScorer
+from .update.final_score import LLMFinalScorer, build_final_scorer
 from .update.signal import BeliefUpdateSignal
-from .update.updater import LLMBeliefUpdater
+from .update.updater import LLMBeliefUpdater, build_belief_updater
 
 logger = logging.getLogger(__name__)
 
 
 def _round(value: Optional[float], ndigits: int = 4) -> Optional[float]:
     return round(value, ndigits) if value is not None else None
+
+
+def build_belief_model(belief_source: BeliefSource, *, update_llm: Any, score_llm: Any, model: str,
+                       query_shape: str, max_passage_tokens: Optional[int],
+                       qrels: Optional[Dict[str, Dict[str, Any]]] = None,
+                       token_meter: Any = None) -> "BeliefModel":
+    """The belief model of the uq method (``method.BeliefModelUQ``) and of
+    belief training (``belief_model_training.shared.chain``), built in one
+    place: the belief updater on *update_llm*, the final scorer on
+    *score_llm* (none for a report: s_T is the certainty of b_T), both
+    under the name *model*, on *belief_source*.  The two clients are one
+    client at inference; training gives one view of its client per call
+    kind."""
+    updater = build_belief_updater(update_llm, model=model, query_shape=query_shape,
+                                   max_passage_tokens=max_passage_tokens)
+    scorer = build_final_scorer(score_llm, model=model, query_shape=query_shape)
+    return BeliefModel(belief_source=belief_source, belief_updater=updater, qrels=qrels or {},
+                       final_scorer=scorer, token_meter=token_meter)
+
+
+def call_failed(record: Optional[Dict[str, Any]]) -> bool:
+    """A step or final record whose LLM call raised before any reply (the
+    API, the server or the client, not the model: a reply that did not
+    parse is the model's).  The uq method saves no file for such a query;
+    a training chain stops there."""
+    return bool(record) and bool(record.get("called")) and record.get("reply") is None
 
 
 class BeliefModel:
@@ -66,6 +92,12 @@ class BeliefModel:
         self._step = 0
         self.steps: List[Dict[str, Any]] = []
         self.final: Optional[Dict[str, Any]] = None
+
+    @property
+    def component_names(self) -> Dict[str, Optional[str]]:
+        """The names of its belief updater and final scorer (None: none)."""
+        return {"belief_updater": self._belief.updater.name if self._belief is not None else None,
+                "final_scorer": self._final_scorer.name if self._final_scorer is not None else None}
 
     # ------------------------------------------------------------------
     # Per-sample lifecycle

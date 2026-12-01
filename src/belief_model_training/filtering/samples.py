@@ -2,8 +2,9 @@
 val (validation) splits, as (messages, reply) pairs.
 
 **Update and final score.**  The teacher's beliefs of an episode
-(``belief/{teacher}/{qid}.jsonl`` of the generated run, written by stage
-teacher) are replayed through
+(``uq/belief_model/{teacher}/{qid}.jsonl`` of the generated run, written by
+stage teacher: dra_inference's uq stage, ``--uq-method belief_model``) are
+replayed through
 the belief model (``chain.run_chain`` with a ``ReplayClient``): each call
 gets the teacher's saved reply, so the prompts are the belief model's own,
 byte for byte.  The replay is checked against the saved file (the same
@@ -42,6 +43,7 @@ from utils.io import write_jsonl
 
 from ..shared.chain import INIT, SCORE, UPDATE, ReplayClient, init_source, run_chain
 from ..shared.config import RunPaths, TrainingConfig
+from ..shared.inference import belief_schema_version, belief_uq_dir
 from ..shared.reward import score_probability, step_passes
 from ..shared.runs import DocumentStore, Episode, read_gold_rows
 from .rules import band_of, calibrated_grid, grid_warnings, unclean_issues
@@ -51,7 +53,7 @@ SETS = {"train": "sft", "val": "val"}
 
 
 def _same(a: Any, b: Any) -> bool:
-    from utils.run_files.belief import clean_record
+    from utils.run_files.uq import clean_record
 
     return json.dumps(clean_record(a), sort_keys=True) == json.dumps(clean_record(b), sort_keys=True)
 
@@ -67,13 +69,12 @@ class Replayed(NamedTuple):
 def _read_teacher(episode: Episode, teacher: str):
     """``(outcome, steps, final)`` of the teacher's belief file of
     *episode* (outcome ``ok``, else why it is not usable)."""
-    from utils.run_files import belief_dir
-    from utils.run_files.belief import SCHEMA_VERSION, read_belief_file
+    from utils.run_files import read_uq_file
 
-    meta, steps, final = read_belief_file(belief_dir(episode.run_dir, teacher) / f"{episode.qid}.jsonl")
+    meta, steps, final = read_uq_file(belief_uq_dir(episode.run_dir, teacher) / f"{episode.qid}.jsonl")
     if meta is None:
         return "no_teacher_belief", [], None
-    if meta.get("schema_version") != SCHEMA_VERSION:
+    if meta.get("schema_version") != belief_schema_version():
         return "teacher_belief_old_schema", [], None
     return "ok", steps, final
 

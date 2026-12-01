@@ -11,15 +11,16 @@ own-init RL run).  Eight stages,
     data_relevance  its gold annotation, qrels and sft / rl / val splits
                     (indexing_corpus_dataset.training_datasets)
     generate        dra_inference --stage generate on a split (trajectories/)
-    teacher         dra_inference --stage belief with the teacher on sft and
-                    val (teacher/)
+    teacher         dra_inference --stage uq --uq-method belief_model with the
+                    teacher on sft and val (teacher/)
     filter          what is trained on: SFT samples from the teacher's gated
                     replies, RL episodes (filtering/)
     sft             LoRA SFT on the filtered samples, merged (sft/)
     rl              GRPO over belief chains of the filtered episodes, reward =
                     Brier of the final score behind a format gate (rl/,
                     shared/reward.py)
-    evaluate        dra_inference --stage belief with a belief model (evaluate/)
+    evaluate        dra_inference --stage uq --uq-method belief_model with a
+                    belief model (evaluate/)
 
 Shared across stages (shared/):
     config      settings (experiments/configs/belief_training.yaml), run paths
@@ -27,8 +28,13 @@ Shared across stages (shared/):
     chain       one chain = the inference BeliefModel with a recording client
     reward      gate and Brier reward
     student     chat prompt, weights, tokenization
-    inference   dra_inference child process
+    inference   dra_inference child process; the uq method of training
+                (UQ_METHOD = belief_model) and its files
 
-The belief model, the agents and dra_inference are used as they are: a
-chain swaps only the LLM client of ``belief_model_component.BeliefModel``.
+The belief model, the agents and dra_inference are used as they are.
+Training uses one uncertainty method only, the belief model
+(``uncertainty_quantification.methods.belief_model``): the stages teacher
+and evaluate run it through dra_inference's uq stage, and a chain is the
+same ``BeliefModel``, built by the same ``build_belief_model``, with only
+its LLM client swapped.
 """

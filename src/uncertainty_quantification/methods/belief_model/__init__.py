@@ -33,6 +33,7 @@ from .core.types import (
     CLOSED,
     MULTI_ASPECT,
     STATUS_LEVEL,
+    STATUS_PROBABILITY,
     UNKNOWN,
     Candidate,
     Belief,
@@ -76,12 +77,12 @@ from .update.final_score import (
 from .update.signal import BeliefUpdateSignal, CallPlan
 from .update.updater import LLMBeliefUpdater, build_belief_updater
 from .views.log_view import belief_lines, belief_md, init_lines, init_md, verbose_print_belief, verbose_print_init
-from .belief_model import BeliefModel
+from .belief_model import BeliefModel, build_belief_model, call_failed
 
 __all__ = [
     # core
     "AGGREGATE", "ASPECT", "BELIEF_STATUSES", "CLOSED", "MULTI_ASPECT",
-    "STATUS_LEVEL", "UNKNOWN",
+    "STATUS_LEVEL", "STATUS_PROBABILITY", "UNKNOWN",
     "Candidate", "Belief", "Observation", "Support",
     "exclusive", "is_computed", "is_target", "parse_status", "status_probability",
     "EFFECTS", "GATE_ISSUES", "ISSUES", "NOTE_CODES", "UNCLEAN_REPLY",
@@ -101,5 +102,5 @@ __all__ = [
     # views
     "belief_lines", "belief_md", "init_lines", "init_md", "verbose_print_belief", "verbose_print_init",
     # entry point
-    "BeliefModel",
+    "BeliefModel", "build_belief_model", "call_failed",
 ]

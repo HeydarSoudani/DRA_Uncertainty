@@ -54,7 +54,7 @@ BAND_CORRECT_SHARE = {LOW: 0.2, MID: 0.5, HIGH: 0.8}
 
 
 def _check_bands() -> None:
-    from belief_model_component.core.types import STATUS_PROBABILITY
+    from uncertainty_quantification.methods.belief_model import STATUS_PROBABILITY
 
     words = [w for ws in BANDS.values() for w in ws]
     assert sorted(words) == sorted(STATUS_PROBABILITY), "BANDS must cover the WEP scale, each word once"
@@ -69,7 +69,7 @@ _check_bands()
 
 def unclean_issues(record: Dict[str, Any]) -> List[str]:
     """The issue codes of ``UNCLEAN_REPLY`` in an update call's step *record*."""
-    from belief_model_component import UNCLEAN_REPLY
+    from uncertainty_quantification.methods.belief_model import UNCLEAN_REPLY
 
     if not record.get("called"):
         return []

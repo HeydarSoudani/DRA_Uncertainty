@@ -8,8 +8,10 @@
 #   --stage
 #   generation: --dataset  --subset  --policy-model  --retriever
 #   generation: --workers  (query worker processes; one per GPU, or CPU processes)
-#   uq:         --uq-method  (comma-separated: verbalized_confidence, belief_model; src/uncertainty_quantification)
-#               --uq-model  (qwen3.6_27b | qwen3.5_9b; src/utils/models.py BELIEF_MODEL_TO_LLM)
+#   uq:         --uq-method  (comma-separated, e.g. verbalized_confidence,belief_model; src/uncertainty_quantification UQ_METHODS)
+#               --uq-model  (qwen3.6_27b | qwen3.5_9b on OpenRouter; qwen3.5_4b and the trained belief models
+#                            qwen3.5_4b_sft | qwen3.5_4b_rl | qwen3.5_4b_rl_own_init on local vLLM, GPU;
+#                            src/utils/models.py BELIEF_MODEL_TO_LLM)
 #               --uq-workers  --belief-source   (defaults below)
 #   shared:     --limit  --quiet
 #   The uq and eval stages need no GPU (with an API uq model): run them on a CPU node.

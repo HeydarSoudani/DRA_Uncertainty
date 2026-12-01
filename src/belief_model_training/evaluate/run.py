@@ -1,10 +1,11 @@
 """Stage evaluate: a belief model on saved runs.
 
-``dra_inference --stage belief --belief-model {name}`` on the generated run
-of each agent: the belief model over the saved trajectories, then its
-evaluation, added to the run's ``eval/metrics.md`` next to the other belief
-models (one ``belief_model`` row each: s_T AUROC and Brier against y, the
-belief measures).  *name* is any ``--belief-model`` of dra_inference: a
+``dra_inference --stage uq --uq-method belief_model --uq-model {name}`` on
+the generated run of each agent: the belief model over the saved
+trajectories (``uq/belief_model/{name}/``), then its evaluation, added to
+the run's ``eval/metrics.md`` next to the other uq runs (``uq_method``
+``belief_model/{name}``: s_T AUROC, Brier and ECE against y, the belief
+measures).  *name* is any ``--uq-model`` of dra_inference: a
 trained one (``{student}_sft``, ``{student}_rl``, ``{student}_rl_own_init``,
 served from its checkpoint on local vLLM) or a prompted one (the
 baselines).  The runs must be generated (stage generate for the training
@@ -17,17 +18,21 @@ trained from: gold (the starting beliefs of the teacher's replies, of
 SFT and of RL run ``rl``), silver for the RL run ``rl_own_init`` (its own
 init call on the question, which is the silver extraction at inference).
 The choice matters on trqa_test and the training datasets only; elsewhere
-dra_inference uses the dataset's own beliefs.
+dra_inference uses the dataset's own beliefs.  A model's files of a run
+made from the other source stop the stage (``check_belief_source``): the
+uq stage would replace them.
 """
 
 from typing import List, Optional
 
-from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, GOLD_BELIEFS, SILVER_BELIEFS
+from indexing_corpus_dataset.shared.layout import (
+    BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, resolve_split_id,
+)
 from utils.models import BELIEF_MODEL_TO_LLM, TRAINED_BELIEF_RUNS, trained_belief_checkpoint
 
 from ..shared.config import OWN_INIT, RL_RUNS, TrainingConfig
-from ..shared.inference import run_dra_inference
-from ..shared.runs import dataset_built, not_built_message
+from ..shared.inference import check_belief_source, run_dra_inference
+from ..shared.runs import dataset_built, find_run, not_built_message
 
 #: The split stage evaluate takes on a training dataset when --subset is not given.
 EVAL_SPLIT = "val"
@@ -43,7 +48,8 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
             subset = EVAL_SPLIT
             print(f"[stage evaluate] {dataset}: no --subset, evaluating the {subset} split")
     if belief_model not in BELIEF_MODEL_TO_LLM:
-        raise SystemExit(f"--belief-model {belief_model}: expected one of {sorted(BELIEF_MODEL_TO_LLM)}")
+        raise SystemExit(f"--belief-model {belief_model}: expected a --uq-model of dra_inference, "
+                         f"one of {sorted(BELIEF_MODEL_TO_LLM)}")
     if belief_model in TRAINED_BELIEF_RUNS:
         checkpoint = trained_belief_checkpoint(*TRAINED_BELIEF_RUNS[belief_model])
         if not (checkpoint / "config.json").exists():
@@ -51,8 +57,11 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
                              f"(--stage sft for sft, --stage rl for rl)")
     own_init = TRAINED_BELIEF_RUNS.get(belief_model, (None, None))[1] == RL_RUNS[OWN_INIT]
     belief_source = SILVER_BELIEFS if own_init else GOLD_BELIEFS
+    split = resolve_split_id(dataset, DATASET_SPECS[dataset].dataset_year, subset)
     for policy in policy_models:
         print(f"\n[stage evaluate] {belief_model} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {policy}, "
               f"{belief_source} beliefs")
-        run_dra_inference(cfg, stage="belief", dataset=dataset, subset=subset, policy_model=policy,
-                          belief_model=belief_model, belief_source=belief_source, limit=limit)
+        check_belief_source(find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, policy),
+                            dataset, belief_model, belief_source)
+        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=subset, policy_model=policy,
+                          uq_model=belief_model, belief_source=belief_source, limit=limit)

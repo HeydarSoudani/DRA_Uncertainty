@@ -1,7 +1,7 @@
 # ============================================================================
 # Settings of experiments/training/train_belief_model.py (belief model
 # training, agent frozen; src/belief_model_training).  One section per stage
-# (belief_stage: the stages teacher and evaluate) plus `shared`; `data` holds
+# (uq_stage: the stages teacher and evaluate) plus `shared`; `data` holds
 # the dataset build settings (stages data_prepare and data_relevance).  The keys are the dataclass fields
 # of src/belief_model_training/shared/config.py, and for `data` those of
 # src/indexing_corpus_dataset/training_datasets/config.py.
@@ -23,8 +23,8 @@ shared:
   training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
   policy_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
   retriever: qwen3_emb_4b
-  belief_teacher: qwen3.6_27b         # --belief-model of the teacher (its sft / val replies are the SFT samples)
-  belief_student: qwen3.5_4b          # SFT start: a local base --belief-model (utils.models.STUDENT_BELIEF_MODELS)
+  belief_teacher: qwen3.6_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
+  belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
   inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
   seed: 0
   max_seq_len: 32768                  # longest student sequence (prompt + reply): longer SFT samples dropped, longer RL prompts get no reply
@@ -99,9 +99,10 @@ generate:
   workers: 1                          # generate stage query workers (dra_inference --workers)
   quiet: true
 
-# ── Stages teacher and evaluate: dra_inference --stage belief (teacher on sft, val; evaluation) ─
-belief_stage:
-  belief_workers: null                # belief stage threads (dra_inference --belief-workers; null = belief_workers of the inference config)
+# ── Stages teacher and evaluate: dra_inference --stage uq --uq-method belief_model (teacher on sft, val; evaluation) ─
+# The uq method is fixed: training trains the belief model (shared/inference.py UQ_METHOD).
+uq_stage:
+  uq_workers: null                    # queries the uq stage runs at once (dra_inference --uq-workers; null = uq_workers of the inference config)
   quiet: true
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─

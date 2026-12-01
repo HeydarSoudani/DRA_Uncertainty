@@ -14,9 +14,10 @@
     generate  dra_inference --stage generate on --dataset / --subset (sft | rl |
               val) for each agent (--policy-model, default shared.policy_models);
               then the statistics
-    teacher   dra_inference --stage belief --belief-model {--belief-teacher, default
-              shared.belief_teacher} --belief-source gold on --dataset / --subset
-              (sft | val) for each agent, over the generated trajectories
+    teacher   dra_inference --stage uq --uq-method belief_model --uq-model
+              {--belief-teacher, default shared.belief_teacher} --belief-source
+              gold on --dataset / --subset (sft | val) for each agent, over the
+              generated trajectories (uq/belief_model/{teacher}/ of each run)
     filter    what is trained on (CPU): the SFT samples from the teacher's
               replies (--belief-teacher) and the RL episodes, under
               {BELIEF_TRAINING_ROOT}/filter/{teacher} (rules: the filter section)
@@ -26,16 +27,20 @@
     rl        GRPO over belief chains of the filtered episodes, from
               --init-model (default the student's sft/final); --beliefs gold
               (run rl) or own (run rl_own_init)
-    evaluate  dra_inference --stage belief --belief-model on --dataset /
-              --subset (a training dataset: default val) for each agent (a
-              trained model or a baseline)
+    evaluate  dra_inference --stage uq --uq-method belief_model --uq-model
+              {--belief-model} on --dataset / --subset (a training dataset:
+              default val) for each agent (a trained model or a baseline)
+
+Training trains one uncertainty method, the belief model: the stages
+teacher and evaluate run dra_inference's uq stage with --uq-method
+belief_model only (belief_model_training.shared.inference.UQ_METHOD).
 
 A training dataset not built yet (no queries file, e.g. trqa_ecommerce_val
 until its corpus is added) is skipped by the stages generate to evaluate,
 with a warning.
 
 Settings: --config (YAML; sections shared, data (stages data_prepare and
-data_relevance), generate, belief_stage,
+data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
 keys.  The trained models are served by dra_inference as {student}_sft,
@@ -107,13 +112,13 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page) and webshaper (the gold pages of each fact), one call per question (default: {DEFAULT_FACT_MODEL}).")
     # ── Stages teacher, filter ──────────────────────────────────────────────
-    parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher --belief-model (default: shared.belief_teacher).")
+    parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher belief model, a --uq-model of dra_inference (default: shared.belief_teacher).")
     # ── Stages sft, rl ──────────────────────────────────────────────────────
-    parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student --belief-model (default: shared.belief_student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
+    parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
     parser.add_argument("--init-model", type=str, default=None, help="rl: the checkpoint RL starts from (default: the student's sft/final).")
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
     # ── Stage evaluate ──────────────────────────────────────────────────────
-    parser.add_argument("--belief-model", type=str, default=None, help="evaluate (required): a trained or baseline --belief-model of dra_inference.")
+    parser.add_argument("--belief-model", type=str, default=None, help="evaluate (required): a trained or baseline belief model, a --uq-model of dra_inference (run as --uq-method belief_model).")
     return parser.parse_args(), parser
 
 

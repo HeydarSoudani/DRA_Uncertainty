@@ -31,7 +31,7 @@ def brier_reward(p: float, y: bool) -> float:
 
 def score_probability(reply: str, finish_reason: Optional[str] = None) -> Optional[float]:
     """The probability of a final-score reply, None when it fails the gate."""
-    from belief_model_component import parse_final_score
+    from uncertainty_quantification.methods.belief_model import parse_final_score
 
     if finish_reason == TRUNCATED:
         return None
@@ -47,7 +47,7 @@ def score_reward(reply: str, y: bool, finish_reason: Optional[str] = None) -> fl
 
 def step_passes(record: Dict[str, Any]) -> bool:
     """A step record's update call (if any) passed the gate."""
-    from belief_model_component import GATE_ISSUES
+    from uncertainty_quantification.methods.belief_model import GATE_ISSUES
 
     if not record.get("called"):
         return True

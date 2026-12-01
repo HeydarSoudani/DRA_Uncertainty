@@ -1,11 +1,13 @@
 """Stage teacher: the teacher's beliefs over the generated trajectories.
 
 Per agent (``shared.policy_models``, or the one given),
-``dra_inference --stage belief --belief-model {teacher}`` (``shared.belief_teacher``
-or --belief-teacher) on the ``sft`` or ``val`` split: the teacher belief model over
-the saved trajectories (``belief/{teacher}/`` of the run), the SFT samples
-of stage filter, and its evaluation (s_T against y) in the run's
-``eval/metrics.md``.  The belief stage is pinned to the gold beliefs
+``dra_inference --stage uq --uq-method belief_model --uq-model {teacher}``
+(``shared.belief_teacher`` or --belief-teacher) on the ``sft`` or ``val``
+split: the teacher belief model over the saved trajectories (the uq run
+``belief_model/{teacher}``, ``uq/belief_model/{teacher}/`` of the run), the
+SFT samples of stage filter, and its evaluation (s_T against y) in the
+run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}``).  The
+uq stage is pinned to the gold beliefs
 (``--belief-source gold``), the beliefs every chain of training starts
 from (``chain.gold_belief_source``).  The ``rl`` split needs no teacher.
 The stage resumes (the queries already done are skipped) and runs only
@@ -17,8 +19,8 @@ every split (``bank_teacher_beliefs``): made from the dataset's
 annotation with the teacher's texts, as trqa_test's at inference (the
 TRQA datasets: their members; infoseek_hard, frames, webshaper: their facts).  They are
 the gold beliefs of training (``runs.read_gold_rows``), the rl split's
-included, which gets no teacher run; the belief stage then reads them
-from the bank.  On the datasets of ``filter.sft_init_datasets`` it also
+included, which gets no teacher run; the uq stage then reads them
+from the bank (the same bank and keys).  On the datasets of ``filter.sft_init_datasets`` it also
 banks the teacher's silver init beliefs (from the question alone) of the
 sft and val queries, the targets of the init samples.
 """
@@ -26,7 +28,7 @@ sft and val queries, the targets of the init samples.
 from typing import List, Optional
 
 from ..shared.config import TrainingConfig
-from ..shared.inference import run_dra_inference
+from ..shared.inference import belief_uq_dir, check_belief_source, run_dra_inference
 from ..shared.runs import dataset_built, find_run, not_built_message
 
 #: The splits whose trajectories get the teacher's beliefs (and whose
@@ -35,14 +37,14 @@ TEACHER_SPLITS = ("sft", "val")
 
 
 def bank_teacher_beliefs(dataset: str, teacher: str, with_silver: bool) -> None:
-    """Bank the beliefs of the queries of *dataset* as the belief stage of
-    the *teacher* makes them; the ones banked already are kept
+    """Bank the beliefs of the queries of *dataset* as the uq stage's belief
+    model on the *teacher* makes them; the ones banked already are kept
     (``prepare_beliefs``).  Gold: made from the dataset's annotation with
     the teacher's texts, for the queries of every split with an annotation
     line holding facts.  *with_silver*: also the teacher's silver init
     beliefs (from the question alone) of the sft and val queries, the
     targets of the init samples (``filter.sft_init_datasets``)."""
-    from belief_model_component import build_belief_source, prepare_beliefs
+    from uncertainty_quantification.methods.belief_model import build_belief_source, prepare_beliefs
     from indexing_corpus_dataset.shared.dataset_loaders import load_queries
     from indexing_corpus_dataset.shared.layout import (
         ALL_SPLIT, DATASET_SPECS, SILVER_BELIEFS, annotations_path, dataset_root,
@@ -99,6 +101,8 @@ def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: Li
         finished = len(set(scan_queries(run_dir)[0]) & set(queries))
         print(f"\n[stage teacher] {dataset}/{split}/{policy}: teacher {teacher} over {finished} finished "
               f"trajectories ({len(queries) - finished} of {len(queries)} queries without one)")
-        run_dra_inference(cfg, stage="belief", dataset=dataset, subset=split, policy_model=policy,
-                          belief_model=teacher, belief_source=GOLD_BELIEFS, limit=limit)
-        print(f"[stage teacher] {dataset}/{split}/{policy}: teacher s_T against y in {run_dir / METRICS_FILE}")
+        check_belief_source(run_dir, dataset, teacher, GOLD_BELIEFS)
+        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=split, policy_model=policy,
+                          uq_model=teacher, belief_source=GOLD_BELIEFS, limit=limit)
+        print(f"[stage teacher] {dataset}/{split}/{policy}: teacher beliefs in "
+              f"{belief_uq_dir(run_dir, teacher).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE}")

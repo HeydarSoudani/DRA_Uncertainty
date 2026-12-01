@@ -24,7 +24,7 @@ from .generation import GENERATION_DIR, read_generation, save_generation
 from .retrieval import CITED_DIR, SEEN_DIR, SURFACED_DIR, save_retrieval
 from .trajectory import TRAJECTORY_DIR, read_trajectory, save_trajectory, scan_queries
 from .trajectory_logger import AGENT_META_KEYS
-from .uq import UQ_DIR, load_uq_files, save_uq_file, uq_dir, uq_done_queries, uq_runs, uq_schemas
+from .uq import UQ_DIR, load_uq_files, read_uq_file, save_uq_file, uq_dir, uq_done_queries, uq_runs, uq_schemas
 
 #: Per-query output directories of the generate stage (``uq/`` is the uq
 #: stage's, created by its writer).
@@ -99,5 +99,5 @@ def load_result_from_saved_files(run_dir: Union[str, Path], query_id: str) -> Di
 #: modules (``retrieval``, ``run_config``, ``trajectory``, ``uq``, ...).
 __all__ = [
     "QUERY_OUTPUT_DIRS", "setup_output_dirs", "save_query_outputs", "load_result_from_saved_files", "scan_queries",
-    "UQ_DIR", "load_uq_files", "save_uq_file", "uq_dir", "uq_done_queries", "uq_runs", "uq_schemas",
+    "UQ_DIR", "load_uq_files", "read_uq_file", "save_uq_file", "uq_dir", "uq_done_queries", "uq_runs", "uq_schemas",
 ]

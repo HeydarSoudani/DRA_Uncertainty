@@ -214,30 +214,27 @@ class BeliefModelUQ(UQMethod):
     def _build_model(self):
         """One belief model (its own client and token meter) on the shared
         belief source: the belief updater and, for a short-answer query, the
-        final scorer, both on ``--uq-model``.  A ``vllm/`` model is served
-        locally (``init.factory.belief_llm``), e.g. a trained belief model."""
+        final scorer, both on ``--uq-model`` (``build_belief_model``, as
+        belief training builds it).  A ``vllm/`` model is served locally
+        (``init.factory.belief_llm``), e.g. a trained belief model."""
         from indexing_corpus_dataset.shared.layout import DATASET_SPECS
 
-        from . import BeliefModel, belief_llm, build_belief_updater, build_final_scorer
+        from . import belief_llm, build_belief_model
         if self._source is None:
             raise RuntimeError("BeliefModelUQ.prepare must run before new_scorer (the beliefs)")
-        query_shape = DATASET_SPECS[self.ctx.dataset].query_shape
         judge_llm = belief_llm(self.ctx.uq_model)
-        belief_updater = build_belief_updater(judge_llm, model=self.ctx.uq_model, query_shape=query_shape,
-                                              max_passage_tokens=self.max_passage_tokens())
-        print(f"Belief model: belief updater {belief_updater.name}")
-        # s_T: the final scorer on the same model (a short-answer query;
-        # a report keeps the certainty of its final belief).
-        final_scorer = build_final_scorer(judge_llm, model=self.ctx.uq_model, query_shape=query_shape)
-        print(f"Belief model: final scorer {final_scorer.name if final_scorer else 'none (report: s_T from the belief)'}")
-        return BeliefModel(
-            belief_source=self._source,
-            belief_updater=belief_updater,
-            qrels=self.ctx.qrels or {},
-            final_scorer=final_scorer,
+        model = build_belief_model(
+            self._source, update_llm=judge_llm, score_llm=judge_llm, model=self.ctx.uq_model,
+            query_shape=DATASET_SPECS[self.ctx.dataset].query_shape,
+            max_passage_tokens=self.max_passage_tokens(), qrels=self.ctx.qrels,
             token_meter=getattr(judge_llm, "token_meter", None),
         )
-
+        names = model.component_names
+        print(f"Belief model: belief updater {names['belief_updater']}")
+        # s_T: the final scorer on the same model (a short-answer query;
+        # a report keeps the certainty of its final belief).
+        print(f"Belief model: final scorer {names['final_scorer'] or 'none (report: s_T from the belief)'}")
+        return model
 
 def _belief_md(summary: Dict[str, Any], steps: List[Dict[str, Any]], final: Optional[Dict[str, Any]],
                qid: str, question: str) -> str:
@@ -250,13 +247,6 @@ def _belief_md(summary: Dict[str, Any], steps: List[Dict[str, Any]], final: Opti
     if final is not None:
         parts.append(belief_md(final, beliefs, final=True))
     return "\n\n".join(parts) + "\n"
-
-
-def _call_failed(record: Optional[Dict[str, Any]]) -> bool:
-    """A record whose LLM call raised before any reply (the API or the
-    server, not the model: a reply that did not parse is the model's)."""
-    return bool(record) and bool(record.get("called")) and record.get("reply") is None
-
 
 class BeliefScorer(UQScorer):
     """One worker's belief model over saved queries."""
@@ -276,7 +266,7 @@ class BeliefScorer(UQScorer):
         is not saved, and the next uq stage runs it again.  *progress* gets
         the step being run: ``beliefs``, ``step k/N`` (N: the search
         iterations plus the final step), ``final``."""
-        from . import beliefs_call_failed, verbose_print_belief, verbose_print_init
+        from . import beliefs_call_failed, call_failed, verbose_print_belief, verbose_print_init
 
         model, verbose = self.belief_model, self.verbose
         qid = saved.qid
@@ -310,7 +300,7 @@ class BeliefScorer(UQScorer):
             except Exception:
                 logger.warning("Belief model failed at iteration %s of %s", it.agent_iteration, qid, exc_info=True)
                 return out(f"iteration {it.agent_iteration}")
-            if _call_failed(record):
+            if call_failed(record):
                 return out(f"belief update call at iteration {it.agent_iteration}")
             if verbose:
                 verbose_print_belief(it.agent_iteration, record, beliefs, agent_name=f"Belief {qid}")
@@ -322,9 +312,9 @@ class BeliefScorer(UQScorer):
             logger.warning("Belief model final update or score failed for %s", qid, exc_info=True)
             return out("final")
         final_update = model.steps[n_before] if len(model.steps) > n_before else None
-        if _call_failed(final_update):
+        if call_failed(final_update):
             return out("final update call")
-        if _call_failed(model.final):
+        if call_failed(model.final):
             return out("final score call")
         if verbose and final_update is not None:
             verbose_print_belief(None, final_update, beliefs, agent_name=f"Belief {qid}")

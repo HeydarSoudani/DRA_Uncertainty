@@ -23,7 +23,7 @@
 #   generate (agents on OpenRouter; the retriever wants a GPU):
 #     sbatch --export=ALL,STAGE=generate,DATASET=infoseek_hard,SUBSET=sft,LIMIT=50 scripts/run_train_belief_model.sh
 #     sbatch --export=ALL,STAGE=generate,DATASET=infoseek_hard,SUBSET=rl,POLICY_MODEL=glm scripts/run_train_belief_model.sh
-#   teacher (teacher on OpenRouter; CPU, documents read from the corpus by id):
+#   teacher (dra_inference --stage uq --uq-method belief_model; teacher on OpenRouter; CPU, documents read from the corpus by id):
 #     sbatch --partition=rome --gpus=0 --export=ALL,STAGE=teacher,DATASET=infoseek_hard,SUBSET=sft scripts/run_train_belief_model.sh
 #   filter (CPU):
 #     sbatch --partition=rome --gpus=0 --time=02:00:00 --mem=32GB --export=ALL,STAGE=filter scripts/run_train_belief_model.sh
@@ -32,7 +32,7 @@
 #   rl:
 #     sbatch --export=ALL,STAGE=rl scripts/run_train_belief_model.sh
 #     sbatch --export=ALL,STAGE=rl,BELIEFS=own scripts/run_train_belief_model.sh
-#   evaluate (a trained model is served on local vLLM: 1 GPU):
+#   evaluate (dra_inference --stage uq --uq-method belief_model; a trained model is served on local vLLM: 1 GPU):
 #     sbatch --time=04:00:00 --export=ALL,STAGE=evaluate,BELIEF_MODEL=qwen3.5_4b_rl,DATASET=infoseek_hard,SUBSET=val scripts/run_train_belief_model.sh
 
 source scripts/_activate.sh

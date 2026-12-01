@@ -1,7 +1,9 @@
 """One belief chain over an episode: the inference belief model itself.
 
-A chain is ``belief_model_component.BeliefModel`` run over a saved episode
-exactly as the belief stage runs it (``pipeline.belief_stage``):
+A chain is the belief model of the uq method ``belief_model``
+(``uncertainty_quantification.methods.belief_model``: ``BeliefModel``, built
+by its ``build_belief_model``) run over a saved episode exactly as the uq
+stage runs it (``pipeline.uq_stage``, ``BeliefModelUQ``'s scorer):
 reset (the beliefs), one ``observe`` per search iteration, then
 ``finish_answer`` on the answer turn's saved reasoning and answer (the
 final update call, then the final scorer's call).  Only the LLM client
@@ -18,12 +20,16 @@ score a score call of the same step.
   validation).
 
 The beliefs are the episode's gold beliefs (``GoldBeliefs``, as the
-belief stage gives a training dataset's query: made from the dataset's
+uq stage gives a training dataset's query: made from the dataset's
 annotation with the teacher's texts, ``init.fact_gold`` /
 ``init.trqa_gold``, read from the teacher's bank by
 ``runs.read_gold_rows``), or the student's own init call
 (``LLMBeliefSource`` on the chain's client).  The client's sampling
 settings are its own: the temperature the belief model passes is ignored.
+
+A chain stops where the uq stage would leave the query unsaved
+(``call_failed``: a call that raised before any reply; the init call's
+failure, ``beliefs_call_failed``): its ``error`` names the call.
 """
 
 from dataclasses import dataclass, field
@@ -118,10 +124,10 @@ class ReplayClient(ChainClient):
 
 
 def gold_belief_source(episode: Episode):
-    """The episode's gold beliefs as the belief stage gives them
+    """The episode's gold beliefs as the uq stage gives them
     (id, text, the kind of the shape; from the teacher's bank,
     ``runs.read_gold_rows``)."""
-    from belief_model_component import Belief, BeliefSource, belief_kinds
+    from uncertainty_quantification.methods.belief_model import Belief, BeliefSource, belief_kinds
 
     rows = episode.gold_beliefs
     beliefs = [Belief(id=c["id"], text=c["text"], kind=kind)
@@ -137,7 +143,7 @@ def gold_belief_source(episode: Episode):
 def init_source(dataset: str, client: Any):
     """The belief init call of *dataset*'s queries on *client*, as a query
     without gold beliefs gets it (the dataset's shape and cap)."""
-    from belief_model_component import LLMBeliefSource
+    from uncertainty_quantification.methods.belief_model import LLMBeliefSource
 
     spec = DATASET_SPECS[dataset]
     return LLMBeliefSource(llm_client=client, max_beliefs=spec.max_beliefs, model_name=STUDENT,
@@ -145,17 +151,17 @@ def init_source(dataset: str, client: Any):
 
 
 def build_belief_model(episode: Episode, client: ChainClient, beliefs: str = GOLD_INIT):
-    """The belief model of a chain: *client* for every call, the run's
-    passage cut, the gold beliefs or the student's own init."""
-    from belief_model_component import BeliefModel, build_belief_updater, build_final_scorer
+    """The belief model of a chain, built as the uq method builds it
+    (``build_belief_model``): *client* for every call (one view per call
+    kind), the run's passage cut, the gold beliefs or the student's own init."""
+    from uncertainty_quantification.methods.belief_model import build_belief_model as build
 
     source = gold_belief_source(episode) if beliefs == GOLD_INIT else init_source(episode.dataset, client.role(INIT))
-    updater = build_belief_updater(client.role(UPDATE), model=STUDENT, query_shape=episode.query_shape,
-                                   max_passage_tokens=episode.max_passage_tokens)
-    scorer = build_final_scorer(client.role(SCORE), model=STUDENT, query_shape=episode.query_shape)
-    if scorer is None:
+    model = build(source, update_llm=client.role(UPDATE), score_llm=client.role(SCORE), model=STUDENT,
+                  query_shape=episode.query_shape, max_passage_tokens=episode.max_passage_tokens)
+    if model.component_names["final_scorer"] is None:
         raise ValueError(f"{episode.key}: query shape {episode.query_shape} has no final scorer (a report)")
-    return BeliefModel(belief_source=source, belief_updater=updater, qrels={}, final_scorer=scorer)
+    return model
 
 
 @dataclass
@@ -181,26 +187,48 @@ class ChainResult:
 
 def run_chain(episode: Episode, client: ChainClient, store: DocumentStore, beliefs: str = GOLD_INIT) -> ChainResult:
     """The belief model over *episode* with *client* (see the module
-    docstring).  An exception stops the chain (``error``)."""
+    docstring).  An exception, or a call that failed as the uq stage
+    counts it (``call_failed``), stops the chain (``error``)."""
+    from uncertainty_quantification.methods.belief_model import beliefs_call_failed
+
     result = ChainResult(episode, client)
     model = None
     try:
         model = build_belief_model(episode, client, beliefs)
         client.at_step(None)
         model.reset(query_id=episode.qid, query=episode.question)
-        result.beliefs = model.init_summary()["beliefs"]
-        if not result.beliefs:
+        summary = model.init_summary()
+        result.beliefs = summary["beliefs"]
+        if beliefs_call_failed(summary.get("belief_info") or {}):
+            result.error = "belief init call"
+        elif not result.beliefs:
             result.error = "no beliefs"
-            return result
-        for k, it in enumerate(episode.saved.iterations, 1):
-            client.at_step(k)
-            model.observe(subqueries=it.subqueries, docs=store.docs(episode, it.doc_ids),
-                          iter_num=it.agent_iteration, agent_turn=it.agent_turn)
-        client.at_step(len(episode.saved.iterations) + 1)
-        model.finish_answer(episode.saved.answer_reasoning, episode.saved.answer)
+        else:
+            result.error = _observe_all(episode, client, store, model)
     except Exception as e:  # noqa: BLE001 - one chain, reported by the caller
         result.error = f"{type(e).__name__}: {e}"
     if model is not None:
         result.steps = list(model.steps)
         result.final = model.final
     return result
+
+
+def _observe_all(episode: Episode, client: ChainClient, store: DocumentStore, model: Any) -> Optional[str]:
+    """One update per search iteration, then the final update and score
+    (``finish_answer``); the failed call that stopped it, None when none."""
+    from uncertainty_quantification.methods.belief_model import call_failed
+
+    for k, it in enumerate(episode.saved.iterations, 1):
+        client.at_step(k)
+        record = model.observe(subqueries=it.subqueries, docs=store.docs(episode, it.doc_ids),
+                               iter_num=it.agent_iteration, agent_turn=it.agent_turn)
+        if call_failed(record):
+            return f"belief update call at iteration {it.agent_iteration}"
+    client.at_step(len(episode.saved.iterations) + 1)
+    n_before = len(model.steps)
+    model.finish_answer(episode.saved.answer_reasoning, episode.saved.answer)
+    if len(model.steps) > n_before and call_failed(model.steps[n_before]):
+        return "final update call"
+    if call_failed(model.final):
+        return "final score call"
+    return None

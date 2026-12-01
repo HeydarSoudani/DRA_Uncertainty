@@ -5,8 +5,8 @@ one agent (``{output}/{dataset}_{split}_{retriever}/{agent}_{backend}_{model}/``
 found by the ``policy_model`` of its ``run_config.json``).  An episode is
 one finished query of a run with a judged answer and gold beliefs:
 
-* what the belief model reads of it, as the belief stage reads it
-  (``belief_model_component.read_saved_query``): the search iterations
+* what the belief model reads of it, as the uq stage reads it
+  (``uncertainty_quantification.shared.read_saved_query``): the search iterations
   (queries, documents, agent turn) and the answer turn's reasoning and
   final answer (a query without a final answer is not an episode);
 * the correctness y of the agent's final answer
@@ -22,7 +22,7 @@ one finished query of a run with a judged answer and gold beliefs:
   document shape), the passage cut.
 
 The documents' text is read from the run's corpus by id (``DocumentStore``),
-as the belief stage reads it.
+as the uq stage reads it.
 
 A training dataset not built yet (no queries file, e.g. trqa_ecommerce_val
 before its corpus is added) is skipped by every stage with a warning
@@ -59,7 +59,7 @@ class Episode:
     qid: str
     question: str
     query_shape: str
-    # belief_model_component.SavedQuery: iterations, answer reasoning and answer.
+    # uncertainty_quantification.shared.SavedQuery: iterations, answer reasoning and answer.
     saved: Any
     # Correctness of the agent's final answer.
     y: bool
@@ -132,13 +132,13 @@ def read_accuracy(run_dir: Path) -> Dict[str, Optional[bool]]:
 
 
 def teacher_bank(dataset: str, teacher: str, kind: str = GOLD_BELIEFS):
-    """The bank of *dataset*'s beliefs of *kind* as the belief stage of
-    ``--belief-model {teacher}`` banks them (``build_belief_source``), read
+    """The bank of *dataset*'s beliefs of *kind* as the uq stage's belief
+    model on ``--uq-model {teacher}`` banks them (``build_belief_source``), read
     only.  Silver: the extractor's (the teacher's init on the question;
     model, shape, cap and prompt in the key).  Gold: those made from the
     dataset's annotation with the teacher's texts
     (``init.factory.dataset_gold_beliefs``: its producer sets the key)."""
-    from belief_model_component import BankedBeliefSource, LLMBeliefSource, bank_model_id, dataset_gold_beliefs
+    from uncertainty_quantification.methods.belief_model import BankedBeliefSource, LLMBeliefSource, bank_model_id, dataset_gold_beliefs
     from utils.models import BELIEF_MODEL_TO_LLM
 
     spec = DATASET_SPECS[dataset]
@@ -179,7 +179,7 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
                       qids: Optional[Set[str]] = None) -> List[Episode]:
     """The episodes of one run (see the module docstring); *counts* gets
     the queries left out, by reason; *qids*: only these queries (None: all)."""
-    from belief_model_component import read_saved_query
+    from uncertainty_quantification.shared import read_saved_query
 
     counts = counts if counts is not None else {}
 
@@ -256,7 +256,7 @@ def load_episodes(output_root: Path, datasets: List[str], split: str, policy_mod
 class DocumentStore:
     """The documents of the episodes, read from each run's corpus by id and
     shaped as the run's retriever returns them
-    (``belief_model_component.corpus_doc``); one corpus index per
+    (``uncertainty_quantification.shared.corpus_doc``); one corpus index per
     corpus file, shared by threads."""
 
     def __init__(self) -> None:
@@ -275,7 +275,7 @@ class DocumentStore:
             return lookup
 
     def docs(self, episode: Episode, doc_ids: List[str]) -> List[Dict[str, Any]]:
-        from belief_model_component import corpus_doc
+        from uncertainty_quantification.shared import corpus_doc
 
         contents = self._lookup(episode.corpus_path).contents(doc_ids)
         return [corpus_doc(i, contents.get(i, ""), episode.retriever_name) for i in doc_ids]
