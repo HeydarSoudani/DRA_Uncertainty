@@ -23,7 +23,7 @@ the query out), in the accuracy records' order; fewer than
 
 Rows (``uncertainty`` group, ``uq_scores``), for the score of
 ``TracerUQ.calibrated_scores`` (``TRACER (tuned, CV)``): ``{label} AUROC``,
-``{label} Brier`` and ``{label}: left out``; per query its column
+``{label} Brier``, ``{label} ECE`` and ``{label}: left out``; per query its column
 (``tracer_cv``).  No LLM call.
 """
 

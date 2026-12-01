@@ -20,7 +20,7 @@ method's own score already, never shown under the nested-CV label.
 
 Rows (``uncertainty`` group, as every score, ``uq_scores``), for the score of
 ``DogUQ.calibrated_scores`` (``DoG (nested CV)``): ``{label} AUROC``,
-``{label} Brier`` and ``{label}: left out``.  Per query: its column (the
+``{label} Brier``, ``{label} ECE`` and ``{label}: left out``.  Per query: its column (the
 confidence, ``dog_cv``) and ``{column}_label`` (how it was made: nested-oof
 or full-fit).  No LLM call.
 """

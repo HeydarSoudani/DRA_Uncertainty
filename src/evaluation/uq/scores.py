@@ -1,5 +1,6 @@
 """A uq run's confidence against the correctness of the agent's answer: does
-it rank correct answers above wrong ones, and is it calibrated?
+it rank correct answers above wrong ones (AUROC), and is it calibrated
+(Brier, ECE)?
 
 QA datasets, once per uq run, every method.  Per query: y is the correctness
 of the final answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``;
@@ -28,8 +29,9 @@ Rows (``uncertainty`` group), per score: ``{label}: missing (scored m)`` (a
 score with ``missing``: the queries scored m), ``{label}: left out`` (the
 judged queries the score is not measured on: no final line, no value, or
 no headline score; only when there is one, so a parse failure of the
-method shows), ``{label} AUROC`` (bootstrap CI over queries) and ``{label}
-Brier``.  Per query: each score's column (the raw value, blank when
+method shows), ``{label} AUROC`` (bootstrap CI over queries), ``{label}
+Brier`` and ``{label} ECE`` (10 equal-width bins; bootstrap CI over
+queries).  Per query: each score's column (the raw value, blank when
 missing) and its ``_label`` column when it has one.  No LLM call.
 """
 
@@ -40,7 +42,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 from ..shared.context import UQ_RUN, EvalContext, EvalSetup
-from ..shared.measures import auroc, bootstrap_ci, brier
+from ..shared.measures import auroc, bootstrap_ci, brier, ece
 from ..shared.result import GroupResult
 from . import metrics as m
 
@@ -101,6 +103,8 @@ def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: L
         res.add(m.GROUP, m.auroc_row(s.label), stat(auroc, s.column)(scored),
                 *bootstrap_ci(scored, stat(auroc, s.column)), len(scored))
         res.add(m.GROUP, m.brier_row(s.label), stat(brier, s.column)(scored), n=len(scored))
+        res.add(m.GROUP, m.ece_row(s.label), stat(ece, s.column)(scored),
+                *bootstrap_ci(scored, stat(ece, s.column)), len(scored))
     return res
 
 

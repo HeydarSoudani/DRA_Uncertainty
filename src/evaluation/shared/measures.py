@@ -4,6 +4,8 @@ also used by ``belief_model_training.rl``).
     auroc         AUROC of a score for a binary label (Mann-Whitney U, ties
                   as halves); NaN when one class is missing
     brier         mean squared error of a probability against the label
+    ece           expected calibration error of a probability against the
+                  label (ECE_BINS equal-width bins)
     tau_b         Kendall's tau-b; NaN with fewer than two items or one class
     mean          the mean, NaN when empty
     mean_or_none  the mean of the defined values (None and NaN left out),
@@ -19,6 +21,9 @@ from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.stats import kendalltau, rankdata
+
+#: Equal-width bins of :func:`ece` over [0, 1] (Guo et al. 2017).
+ECE_BINS = 10
 
 #: Resamples of the bootstrap and its seed (fixed, so a rerun gives the same CI).
 BOOTSTRAP_RESAMPLES = 1000
@@ -42,6 +47,24 @@ def brier(y: np.ndarray, s: np.ndarray) -> float:
     y = np.asarray(y, dtype=float)
     s = np.asarray(s, dtype=float)
     return float(((s - y) ** 2).mean()) if len(y) else math.nan
+
+
+def ece(y: np.ndarray, s: np.ndarray, bins: int = ECE_BINS) -> float:
+    """Expected calibration error of the probability *s* (that the label is
+    1) against the binary label *y*: the queries fall in *bins* equal-width
+    bins of [0, 1] (the last one closed, so 1.0 is in it), and ECE is the
+    mean over bins, weighted by their size, of |accuracy - mean s|; empty
+    bins add nothing.  NaN when empty."""
+    y = np.asarray(y, dtype=float)
+    s = np.asarray(s, dtype=float)
+    if not len(y):
+        return math.nan
+    idx = np.clip(np.floor(np.round(s * bins, 9)).astype(int), 0, bins - 1)  # round: 0.3 * 10 is bin 3
+    total = 0.0
+    for b in np.unique(idx):
+        in_bin = idx == b
+        total += in_bin.sum() * abs(y[in_bin].mean() - s[in_bin].mean())
+    return float(total / len(y))
 
 
 def tau_b(s: np.ndarray, y: np.ndarray) -> float:

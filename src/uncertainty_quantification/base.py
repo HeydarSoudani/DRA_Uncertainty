@@ -40,7 +40,7 @@ class Score:
     """One score a method's final line carries, as the evaluation reads it.
 
     Attributes:
-        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} Brier``).
+        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} Brier``, ``{label} ECE``).
         column:      Its per-query column (``per_query.csv``, prefixed with the run).
         field:       The final line's field holding it, in [0, 1].
         headline:    The method's main score: the queries scored are those

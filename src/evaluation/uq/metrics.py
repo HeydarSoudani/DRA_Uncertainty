@@ -43,6 +43,11 @@ def brier_row(score: str) -> str:
     return f"{score} Brier"
 
 
+def ece_row(score: str) -> str:
+    """``"{score} ECE"``."""
+    return f"{score} ECE"
+
+
 def tau_vs(target: str) -> str:
     """``"s_T tau-b vs {target}"``."""
     return f"s_T tau-b vs {target}"
@@ -60,7 +65,7 @@ def _scores(rows: List[Row]) -> List[str]:
 
 
 def run_log_line(rows: List[Row]) -> Optional[str]:
-    """A uq run's line: each score's AUROC and Brier (QA; with its missing
+    """A uq run's line: each score's AUROC, Brier and ECE (QA; with its missing
     and left-out counts when it has them), or s_T against nugget coverage
     (reports); None without either."""
     labels = _scores(rows)
@@ -71,6 +76,7 @@ def run_log_line(rows: List[Row]) -> Optional[str]:
             left_out = get(rows, GROUP, left_out_row(label))
             parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}"
                          f" Brier {val(rows, GROUP, brier_row(label))}"
+                         f" ECE {ci(rows, GROUP, ece_row(label))}"
                          f" (n {n(rows, GROUP, auroc_row(label))}"
                          + (f", missing {val(rows, GROUP, missing.metric)}" if missing else "")
                          + (f", left out {val(rows, GROUP, left_out_row(label))}" if left_out else "") + ")")

@@ -4,7 +4,7 @@ Mirrors ``uncertainty_quantification``: what every method is scored on is
 here, a method's own diagnostics in its directory.
 
     scores.py      UncertaintyEvaluator: the run's scores (its method's
-                   ``UQMethod.scores``) vs answer correctness (AUROC, Brier);
+                   ``UQMethod.scores``) vs answer correctness (AUROC, Brier, ECE);
                    QA, every method                          group ``uncertainty``
     report.py      ReportUncertaintyEvaluator: the method's ``report_field``
                    vs a report's nugget coverage (Kendall's tau-b, Brier);
