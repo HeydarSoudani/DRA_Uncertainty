@@ -41,7 +41,7 @@ WORKERS=${WORKERS:-3}              # generate stage: one query-level worker per 
 #                and stops it after; a uq-only job needs 1 GPU
 #   qwen3.5_9b   OpenRouter (or scripts/run_dra_inference_cpu.sh)
 #   qwen3.6_27b  OpenRouter (or scripts/run_dra_inference_cpu.sh)
-UQ_METHOD=${UQ_METHOD:-verbal,belief_model}
+UQ_METHOD=${UQ_METHOD:-verbalized_confidence,belief_model}
 UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}
 if [[ "$UQ_MODEL" == "qwen3.5_4b" ]]; then
     UQ_WORKERS=${UQ_WORKERS:-64}  # uq stage: queries at once; the local server batches them

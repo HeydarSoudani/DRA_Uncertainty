@@ -3,7 +3,7 @@
 One folder per uncertainty quantification run of the generation (a *run*:
 ``{method}/{model}`` for a method that calls an LLM, e.g.
 ``belief_model/qwen3.5_9b``, or ``{method}`` for one that calls none, e.g.
-``verbal``; ``uncertainty_quantification.UQMethod.run_name``).  Every
+``verbalized_confidence``; ``uncertainty_quantification.UQMethod.run_name``).  Every
 method writes the same three kinds of line, so one reader serves them all:
 
     line 1  {"record": "meta", "schema_version": <the method's>, "query_id": "q1",

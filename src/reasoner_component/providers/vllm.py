@@ -78,6 +78,8 @@ class VLLMGenerator(BaseGenerator):
             api_base = require_spec(self.model_name).api_base
         self.api_base = api_base.rstrip("/")
         self.token_meter = TokenMeter()
+        # The finish reason of the last plain completion, None before any.
+        self.last_finish_reason: Optional[str] = None
         if "request_timeout" in params:
             timeout = params.pop("request_timeout")
         self._params: Dict[str, Any] = {"temperature": temperature, "max_tokens": max_tokens, **params}
@@ -206,6 +208,7 @@ class VLLMGenerator(BaseGenerator):
     def _reply(self, response: Any, strip_think: bool, return_reasoning_fallback: bool) -> str:
         self.token_meter.record_usage(response.usage)
         choice = response.choices[0]
+        self.last_finish_reason = choice.finish_reason
         return reply_text(choice.message, strip_think=strip_think, return_reasoning_fallback=return_reasoning_fallback,
                           finish_reason=choice.finish_reason, model=self.model_name)
 

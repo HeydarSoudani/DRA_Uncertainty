@@ -1,27 +1,36 @@
 """A uq run's confidence against the correctness of the agent's answer: does
 it rank correct answers above wrong ones, and is it calibrated?
 
-QA datasets, once per uq run.  Per query: y is the correctness of the final
-answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``; a judge
-error leaves the query out); the scores are those the run's method declares
-(``UQMethod.scores``), read from each query's final line:
+QA datasets, once per uq run, every method.  Per query: y is the correctness
+of the final answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``;
+a judge error leaves the query out).  The scores are those the run's method
+declares (``UQMethod.scores``, :class:`uncertainty_quantification.Score`),
+each read from the field it names in the query's final line
+(``uq/{run}/{qid}.jsonl``), in [0, 1]:
 
-    belief_model   belief rule-based (the fixed function of the final
-                   beliefs' statuses, ``certainty_formula``) and the belief
-                   LLM score (the final scorer's s_T, ``certainty``, only
-                   when the scorer ran), the headline
-    verbal         the agent's stated confidence (``confidence``); a query
-                   without one is scored 0.5 (``Score.missing``) and counted
+* ``headline``: the method's main score; the queries measured are the judged
+  ones with it;
+* ``requires``: a final-line field that must be set for the score to count
+  (e.g. the belief model's LLM score needs its final scorer to have run);
+* ``missing``: the value of a query whose final line lacks the score (e.g.
+  0.5 for an answer stating no verbalized confidence), counted in its own
+  row; without it such a query is left out of that score;
+* ``label_field``: a final-line field copied next to the score's column.
+
+The scores a method's evaluator fits per run (``UQMethod.calibrated_scores``,
+``uq/<method>/``) are measured here too, on the finals that evaluator builds.
 
 Every score is measured on the judged queries with the headline score (a
-score with ``missing`` has one for every query); a score without
-``missing`` on those of them where it has a value, with its own n.  The
-queries left out are logged.
+score with ``missing`` has one for every query with a final line); a score
+without ``missing`` on those of them where it has a value, with its own n.
 
-Rows (``uncertainty`` group), per score: ``{label}: missing (scored m)``
-(a score with ``missing``), ``{label} AUROC`` (bootstrap CI over queries)
-and ``{label} Brier``.  Per query: each score's column (the raw value,
-blank when missing) and its ``_label`` column when it has one.  No LLM call.
+Rows (``uncertainty`` group), per score: ``{label}: missing (scored m)`` (a
+score with ``missing``: the queries scored m), ``{label}: left out`` (the
+judged queries the score is not measured on: no final line, no value, or
+no headline score; only when there is one, so a parse failure of the
+method shows), ``{label} AUROC`` (bootstrap CI over queries) and ``{label}
+Brier``.  Per query: each score's column (the raw value, blank when
+missing) and its ``_label`` column when it has one.  No LLM call.
 """
 
 import logging
@@ -72,9 +81,9 @@ def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: L
 
     judged = [r for r in effective.values() if r["y"] is not None]
     common = [r for r in judged if r[headline.column] is not None]
-    left_out = {"judge error": len(effective) - len(judged), "no headline score": len(judged) - len(common)}
-    if any(left_out.values()):
-        logger.info("uncertainty evaluation (%s): queries left out %s", headline.label, left_out)
+    dropped = {"judge error": len(effective) - len(judged), "no headline score": len(judged) - len(common)}
+    if any(dropped.values()):
+        logger.info("uncertainty evaluation (%s): queries left out %s", headline.label, dropped)
 
     def stat(fn, column):
         return lambda rs: fn(np.array([r["y"] for r in rs], dtype=float),
@@ -87,6 +96,8 @@ def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: L
             missing = sum(1 for qid, r in effective.items() if r["y"] is not None and r[headline.column] is not None
                           and per_query[qid][s.column] is None)
             res.add(m.GROUP, m.missing_row(s.label, s.missing), missing, n=len(scored))
+        if len(judged) > len(scored):
+            res.add(m.GROUP, m.left_out_row(s.label), len(judged) - len(scored), n=len(judged))
         res.add(m.GROUP, m.auroc_row(s.label), stat(auroc, s.column)(scored),
                 *bootstrap_ci(scored, stat(auroc, s.column)), len(scored))
         res.add(m.GROUP, m.brier_row(s.label), stat(brier, s.column)(scored), n=len(scored))

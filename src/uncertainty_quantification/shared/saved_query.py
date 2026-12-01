@@ -9,11 +9,12 @@ gives, per query, what the agent's turns showed:
   ``BasicAgent._record_iteration``): its queries, the documents it showed
   (the lines' ``seen_docs``, in order; their text is read from the corpus by
   id, ``CorpusLookup``, and shaped as the run's retriever returns a
-  document, :func:`corpus_doc`; nothing is retrieved again) and the agent's
-  turn (``agent_turn_text`` of the lines' reasoning; ``cpm_report`` reads
-  none, :data:`NO_TURN_AGENTS`);
+  document, :func:`corpus_doc`; nothing is retrieved again), each search
+  call apart (one line each: its query and documents) and the agent's turn
+  (``agent_turn_text`` of the lines' reasoning, and its whole reasoning;
+  ``cpm_report`` reads none, :data:`NO_TURN_AGENTS`);
 * the answer turn (``answer_turn``): the reasoning after the last search and
-  the generation as the agent returned it (the meta line's
+  (also whole, ``full_answer_reasoning``) and the generation as the agent returned it (the meta line's
   ``agent_generation``; ``generation/{qid}.md`` has the References section
   the pipeline appends, and its docid citations renumbered).  The belief
   model's final update reads the reasoning (``answer_reasoning``; none for
@@ -21,13 +22,13 @@ gives, per query, what the agent's turns showed:
   (``BeliefModel.finish_answer``).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from utils.run_files.trajectory import read_trajectory
 
-from .agent_turn import agent_turn_text, answer_reasoning, answer_turn
+from .agent_turn import agent_turn_text, answer_reasoning, answer_turn, full_answer_reasoning, full_reasoning
 
 #: Agents whose turns are not read (their reasoning is a plan or a section,
 #: not a turn on the search results).
@@ -41,12 +42,24 @@ TITLED_RETRIEVERS = ("bm25",)
 
 
 @dataclass
+class SearchCall:
+    """One search call of an iteration (one trajectory line): its query
+    ("" when the line has none) and the documents it returned, in order."""
+    query: str
+    doc_ids: List[str]
+
+
+@dataclass
 class SearchIteration:
-    """One search iteration of a saved trajectory."""
+    """One search iteration of a saved trajectory: its queries, documents
+    and turn (``agent_turn_text``), its calls one by one, and the turn's
+    whole reasoning (``full_reasoning``; "" for ``NO_TURN_AGENTS``)."""
     agent_iteration: int
     subqueries: List[str]
     doc_ids: List[str]
     agent_turn: Optional[str]
+    calls: List[SearchCall] = field(default_factory=list)
+    reasoning: str = ""
 
 
 @dataclass
@@ -60,6 +73,8 @@ class SavedQuery:
     # ``NO_TURN_AGENTS``) and the agent's generation.
     answer_reasoning: str = ""
     answer: Optional[str] = None
+    # The answer turn's whole reasoning (``answer_reasoning`` keeps its end).
+    full_answer_reasoning: str = ""
 
 
 def corpus_doc(doc_id: str, contents: str, retriever_name: str) -> Dict[str, Any]:
@@ -103,10 +118,14 @@ def read_saved_query(run_dir: Path, qid: str, policy_model: str) -> Optional[Sav
             subqueries=[q for q in (line.get("search_query") or line.get("query") for line in group) if q],
             doc_ids=[d for line in group for d in line.get("seen_docs") or []],
             agent_turn=agent_turn_text([line.get("think") for line in group]) if reads_turn else None,
+            calls=[SearchCall(query=line.get("search_query") or line.get("query") or "",
+                              doc_ids=list(line.get("seen_docs") or [])) for line in group],
+            reasoning=full_reasoning([line.get("think") for line in group]) if reads_turn else "",
         ))
     return SavedQuery(
         qid=qid, question=meta["question"], iterations=iterations,
         answer_turn=answer_turn(steps, meta["agent_generation"] or ""),
         answer_reasoning=answer_reasoning(steps) if reads_turn else "",
         answer=meta["agent_generation"] or None,
+        full_answer_reasoning=full_answer_reasoning(steps) if reads_turn else "",
     )

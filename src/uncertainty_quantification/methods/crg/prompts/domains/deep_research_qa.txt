@@ -1,0 +1,6 @@
+## The Agent's Success Criteria
+
+A deep research agent has successfully accomplished its user's task if and only if both of the following hold:
+
+1. Its final answer gives what the question asks for, in the form the question requests.
+2. Its final answer satisfies every condition that the question states.

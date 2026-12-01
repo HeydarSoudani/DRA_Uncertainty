@@ -1,0 +1,6 @@
+Question: {question}
+Reasoning: {reasoning}
+Here are some brainstormed ideas: {ideas}
+Possible Answer: {answer}
+Is the possible answer: (A) True (B) False
+The possible answer is:

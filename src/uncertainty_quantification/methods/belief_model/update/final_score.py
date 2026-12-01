@@ -52,7 +52,7 @@ _CONFIDENCE_RE = re.compile(r"^[ \t>*#_-]*confidence[*_ \t]*:.*(?:\n|$)", re.IGN
 def clean_response(response: str) -> str:
     """The agent's final response as the scorer reads it: its citations
     and its confidence line removed (the scorer judges from the belief,
-    and s_T is compared with the agent's verbal confidence)."""
+    and s_T is compared with the agent's verbalized confidence)."""
     text = _CONFIDENCE_RE.sub("", _CITATION_RE.sub("", response))
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 

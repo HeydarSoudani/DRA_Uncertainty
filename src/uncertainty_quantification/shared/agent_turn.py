@@ -27,11 +27,17 @@ MAX_REASONING_CHARS = 6000
 FINAL_ANSWER_HEADER = "Final answer:"
 
 
+def full_reasoning(thinks: Iterable[Optional[str]]) -> str:
+    """The non-empty *thinks*, stripped, in order, joined by a blank line:
+    a turn's whole reasoning (``agent_turn_text`` keeps its end only)."""
+    return "\n\n".join(t.strip() for t in thinks if t and t.strip())
+
+
 def agent_turn_text(thinks: Iterable[Optional[str]], answer: Optional[str] = None) -> str:
-    """The turn of one iteration: its reasoning (the non-empty *thinks*, in
-    order, the last ``MAX_REASONING_CHARS`` kept); for the answer turn,
+    """The turn of one iteration: its reasoning (``full_reasoning`` of
+    *thinks*, the last ``MAX_REASONING_CHARS`` kept); for the answer turn,
     then its final *answer* under ``FINAL_ANSWER_HEADER``."""
-    reasoning = "\n\n".join(t.strip() for t in thinks if t and t.strip())
+    reasoning = full_reasoning(thinks)
     if len(reasoning) > MAX_REASONING_CHARS:
         reasoning = "..." + reasoning[-MAX_REASONING_CHARS:]
     if answer is None:
@@ -59,6 +65,12 @@ def _after_last_search(steps: List[Dict[str, Any]]) -> List[Optional[str]]:
     of an iteration that searched; trajectory steps or their saved lines)."""
     last = max((i for i, s in enumerate(steps) if s.get("search_step") is not None), default=-1)
     return [s.get("think") for s in steps[last + 1:]]
+
+
+def full_answer_reasoning(steps: List[Dict[str, Any]]) -> str:
+    """The answer turn's whole reasoning (``full_reasoning`` of the steps
+    after the last search); "" when there is none."""
+    return full_reasoning(_after_last_search(steps))
 
 
 def answer_reasoning(steps: List[Dict[str, Any]]) -> str:

@@ -1,0 +1,165 @@
+"""DoG, a DAG of grounds built from the agent's trajectory (``--uq-method dog``).
+
+Paper:        "Sniffing Out Overconfidence" (DoG), NeurIPS 2026
+              (papers/20545_DoG_Sniffing_Out_Overcon.pdf): Section 3,
+              Appendices B, H (features), I (calibration), M.2 (prompt).
+Code:         no repository.  Reference implementation: the paper's
+              playground, https://calibration-playground.vercel.app/ (its JS
+              bundle ``/assets/index-DleNUVks.js``, fetched 2026-12-01),
+              ported here: the Stage-1 prompt and its serialization
+              (``serialize``), the reply parser (``parse``), the 8 features
+              (``features``), the calibrator and its bundled prior
+              (``calibrator``).
+
+What it does.  An LLM reads the question, the agent's answer and its
+trajectory and writes a DAG of grounds as JSON: constraint, retrieved fact,
+failed retrieval, inference and answer nodes, each with its parents
+(supports / refutes / derives_from), the steps it cites, its evidence
+quality, hedging and plausibility, and graph-level judgments (answer
+consistency, every constraint addressed).  Eight features of the DAG
+(``features``) go into a logistic calibrator (``calibrator``).
+
+This stage (one builder call per query, no labels):
+1. The trajectory as DoG's code records it (``shared.tool_steps``: one step
+   per search call, then the ``final_answer`` step), serialized and put in
+   the "v5" Stage-1 prompt as DoG's code does (``serialize``), with its
+   system prompt; both verbatim from the bundle (``prompts/``).
+2. The reply parsed as DoG's code does (``parse``); a reply without a JSON
+   object with ``nodes`` and ``answer_node_id`` gives no DAG and no score
+   (DoG: the task has no DAG and no confidence).
+3. The 8 features of the DAG and its confidence under DoG's bundled prior
+   calibrator (``calibrator.PRIOR``, fitted on gpt-5.4-nano GAIA+GPQA runs):
+   the label-free DoG score, ``confidence``.
+
+The supervised score is DoG's per-cell calibration (the bundle's ``_p``):
+nested cross-validated predictions of a calibrator fitted on the cell's
+correctness labels, or the prior when the cell has fewer than 10 correct
+or 10 wrong answers.  It needs every query's label, so the evaluation runs
+it on the saved features (``evaluation.uq.dog``); a cell is one uq run
+(one dataset, one agent; DoG: dataset × model × tool regime).
+
+Where it departs from DoG's code, and why:
+* The builder is one backbone for every baseline (``--uq-model``, through
+  the API with its OpenRouter provider pin), not the agent's own model:
+  every method is compared on the same model.
+* Reasoning off and temperature 0, as for every baseline call (DoG: the
+  provider's default temperature, ``reasoning_effort`` low).
+* Output cap 16,000 tokens: the bundle's only stated cap (its Anthropic
+  calls); it sends none to other providers.
+* Our agents have no ``final_answer`` tool: its step is built from the
+  answer turn (``shared.tool_steps``).
+* A prompt past the context window is saved with ``error`` and no DAG;
+  any other API error is not a missing DAG: the query is not saved and the
+  next uq stage runs it again, as for every uq method.
+
+Per-query file ``uq/dog/{model}/{query_id}.jsonl``, schema_version 2::
+
+    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+             "tool_steps": 13, "prompt_chars": 25120,
+             "tokens": {"input_tokens": 7034, "output_tokens": 2210, "total_tokens": 9244, "num_calls": 1}}
+    last    {"record": "final", "query_id": "q1", "confidence": 0.62, "parsed": true,
+             "answer": "Matthew Arnum Barnor", "reply": "...", "finish_reason": "stop", "error": null,
+             "features": {"v3_consistency": 1.0, ..., "frac_orphan": 0.25},
+             "agent_support_strength": 0.8, "dag": {...}}
+
+``confidence`` (the prior's) and ``features`` are null without a DAG
+(``parsed`` false; the reply is kept); the evaluation leaves such a query
+out.  ``agent_support_strength`` is the builder's ``support_strength`` of
+the candidate marked ``is_agent_answer`` (recorded, not scored; DoG does
+not score it either).  The prompts are ``prompts/system.txt`` (``Zf``) and
+``prompts/user.txt`` (``Qf``, the bundle's "v5" Stage-1 prompt).
+
+Schema 2 (2026-12-01): the common final fields (``finish_reason``,
+``error``); a context-window error saved.
+"""
+
+from typing import Any, Callable, Dict, Optional
+
+from ...base import DocsOf, Score, UQOutput, UQScorer
+from ...shared.baseline import (TrajectoryBaseline, baseline_llm, context_window_error, final_fields,
+                                last_finish_reason, usage_since)
+from ...shared.saved_query import SavedQuery
+from ...shared.tool_steps import tool_steps
+from .calibrator import PRIOR, PRIOR_NOTE, predict
+from .features import FEATURES, dag_features
+from .parse import parse_dag
+from .serialize import (PROMPTS_DIR, MAX_INPUT_CHARS, MAX_OBSERVATION_CHARS, MAX_REASONING_CHARS, MAX_TASK_CHARS,
+                        SYSTEM_PROMPT, build_prompt)
+
+#: Output tokens of the builder's reply (module docstring).
+MAX_TOKENS = 16000
+#: Seconds per call: a DAG is thousands of tokens long, past the short
+#: replies' ``API_REQUEST_TIMEOUT``.
+REQUEST_TIMEOUT = 600.0
+
+
+def agent_support_strength(dag: Dict[str, Any]) -> Optional[float]:
+    """The ``support_strength`` of the first candidate with ``is_agent_answer``
+    true, when it is a number."""
+    candidates = dag.get("candidates")
+    if not isinstance(candidates, list):
+        return None
+    for c in candidates:
+        if isinstance(c, dict) and c.get("is_agent_answer") is True:
+            value = c.get("support_strength")
+            return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return None
+
+
+class DogUQ(TrajectoryBaseline):
+    """DoG's DAG of grounds, its features and its prior confidence (module docstring)."""
+
+    name = "dog"
+    description = ("an LLM builds a DAG of grounds from the agent's trajectory; 8 graph features into a "
+                   "logistic calibrator: the bundled prior here, nested CV per run in the evaluation "
+                   "(DoG, NeurIPS 2026, reference code of its playground)")
+    schema_version = 2
+    eval_min_schema = 2
+    scores = (Score("DoG (prior)", "dog_prior", "confidence", headline=True),)
+    #: DoG's per-run nested-CV calibration of the saved features
+    #: (``evaluation/uq/dog``; ``mode``: how each value was made).
+    calibrated_scores = (Score("DoG (nested CV)", "dog_cv", "confidence", headline=True, label_field="mode"),)
+    prompt_dir = PROMPTS_DIR
+
+    def settings(self) -> Dict[str, Any]:
+        return {**super().settings(), "max_tokens": MAX_TOKENS, "features": list(FEATURES), "prior": PRIOR_NOTE,
+                "trajectory_limits": {"task": MAX_TASK_CHARS, "input": MAX_INPUT_CHARS,
+                                      "observation": MAX_OBSERVATION_CHARS, "reasoning_trace": MAX_REASONING_CHARS}}
+
+    def new_scorer(self) -> "DogScorer":
+        return DogScorer(baseline_llm(self.call_llm(), self.api_base), self.max_passage_tokens())
+
+
+class DogScorer(UQScorer):
+    """One builder call per query on its own generator (its own token count)."""
+
+    def __init__(self, llm, max_passage_tokens: Optional[int]) -> None:
+        self.llm = llm
+        self.max_passage_tokens = max_passage_tokens
+
+    def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
+              progress: Callable[[str], None]) -> UQOutput:
+        given = tool_steps(saved, docs_of, self.max_passage_tokens)
+        prompt = build_prompt(saved.question, given)
+        meta: Dict[str, Any] = {"tool_steps": len(given.steps), "prompt_chars": len(prompt)}
+        final = final_fields(given.answer, features=None, agent_support_strength=None, dag=None)
+        before = self.llm.token_meter.snapshot()
+        progress("DoG builder call")
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+        try:
+            reply = self.llm.complete(messages, max_tokens=MAX_TOKENS, request_timeout=REQUEST_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            error = context_window_error(exc)
+            if error is None:  # not saved: the next uq stage runs it again
+                return UQOutput(failed=f"DoG builder call: {type(exc).__name__}: {exc}")
+            final["error"] = error
+            meta["tokens"] = usage_since(self.llm, before)
+            return UQOutput(meta=meta, final=final)
+        meta["tokens"] = usage_since(self.llm, before)
+        dag = parse_dag(reply)
+        final.update(parsed=dag is not None, reply=reply, finish_reason=last_finish_reason(self.llm), dag=dag)
+        if dag is not None:
+            x = dag_features(given.steps, dag)
+            final.update(confidence=predict(PRIOR, x), features=dict(zip(FEATURES, x)),
+                         agent_support_strength=agent_support_strength(dag))
+        return UQOutput(meta=meta, final=final)

@@ -12,8 +12,8 @@ Rows (``generation`` group):
     evaluated      queries with a ground-truth answer
     judge errors   queries the judge could not score (counted incorrect)
 
-Per query: ``correct`` (blank on a judge error).  The agent's verbal
-confidence is a uq method (``uncertainty_quantification.methods.verbal``).
+Per query: ``correct`` (blank on a judge error).  The agent's verbalized
+confidence is a uq method (``uncertainty_quantification.methods.verbalized_confidence``).
 """
 
 from pathlib import Path

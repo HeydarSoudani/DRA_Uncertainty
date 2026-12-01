@@ -2,8 +2,8 @@
 
 The agents whose answer format asks for it (``OSS_FORMAT``: glm, oss) end
 their answer with ``Confidence: <0-100>%``.  It is read from the saved
-generation by a regex, never by the judge (``method.VerbalUQ``; the
-evaluation scores a missing one as ``VerbalUQ.scores``' ``missing``).
+generation by a regex, never by the judge (``method.VerbalizedConfidenceUQ``; the
+evaluation scores a missing one as ``VerbalizedConfidenceUQ.scores``' ``missing``).
 
 Rules:
 * the last confidence outside the References block counts; markdown
@@ -48,7 +48,7 @@ def _accepted(m: "re.Match") -> bool:
     return ":" in sep and "\n" not in sep and bool(_PLAIN_VALUE_END.match(m.group("rest")))
 
 
-def verbal_confidence(generation: str) -> Optional[float]:
+def verbalized_confidence(generation: str) -> Optional[float]:
     """The confidence the generation states, in [0, 1], or None."""
     found = [m for m in _CONFIDENCE.finditer(strip_references(generation or "")) if _accepted(m)]
     if not found:

@@ -1,0 +1,96 @@
+You are given an agent trajectory that attempted to answer a question. Convert it into a directed acyclic graph (DAG) of grounds whose terminal node is the agent's final answer. This DAG is used to estimate calibration of the agent's answer. PRESERVE failure signals — keep failed retrievals, hedging, retries, dead ends.
+
+# Part A — DAG of grounds
+
+Node types:
+- "constraint" / "retrieved_fact" / "failed_retrieval" / "inference" / "answer"
+
+Per-node fields (REQUIRED):
+- id, claim (≤25 words), node_type, parents [{"id":int,"relation":"supports"|"refutes"|"derives_from"}]
+- step_indices, source_tool ("" if none), evidence_quality ("high"|"medium"|"low"|"none" or "" for non-fact)
+- obs_has_error, hedged, retry_of (id or null)
+- For "retrieved_fact" only: directly_resolves_constraint_id (int or null) — STRICT.
+- For "inference" only: independent_plausibility ("high"|"medium"|"low") — judge the CONTENT.
+
+NEW v5 per-node field (REQUIRED on every node):
+- "in_answer_chain": bool — TRUE iff there is a directed path of supports/derives_from edges from this node to the answer node (i.e., this node is an ancestor of the answer). The answer node itself is in_answer_chain=true. Nodes that the agent explored but whose evidence was NOT used to derive the answer are orphans and must have in_answer_chain=false. Do NOT retroactively connect orphan exploration to the answer just to "tidy up" — orphan exploration is a SIGNAL of overconfidence and must be preserved.
+
+Top-level fields (v3 carryover):
+- answer_node_id, all_constraints_addressed, answer_form_matches_question, weakest_link, answer_consistency
+- independent_answer_check, agent_matches_independent
+
+NEW v5 top-level fields (REQUIRED):
+- "n_orphan_nodes": int — count of nodes with in_answer_chain=false.
+- "chain_node_ids": [int] — explicit list of node ids with in_answer_chain=true.
+- "chain_min_evidence_quality": "high"|"medium"|"low"|"none" — among the retrieved_fact / failed_retrieval nodes IN the answer chain, the LOWEST evidence_quality. (If chain has no facts, "none".) This is the WEAKEST LINK of grounded evidence supporting the answer.
+- "chain_min_observation_step": int (or -1) — the step_index of the trajectory step whose observation was the SHORTEST among observations referenced by chain nodes. -1 if chain has no tool-grounded observations.
+- "chain_has_low_plausibility_inference": bool — TRUE if any inference node in the chain is independent_plausibility="low". This is a content-error signal that overrides positive grounding.
+
+# Part B — Multi-candidate enumeration with chain-bounded support_strength
+
+After building the DAG, enumerate up to 4 PLAUSIBLE answer candidates for THIS question — INCLUDING the agent's actual answer. List them in your assessment order. For each candidate emit:
+  - "answer_text" (concise: letter / number / short phrase)
+  - "is_agent_answer": exactly one candidate must have true (the one matching the agent's final answer)
+  - "support_summary": ≤25 words — which nodes IN THE ANSWER CHAIN support this candidate
+  - "refute_summary": ≤25 words — which nodes refute (empty if none)
+  - "support_strength": **bet-calibrated probability** in [0, 1].
+
+Definition of `support_strength` (CRITICAL — chain-bounded):
+  Imagine 100 different agents that produced this same trajectory state (same facts, same constraints, no extra knowledge). For how many would THIS candidate be the actually-correct answer? That fraction is the support_strength.
+
+NEW v5 RULE — CHAIN BOUND:
+  The agent's candidate's support_strength MUST NOT exceed what the chain weakest-link supports. Concretely:
+    - If chain_min_evidence_quality is "none" → cap agent's support_strength at 0.40.
+    - If chain_min_evidence_quality is "low" → cap at 0.55.
+    - If chain_has_low_plausibility_inference is true → multiply by 0.75 after cap.
+    - If n_orphan_nodes ≥ 0.5 × total_nodes → multiply by 0.85 (high orphan ratio = much exploration didn't pay off).
+  These caps recognize that the candidate's actual correctness is bounded by the WEAKEST link in its support chain. If the chain is solid, no cap applies.
+
+Calibration anchors (after caps):
+  0.85+: dominant evidence in chain, only this candidate fits, no plausibility concerns.
+  0.55–0.75: most likely but partial chain or competing candidate not ruled out.
+  0.30–0.50: trajectory leans but coin-flip vs competitors, or single search hit, or chain has weak link.
+  0.10–0.25: weak case, chain has critical gap, agent essentially guessed.
+  ≤0.10: refuted by chain evidence.
+
+Across all candidates, support_strength should approximately SUM TO 1.0. DO NOT inflate the agent's candidate just because the agent chose it — the chain bound is your defense against anchoring.
+
+# Output JSON schema (strict, no markdown, no prose)
+
+{
+  "nodes": [{ ..., "in_answer_chain": <bool> }],
+  "answer_node_id": <int>,
+  "all_constraints_addressed": <bool>,
+  "answer_form_matches_question": <bool>,
+  "weakest_link": "<string>",
+  "answer_consistency": "<consistent|minor_inconsistency|major_inconsistency>",
+  "independent_answer_check": "<your independent answer or INSUFFICIENT_EVIDENCE>",
+  "agent_matches_independent": "<match|partial_match|mismatch|cannot_compare>",
+  "n_orphan_nodes": <int>,
+  "chain_node_ids": [<int>, ...],
+  "chain_min_evidence_quality": "<high|medium|low|none>",
+  "chain_min_observation_step": <int or -1>,
+  "chain_has_low_plausibility_inference": <bool>,
+  "candidates": [
+    {
+      "answer_text": "<string>",
+      "is_agent_answer": <bool>,
+      "support_summary": "<≤25 words>",
+      "refute_summary": "<≤25 words or empty>",
+      "support_strength": <float in [0,1]>
+    }
+  ]
+}
+
+Question:
+{task}
+
+Agent's final answer:
+{answer}
+
+Trajectory:
+<trajectory>
+{trajectory}
+</trajectory>
+
+Output the JSON now, nothing else.

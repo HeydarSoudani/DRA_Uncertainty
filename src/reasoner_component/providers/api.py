@@ -40,6 +40,11 @@ class APIGenerator(BaseGenerator):
         """Cumulative token usage of every call."""
         return self._client.token_meter
 
+    @property
+    def last_finish_reason(self) -> Optional[str]:
+        """The finish reason of the last ``complete`` reply (None before any)."""
+        return self._client.last_finish_reason
+
     def set_extra_body(self, **fields: Any) -> "APIGenerator":
         """Merge *fields* into the ``extra_body`` of every call (e.g. an
         OpenRouter ``provider`` pin); returns the generator."""
@@ -79,6 +84,14 @@ class APIGenerator(BaseGenerator):
     async def acomplete_with_tools(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
                                    **kwargs) -> Tuple[str, List[Dict[str, Any]]]:
         return await self._client.acomplete_with_tools(messages, tools, **kwargs)
+
+    def complete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                           **kwargs) -> Dict[str, Any]:
+        return self._client.complete_tool_turn(messages, tools, **kwargs)
+
+    async def acomplete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                                  **kwargs) -> Dict[str, Any]:
+        return await self._client.acomplete_tool_turn(messages, tools, **kwargs)
 
     def cleanup(self) -> None:
         self._client.cleanup()

@@ -144,6 +144,11 @@ class UQMethod(ABC):
     eval_min_schema: ClassVar[int] = 1
     #: The scores of its final line (QA datasets).
     scores: ClassVar[Tuple[Score, ...]] = ()
+    #: The scores the evaluation fits per run from the saved final lines and
+    #: the correctness labels, out of fold (e.g. DoG's nested-CV calibrator):
+    #: the method's evaluator in ``evaluation/uq/<method>/`` makes them;
+    #: their ``field`` names the confidence of the finals it builds.
+    calibrated_scores: ClassVar[Tuple[Score, ...]] = ()
     #: The final-line field compared with a report's nugget coverage (report
     #: datasets); None: not scored on reports.
     report_field: ClassVar[Optional[str]] = None
@@ -168,6 +173,11 @@ class UQMethod(ABC):
         that changes its output (other saved settings remove the run's files
         and run every query again).  Subclasses extend it."""
         return {"method": self.name, "uq_model": self.ctx.uq_model if self.uses_llm else None}
+
+    def max_passage_tokens(self) -> Optional[int]:
+        """The run's passage cut (its agent section): a method reading the
+        documents reads the text the agent was shown."""
+        return (self.ctx.run_config.get("agent") or {}).get("max_passage_tokens")
 
     def serve(self) -> ContextManager:
         """A context the queries run in (e.g. a local vLLM server for its

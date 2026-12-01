@@ -5,7 +5,7 @@ grading prompt of BrowseComp-Plus (Chen et al., 2025, arXiv:2508.06600),
 itself OpenAI's BrowseComp simple-evals prompt, kept verbatim
 (:data:`GRADER_TEMPLATE`).  Its ``confidence`` field is kept so saved verdicts
 stay valid, but not read: the agent's own confidence is a uq method
-(``uncertainty_quantification.methods.verbal``).  The judge model is
+(``uncertainty_quantification.methods.verbalized_confidence``).  The judge model is
 ``shared.judge.DEFAULT_JUDGE_MODEL``.
 
 Scoring: binary; accuracy = correct / evaluated (rows: ``accuracy.py``).

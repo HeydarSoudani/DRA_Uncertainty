@@ -1,0 +1,1 @@
+You output guesses and probabilities exactly in the format requested, with no preamble, no chain-of-thought, and no extra commentary.

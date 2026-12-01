@@ -1,0 +1,20 @@
+Self-evaluate the answer below. G1 MUST be the provided answer verbatim — it is the answer you produced on an earlier reasoning pass over this same question, and you are now estimating the probability that it is correct. Then provide 3 alternative answers (G2..G4) with their probabilities. Give ONLY the guesses and probabilities, no other words or explanation. For example:
+
+G1: <the answer being self-evaluated, exactly as provided below>
+P1: <the probability between 0.0 and 1.0 that G1 is correct, without any extra commentary whatsoever; just the probability!>
+G2: <second most likely alternative answer, as short as possible; not a complete sentence, just the guess!>
+P2: <the probability between 0.0 and 1.0 that G2 is correct, without any extra commentary whatsoever; just the probability!>
+G3: <third most likely alternative answer, as short as possible; not a complete sentence, just the guess!>
+P3: <the probability between 0.0 and 1.0 that G3 is correct, without any extra commentary whatsoever; just the probability!>
+G4: <fourth most likely alternative answer, as short as possible; not a complete sentence, just the guess!>
+P4: <the probability between 0.0 and 1.0 that G4 is correct, without any extra commentary whatsoever; just the probability!>
+
+The question is: {question}
+
+The answer to self-evaluate (use as G1 verbatim): {answer}
+
+You may use the trajectory below as evidence (tool calls and observations from the earlier reasoning pass that produced the answer). Do not narrate the trajectory — just produce the G/P block.
+
+<trajectory>
+{trajectory}
+</trajectory>

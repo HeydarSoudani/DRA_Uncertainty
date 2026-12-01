@@ -7,7 +7,7 @@ judges' saved verdicts are keyed on their input text:
 
     strip_references   the text before the first appended ``## References``
                        block (the answer judges; ``utils.citations``, also read
-                       by the verbal confidence method)
+                       by the verbalized confidence method)
     split_references   the report before its last References heading of any
                        level, and that block's ``[N] doc_id`` lines (Auto-ARGUE)
 """

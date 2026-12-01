@@ -1,0 +1,1 @@
+You convert agent trajectories into structured ground-DAGs that are used later for confidence calibration. Output strict JSON only.

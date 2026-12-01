@@ -11,9 +11,20 @@ here, a method's own diagnostics in its directory.
                    reports, methods scoring reports          group ``uncertainty``
     cost.py        CostEvaluator: tokens and LLM calls per query; every
                    method recording them                     group ``cost``
+    cv.py          what the calibrated scores share (``UQMethod.calibrated_scores``):
+                   DoG's repeats, folds and class minimum, the rows paired
+                   with their labels, the outer folds
     metrics.py     the names and log lines of ``uncertainty`` and ``cost``
     belief_model/  the belief model's diagnostics: evidence uptake, update
                    issues                                    group ``belief``
+    dog/           DogCalibrationEvaluator: DoG's per-run nested-CV
+                   calibration of its saved features; QA     group ``uncertainty``
+    sufficient_context/  SufficientContextEvaluator: the per-run logistic
+                   regression on the sufficiency label and the agent's
+                   verbalized confidence, and on the confidence alone;
+                   QA                                        group ``uncertainty``
+    tracer/        TracerEvaluator: DoG's TRACER grid chosen by Brier out
+                   of fold; QA                               group ``uncertainty``
 
 Every score here is read against the generation group's output (the answer
 verdicts or the Auto-ARGUE records), never judged again; no LLM call.
@@ -21,8 +32,13 @@ verdicts or the Auto-ARGUE records), never judged again; no LLM call.
 
 from .belief_model import EvidenceUptakeEvaluator, IssueEvaluator, evidence_uptake, issue_summary
 from .cost import CostEvaluator, uq_cost
+from .dog import DogCalibrationEvaluator, dog_calibration
 from .report import ReportUncertaintyEvaluator, report_scores
 from .scores import UncertaintyEvaluator, uq_scores
+from .sufficient_context import SufficientContextEvaluator, sufficient_context_scores
+from .tracer import TracerEvaluator, tracer_scores
 
-__all__ = ["CostEvaluator", "EvidenceUptakeEvaluator", "IssueEvaluator", "ReportUncertaintyEvaluator",
-           "UncertaintyEvaluator", "evidence_uptake", "issue_summary", "report_scores", "uq_cost", "uq_scores"]
+__all__ = ["CostEvaluator", "DogCalibrationEvaluator", "EvidenceUptakeEvaluator", "IssueEvaluator",
+           "ReportUncertaintyEvaluator", "SufficientContextEvaluator", "TracerEvaluator", "UncertaintyEvaluator",
+           "dog_calibration", "evidence_uptake", "issue_summary", "report_scores", "sufficient_context_scores",
+           "tracer_scores", "uq_cost", "uq_scores"]

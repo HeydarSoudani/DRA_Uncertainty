@@ -24,7 +24,7 @@ SUBSET=wiki2                       # empty = the dataset's default (layout.DATAS
 RETRIEVER=qwen3_emb_4b
 POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
 STAGE=${STAGE:-uq}                 # uq | eval
-UQ_METHOD=${UQ_METHOD:-verbal,belief_model}  # uq stage: methods, comma-separated (src/uncertainty_quantification UQ_METHODS)
+UQ_METHOD=${UQ_METHOD:-verbalized_confidence,belief_model}  # uq stage: methods, comma-separated (src/uncertainty_quantification UQ_METHODS)
 UQ_WORKERS=${UQ_WORKERS:-4}        # uq stage: queries at once per method (threads, API calls only)
 UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b (OpenRouter); qwen3.5_4b runs on local vLLM: scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}/, the others are kept
 LIMIT=${LIMIT:-100}                # uq stage only: trajectories left without a file per method; empty = all

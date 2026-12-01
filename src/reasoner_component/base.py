@@ -79,6 +79,13 @@ class BaseGenerator(ABC):
     ) -> Tuple[str, List[Dict[str, Any]]]:
         raise NotImplementedError
 
+    def complete_tool_turn(
+        self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], **kwargs
+    ) -> Dict[str, Any]:
+        """One assistant turn of a multi-turn tool conversation, the calls'
+        ids and raw arguments kept (``LiteLLMClient.acomplete_tool_turn``)."""
+        raise NotImplementedError
+
     def disable_thinking(self) -> "BaseGenerator":
         """Switch the model's own reasoning off for every call; returns the
         generator.  A no-op for a backend without such a switch."""

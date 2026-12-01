@@ -42,7 +42,7 @@ python experiments/inference/dra_inference.py \
 | `--retriever` | must have an index built for the dataset |
 | `--policy-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
 | `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |
-| `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `verbal,belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
+| `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `verbalized_confidence,belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
 | `--uq-model` | the LLM of the methods that call one, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--workers` | query-level worker processes of the generate stage: one per GPU on a GPU machine, CPU processes otherwise; `0` = auto (GPU count, 1 without GPU) |
@@ -71,7 +71,7 @@ trajectory's meta line; read by `src/uncertainty_quantification/shared/saved_que
 
 ```bash
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage generate --limit 3
-python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage uq --uq-method verbal,belief_model
+python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage uq --uq-method verbalized_confidence,belief_model
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage eval
 ```
 
@@ -85,7 +85,7 @@ ran with the same settings; the uq and eval stages are refused when the `dataset
 relevance threshold) differ. The corpus path is recorded but not compared (a data root may move); a change is printed.
 
 One generation, many uq runs: a run is one method, with its LLM for a method calling one (`{method}/{model}`, e.g.
-`belief_model/qwen3.6_27b`; `{method}` otherwise, e.g. `verbal`). Each run has its own folder `uq/{run}/` and its
+`belief_model/qwen3.6_27b`; `{method}` otherwise, e.g. `verbalized_confidence`). Each run has its own folder `uq/{run}/` and its
 own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another method or
 `--uq-model` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
 differ from that run's saved entry removes that run's files only (`uq/{run}/`), then saves the new settings, and runs
@@ -102,10 +102,10 @@ answer is correct. Adding a method is a new package with its `method.py`, listed
 
 | `--uq-method` | Confidence | Calls | Tasks | Files |
 |---|---|---|---|---|
-| `verbal` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbal/{qid}.jsonl` |
+| `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/{qid}.jsonl` |
 | `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}/{qid}.jsonl`, `.md` |
 
-A method not for the dataset's task (`verbal` on a report dataset) is skipped by the uq stage.
+A method not for the dataset's task (`verbalized_confidence` on a report dataset) is skipped by the uq stage.
 
 ## Belief model
 
@@ -391,7 +391,7 @@ files per schema, and the next uq stage makes them again.
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
 the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
 group) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
-`metrics.md` (e.g. `verbal`, `belief_model/qwen3.6_27b`; "-" on the generation's rows), with their per-query
+`metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.6_27b`; "-" on the generation's rows), with their per-query
 columns of `per_query.csv` prefixed `{run}/` and their section (update issues) titled `({run})`.
 
 | Group | Measures | Datasets |
@@ -400,9 +400,9 @@ columns of `per_query.csv` prefixed `{run}/` and their section (update issues) t
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
 | trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached | all |
-| uncertainty | per uq run, its method's scores: AUROC [CI], Brier (and `{score}: missing (scored m)` for a score with a missing value); `verbal`: verbal; `belief_model`: belief rule-based, belief LLM score | QA |
+| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], Brier, `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default). Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER (tuned, CV) | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
-| cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM (`belief_model`) | all |
+| cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM | all |
 | belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |
 
 CIs are 95% percentile bootstrap intervals over queries (1000 resamples, `evaluation.shared.measures`). Nothing else is
@@ -411,15 +411,15 @@ raw outputs stay in the run).
 
 **Uncertainty** (`src/evaluation/uq/`). y is the correctness of the final answer (a judge error leaves the
 query out). Per uq run (`uq/scores.py`) the scores its method declares (`UQMethod.scores`), read from each
-query's final line, on the queries with y and the method's headline score. `verbal` (the method `verbal`): the
+query's final line, on the queries with y and the method's headline score. `verbalized_confidence` (the method `verbalized_confidence`): the
 agent's own `Confidence: X%` (glm and oss; read from `generation/{qid}.md` by a regex,
-`src/uncertainty_quantification/methods/verbal/confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
+`src/uncertainty_quantification/methods/verbalized_confidence/confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
 text after a "%" value accepted), on every judged query; a query without a stated confidence (no confidence line, a
 tool call or narration as the final text) is scored 0.5 (unknown) and counted in the `missing` row, its
-per_query.csv cell left blank. `belief rule-based` (the fixed function of the final statuses,
+per_query.csv cell left blank. `Belief rule-based` (the fixed function of the final statuses,
 `certainty_formula`: the mean of the status probabilities of the beliefs the updater judges, aggregates left out) and
-`belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) of a `belief_model` run, on the
-queries with y and the LLM score. The verbal and belief rows can therefore have different n (verbal covers every
+`Belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) of a `belief_model` run, on the
+queries with y and the LLM score. The verbalized confidence and belief rows can therefore have different n (verbalized confidence covers every
 judged query of the run). Rows: AUROC [CI] and Brier for every score. On a report dataset (`uq/report.py`)
 s_T is the certainty of the final belief (the mean of the aspects' status probabilities; a report has no
 final scorer) and y the report's Auto-ARGUE nugget coverage: Kendall's tau-b [CI] (the ranking) and Brier (s_T as the
@@ -449,16 +449,16 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
 The terminal log prints one block: one line per group of the generation, then per uq run its lines:
 
 ```
-EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.6_27b, verbal  (n=200; scored now: generation, belief_model/qwen3.6_27b, verbal)
+EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.6_27b, verbalized_confidence  (n=200; scored now: generation, belief_model/qwen3.6_27b, verbalized_confidence)
 retrieval    Recall@N 0.232 | Precision@N 0.063 (N 60.9)
 generation   accuracy 0.185 (37/200)
 trajectory   searches 26.6 | agent tok 551912 | forced 0
 [belief_model/qwen3.6_27b]
-uncertainty  belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
+uncertainty  Belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | Belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
 cost         tokens 101751 | calls 24.0 (n 100)
 belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009
-[verbal]
-uncertainty  verbal AUROC 0.798 [0.71,0.87] Brier 0.636 (n 200, missing 0)
+[verbalized_confidence]
+uncertainty  Verbalized confidence AUROC 0.798 [0.71,0.87] Brier 0.636 (n 200, missing 0)
 ```
 
 `src/utils/run_files/` writes and reads every per-query file of the run directory and reads `run_config.json`
@@ -533,7 +533,7 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 │   │                               iteration), then the meta line (counts, agent data, agent_generation)
 │   └── {qid}.md                    the same trajectory, human-readable, written live
 ├── uq/                             uq stage, one folder per uq run
-│   ├── verbal/{qid}.jsonl          meta line + final line (the stated confidence)
+│   ├── verbalized_confidence/{qid}.jsonl          meta line + final line (the stated confidence)
 │   └── belief_model/{model}/       one folder per --uq-model short name
 │       ├── {qid}.jsonl             meta line (beliefs) + one line per search iteration + final line
 │       └── {qid}.md                the same belief, human-readable
@@ -547,7 +547,7 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 `{agent}` is the `--policy-model` name (`oss_20b`, not the internal agent `oss`), as is `agent.policy_model` in
 `run_config.json`. `_{query_key}` is in the name only when it is not the dataset's default. Each fact has one file: the run settings are
 in `run_config.json` only, the final generation in `generation/{qid}.md` only, the aggregates in `eval/metrics.md` only.
-`eval/per_query.csv` repeats per-query values of the other files (correctness, s_T, verbal confidence, tokens): it is
+`eval/per_query.csv` repeats per-query values of the other files (correctness, s_T, verbalized confidence, tokens): it is
 evaluation output, rebuilt by every evaluation and never read by inference or training. An evaluation removes the
 `summary.json` of earlier code.
 

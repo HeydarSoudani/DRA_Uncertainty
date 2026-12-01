@@ -39,8 +39,8 @@ from .shared.files import (EVAL_DIR, GENERATION_EVAL_DIR, METRICS_FILE, PER_QUER
 from .shared.log import RULE, log_lines
 from .shared.result import NO_RUN, GroupResult, Row, Section
 from .trajectory import TrajectoryEvaluator
-from .uq import (CostEvaluator, EvidenceUptakeEvaluator, IssueEvaluator, ReportUncertaintyEvaluator,
-                 UncertaintyEvaluator)
+from .uq import (CostEvaluator, DogCalibrationEvaluator, EvidenceUptakeEvaluator, IssueEvaluator,
+                 ReportUncertaintyEvaluator, SufficientContextEvaluator, TracerEvaluator, UncertaintyEvaluator)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,9 @@ EVALUATORS = (
     # once per uq run (scope UQ_RUN; evaluation/uq/)
     UncertaintyEvaluator,         # uncertainty (QA, reads ctx.accuracy), every method
     ReportUncertaintyEvaluator,   # uncertainty (reports, reads ctx.report), every method
+    DogCalibrationEvaluator,      # uncertainty (QA, reads ctx.accuracy), dog: nested CV
+    SufficientContextEvaluator,   # uncertainty (QA, reads ctx.accuracy), sufficient_context: CV logistic
+    TracerEvaluator,              # uncertainty (QA, reads ctx.accuracy), tracer: DoG grid, out of fold
     CostEvaluator,                # cost, every method recording tokens
     EvidenceUptakeEvaluator,      # belief (QA), belief_model
     IssueEvaluator,               # belief, belief_model
@@ -324,7 +327,7 @@ def _saved_generation_stale(run_dir: Optional[Path], results: Dict[str, Any]) ->
     if not any(r.uq_method == NO_RUN for r in saved_rows):
         return "No generation row in eval/metrics.md"
     if any(r.uq_method == NO_RUN and r.group == uq.metrics.GROUP for r in saved_rows):
-        # The layout before the uq stage: the verbal confidence was a row of
+        # The layout before the uq stage: the verbalized confidence was a row of
         # the generation; it is a uq run now.
         return "eval/metrics.md has uncertainty rows of the generation (the layout before the uq stage)"
     saved = read_header(path).get("queries")
@@ -347,8 +350,8 @@ def _keep_saved(run_dir: Path, kept: List[str], run_runs: List[str], rows: Dict[
     `` ({run})`` title suffix, a column by its ``{run}/`` prefix.  The runs
     are those of the run directory and those the saved rows name, so what a
     run without a folder left (its files removed) is dropped, never taken
-    for the generation's.  The longest matching run wins, so ``verbal`` and
-    a run named ``verbal/...`` stay apart."""
+    for the generation's.  The longest matching run wins, so ``verbalized_confidence`` and
+    a run named ``verbalized_confidence/...`` stay apart."""
     metrics_path, per_query_path = run_dir / METRICS_FILE, run_dir / PER_QUERY_FILE
     saved_rows = read_metrics(metrics_path) if metrics_path.exists() else []
     owners = sorted(set(run_runs + [r.uq_method for r in saved_rows if r.uq_method != NO_RUN]),

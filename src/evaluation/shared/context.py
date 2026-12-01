@@ -91,12 +91,19 @@ class EvalContext:
         qrels:        As in :class:`EvalSetup`.
         run:          The uq run being scored (scope ``UQ_RUN``), else None.
         method:       Its method (``uncertainty_quantification.UQMethod``
-                      class: its scores), else None.
+                      class: its ``scores``, ``calibrated_scores``,
+                      ``report_field``), else None.
         uq_files:     ``{query_id: (meta, steps, final)}`` of *run*
                       (``utils.run_files.load_uq_files``).
-        accuracy:     The raw output of the accuracy evaluator (``per_query``
-                      verdicts with ``correct``, ``judge_error``,
-                      ``verbal_confidence``); ``{}`` when answers are not scored.
+        accuracy:     The raw output of the accuracy evaluator
+                      (``generation/accuracy.py``): ``per_query`` records
+                      with ``query_id`` and ``correct``, plus ``judge_error``,
+                      ``extracted_final_answer`` and ``reasoning`` (LLM
+                      judge) or ``prediction``, ``gold`` and ``exact_match``
+                      (numeric match, no judge error); ``{}`` when answers
+                      are not scored.  The agent's verbalized confidence is
+                      not in them: it is a uq method's score, read from the
+                      generation.
         report:       The raw output of the report evaluator (Auto-ARGUE
                       ``per_query`` records); ``{}`` when reports are not scored.
     """

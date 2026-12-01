@@ -12,8 +12,9 @@ COST_GROUP = "cost"
 TOKENS = "tokens"
 CALLS = "calls"
 
-# A score's rows are named by its label (``UQMethod.scores``, e.g. "verbal",
-# "belief LLM score"): see the functions below.
+# A score's rows are named by its label (``UQMethod.scores`` and
+# ``UQMethod.calibrated_scores``, e.g. "Verbalized confidence", "Belief LLM score",
+# "DoG (nested CV)"): see the functions below.
 
 # Report targets s_T is compared with (``report.py``).
 QUERIES_SCORED = "queries scored"
@@ -24,6 +25,12 @@ COVERAGE_WEIGHTED = "nugget coverage (weighted)"
 def missing_row(score: str, value: float) -> str:
     """``"{score}: missing (scored {value})"``: the judged queries without the score."""
     return f"{score}: missing (scored {value:g})"
+
+
+def left_out_row(score: str) -> str:
+    """``"{score}: left out"``: the judged queries the score is not measured
+    on (no final line, no value, or no headline score)."""
+    return f"{score}: left out"
 
 
 def auroc_row(score: str) -> str:
@@ -53,18 +60,20 @@ def _scores(rows: List[Row]) -> List[str]:
 
 
 def run_log_line(rows: List[Row]) -> Optional[str]:
-    """A uq run's line: each score's AUROC and Brier (QA; with the missing
-    count of a score that has one), or s_T against nugget coverage
+    """A uq run's line: each score's AUROC and Brier (QA; with its missing
+    and left-out counts when it has them), or s_T against nugget coverage
     (reports); None without either."""
     labels = _scores(rows)
     if labels:
         parts = []
         for label in labels:
             missing = next((r for r in rows if r.group == GROUP and r.metric.startswith(f"{label}: missing")), None)
+            left_out = get(rows, GROUP, left_out_row(label))
             parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}"
                          f" Brier {val(rows, GROUP, brier_row(label))}"
                          f" (n {n(rows, GROUP, auroc_row(label))}"
-                         + (f", missing {val(rows, GROUP, missing.metric)}" if missing else "") + ")")
+                         + (f", missing {val(rows, GROUP, missing.metric)}" if missing else "")
+                         + (f", left out {val(rows, GROUP, left_out_row(label))}" if left_out else "") + ")")
         return "uncertainty  " + " | ".join(parts)
     if get(rows, GROUP, tau_vs(COVERAGE)):
         return (f"uncertainty  s_T tau-b vs coverage {ci(rows, GROUP, tau_vs(COVERAGE))}"

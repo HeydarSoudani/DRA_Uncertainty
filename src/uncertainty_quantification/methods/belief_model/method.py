@@ -127,8 +127,8 @@ class BeliefModelUQ(UQMethod):
     #: beliefs; the LLM score (s_T, the headline) is the final scorer's, set
     #: only when the scorer ran.
     scores = (
-        Score("belief rule-based", "belief_rule_based", "certainty_formula"),
-        Score("belief LLM score", "belief_llm_score", "certainty", headline=True,
+        Score("Belief rule-based", "belief_rule_based", "certainty_formula"),
+        Score("Belief LLM score", "belief_llm_score", "certainty", headline=True,
               requires="final_score", label_field="certainty_label"),
     )
     #: A report's s_T: the certainty of its final belief (no final scorer).
@@ -147,11 +147,6 @@ class BeliefModelUQ(UQMethod):
         check_belief_inputs(dataset, options["belief_source"], uq_model, options["max_beliefs"],
                             split=split, data_root=data_path)
 
-    def _max_passage_tokens(self) -> Optional[int]:
-        """The run's passage cut (the agent section): the belief update reads
-        the text the agent was shown."""
-        return (self.ctx.run_config.get("agent") or {}).get("max_passage_tokens")
-
     def settings(self) -> Dict[str, Any]:
         """The method, its LLM, the belief cap (as ``resolve_dataset_defaults``
         set it from the dataset), the belief source (asked and effective),
@@ -168,7 +163,7 @@ class BeliefModelUQ(UQMethod):
             "max_beliefs": options.get("max_beliefs"),
             "belief_source": options["belief_source"],
             "belief_source_effective": effective_belief_source(options["belief_source"], self.ctx.dataset),
-            "max_passage_tokens": self._max_passage_tokens(),
+            "max_passage_tokens": self.max_passage_tokens(),
             "openrouter_provider": belief_provider_pin(self.ctx.uq_model or ""),
             "gold_producer": gold_producer(self.ctx.dataset, options["belief_source"]),
         }
@@ -229,7 +224,7 @@ class BeliefModelUQ(UQMethod):
         query_shape = DATASET_SPECS[self.ctx.dataset].query_shape
         judge_llm = belief_llm(self.ctx.uq_model)
         belief_updater = build_belief_updater(judge_llm, model=self.ctx.uq_model, query_shape=query_shape,
-                                              max_passage_tokens=self._max_passage_tokens())
+                                              max_passage_tokens=self.max_passage_tokens())
         print(f"Belief model: belief updater {belief_updater.name}")
         # s_T: the final scorer on the same model (a short-answer query;
         # a report keeps the certainty of its final belief).

@@ -1,0 +1,196 @@
+"""P(True) on the agent's trajectory (``--uq-method p_true``).
+
+Paper:        Kadavath et al., "Language Models (Mostly) Know What They Know",
+              arXiv 2207.05221 (2022), Section 4 (self-evaluation, P(True)).
+Code:         none released by the authors.  Reference implementation:
+              LM-Polygraph, https://github.com/IINemo/lm-polygraph
+              (src/lm_polygraph/estimators/p_true.py, p_true_sampling.py).
+Adapted from: DoG, "Sniffing Out Overconfidence" (NeurIPS 2026), Appendix K.1:
+              P(True) for agent trajectories, one LLM call per task.
+
+What it does (DoG K.1).  One call per query with the question, the
+trajectory τ, the brainstormed ideas and the agent's answer::
+
+    [system] Respond with exactly one word: either True or False.
+    [user]   Question: {q_i}
+             Reasoning: {tau_i}
+             Here are some brainstormed ideas: {ideas}
+             Possible Answer: {a_i}
+             Is the possible answer: (A) True (B) False
+             The possible answer is:
+
+(``prompts/system.txt``, ``prompts/user.txt``, verbatim).  "The Reasoning
+block is omitted if τ_i is empty."  No few-shot demonstrations.  The
+confidence is read from the reply's token logprobs (``top_logprobs=5``):
+at the first token position with a True or False candidate,
+P(True) = mass(True) / (mass(True) + mass(False)) (``parse.p_true``); a
+reply without one has no score.
+
+Our setting (``shared.baseline``, as every trajectory baseline):
+* τ is the trajectory as DoG's code records it (``shared.tool_steps``: one
+  step per search call, then the ``final_answer`` step), each step in K.1's
+  fields ("Step <i>: Thought, Tool, Input, Observation";
+  ``shared.tool_steps.steps_text`` with the header ``Step <i>:``), nothing
+  cut: DoG states no limit for its baselines (App. M.2's limits are its
+  Stage-1 DAG prompt's); the question whole;
+* a_i is the agent's committed answer, the ``Exact Answer`` of its
+  generation (``shared.committed_answer``; "" when it gave none: the call is
+  made all the same, as DoG's code makes it); the ideas are "up to five
+  unique final_answer candidates" of τ, here the one answer the agent
+  commits to (``shared.answer_candidates``), one per line as in Kadavath
+  et al.
+
+Where it departs from DoG, and why:
+* The judge is one backbone for every baseline (``--uq-model``, the belief
+  model's LLM), not the agent's own model: every method is compared on the
+  same model.  Its logprobs come from the same weights at the same
+  precision on local vLLM (``utils.models.LOGPROB_LLM``: qwen3.6_27b ->
+  Qwen/Qwen3.6-27B-FP8; OpenRouter's FP8 hosts return no logprobs), so the
+  method needs a GPU; it starts the server and stops it after.
+* The model's own reasoning is off (``enable_thinking`` false) and decoding
+  greedy (temperature 0), as for every belief model call
+  (``shared.baseline``): the first content token is the verdict; the
+  logprobs do not depend on the temperature.
+* A prompt past the server's context window is saved with ``error`` and no
+  score; a reply without logprobs (a server fault) and any other error are
+  not saved, and the next uq stage runs the query again.
+
+Per-query file ``uq/p_true/{model}/{query_id}.jsonl``, schema_version 2::
+
+    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+             "tool_steps": 13, "prompt_chars": 61234,
+             "tokens": {"input_tokens": 11034, "output_tokens": 2, "total_tokens": 11036, "num_calls": 1}}
+    last    {"record": "final", "query_id": "q1", "confidence": 0.83, "parsed": true,
+             "answer": "Matthew Arnum Barnor", "reply": "True", "finish_reason": "stop", "error": null,
+             "ideas": ["Matthew Arnum Barnor"], "token_position": 0, "true_mass": 0.71, "false_mass": 0.146}
+
+``confidence`` is null when the reply has no True/False token (``parsed``
+false; DoG: "marked as missing") or the prompt did not fit (``error``); the
+evaluation leaves such a query out and counts it.
+
+Schema 2 (2026-12-01): τ from ``shared.tool_steps`` in K.1's fields,
+nothing cut; a query without an answer is called; common final fields.
+"""
+
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from ...base import DocsOf, Score, UQOutput, UQScorer
+from ...shared.baseline import (TEMPERATURE, TrajectoryBaseline, baseline_input, context_window_error,
+                                final_fields)
+from ...shared.prompts import fill, read_prompt
+from ...shared.saved_query import SavedQuery
+from ...shared.tool_steps import steps_text
+from .parse import TOP_LOGPROBS, p_true
+
+_PROMPTS = Path(__file__).parent / "prompts"
+SYSTEM_PROMPT = read_prompt(_PROMPTS / "system.txt")
+USER_TEMPLATE = read_prompt(_PROMPTS / "user.txt")
+
+#: The template line left out when τ is empty (DoG K.1).
+_REASONING_LINE = "Reasoning: {reasoning}"
+#: The header of a step of τ (DoG K.1: "Step <i>:").
+STEP_HEADER = "Step {i}:"
+
+#: Output tokens of the verdict (one word is asked for).
+MAX_TOKENS = 16
+#: Seconds per request (a long trajectory prompt on a busy server).
+REQUEST_TIMEOUT = 600.0
+
+
+def build_user_prompt(question: str, reasoning: str, ideas: List[str], answer: str) -> str:
+    """The user message (``prompts/user.txt``); the Reasoning line left out
+    when *reasoning* is empty."""
+    template = USER_TEMPLATE
+    if not reasoning.strip():
+        template = "\n".join(line for line in template.split("\n") if line != _REASONING_LINE)
+    return fill(template, {"question": question, "reasoning": reasoning, "ideas": "\n".join(ideas),
+                           "answer": answer})
+
+
+class PTrueUQ(TrajectoryBaseline):
+    """P(True) of the agent's answer given its trajectory (DoG K.1)."""
+
+    name = "p_true"
+    description = ("P(True) of the agent's answer given its trajectory, from the True/False token "
+                   "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); local vLLM, needs a GPU")
+    schema_version = 2
+    eval_min_schema = 2
+    scores = (Score("P(True)", "p_true", "confidence", headline=True),)
+    prompt_dir = _PROMPTS
+
+    @classmethod
+    def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
+                     options: Dict[str, Any]) -> None:
+        from utils.models import LOGPROB_LLM, logprob_llm
+        super().check_inputs(dataset, split, data_path, uq_model, options)
+        if logprob_llm(uq_model) is None:
+            raise SystemExit(f"p_true reads token logprobs, which {uq_model} has no local route for "
+                             f"(utils.models.LOGPROB_LLM: {', '.join(LOGPROB_LLM)}; or a vllm/ model)")
+
+    def call_llm(self) -> str:
+        """The local route of ``--uq-model`` (``utils.models.logprob_llm``):
+        the logprobs come from local vLLM."""
+        from utils.models import logprob_llm
+        return logprob_llm(self.ctx.uq_model or "") or ""
+
+    def settings(self) -> Dict[str, Any]:
+        return {**super().settings(), "top_logprobs": TOP_LOGPROBS, "max_tokens": MAX_TOKENS}
+
+    def new_scorer(self) -> "PTrueScorer":
+        if self.api_base is None:
+            raise RuntimeError("PTrueUQ.serve must be entered before new_scorer (the local server)")
+        from reasoner_component.vllm_server.registry import bare_model_name
+        return PTrueScorer(self.api_base, bare_model_name(self.call_llm()), self.max_passage_tokens())
+
+
+class PTrueScorer(UQScorer):
+    """One call per query on its own client (its own token count)."""
+
+    def __init__(self, api_base: str, model: str, max_passage_tokens: Optional[int]) -> None:
+        from reasoner_component.providers.routing import get_openai_client
+        self.client = get_openai_client(api_base, timeout=REQUEST_TIMEOUT)
+        self.model = model
+        self.max_passage_tokens = max_passage_tokens
+
+    def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
+              progress: Callable[[str], None]) -> UQOutput:
+        from utils.token_meter import TokenMeter
+
+        meter = TokenMeter()
+        given = baseline_input(saved, docs_of, self.max_passage_tokens)
+        prompt = build_user_prompt(given.question, steps_text(given.steps.steps, STEP_HEADER), given.ideas,
+                                   given.answer)
+        meta: Dict[str, Any] = {"tool_steps": len(given.steps.steps), "prompt_chars": len(prompt)}
+        final = final_fields(given.answer, ideas=given.ideas, token_position=None, true_mass=None, false_mass=None)
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+        progress("P(True) call")
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_TOKENS,
+                logprobs=True, top_logprobs=TOP_LOGPROBS,
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+        except Exception as exc:  # noqa: BLE001
+            error = context_window_error(exc)
+            if error is None:  # not saved: the next uq stage runs it again
+                return UQOutput(failed=f"P(True) call: {type(exc).__name__}: {exc}")
+            final["error"] = error
+            meta["tokens"] = meter.snapshot()
+            return UQOutput(meta=meta, final=final)
+        if response.usage is not None:
+            meter.record_usage(response.usage)
+        else:  # a reply without usage still counts as a call
+            meter.record()
+        meta["tokens"] = meter.snapshot()
+
+        choice = response.choices[0]
+        content = choice.logprobs.content if choice.logprobs is not None else None
+        if not content:  # a server fault, not the model's reply: run again
+            return UQOutput(failed="P(True) call: the reply has no token logprobs")
+        result = p_true(content)
+        final.update(reply=choice.message.content, finish_reason=choice.finish_reason)
+        if result is not None:
+            final.update(confidence=result.confidence, parsed=True, token_position=result.position,
+                         true_mass=result.true_mass, false_mass=result.false_mass)
+        return UQOutput(meta=meta, final=final)

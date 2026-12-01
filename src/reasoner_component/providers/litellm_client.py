@@ -259,6 +259,9 @@ class LiteLLMClient:
         self.config: Dict[str, Any] = {**(config or {}), **kwargs}
         self.metadata = metadata or {}
         self.token_meter = TokenMeter()  # cumulative usage of every call
+        # The finish reason of the last reply (``complete``, ``complete_tool_turn``),
+        # None before any; one client per scorer, so it is the caller's own.
+        self.last_finish_reason: Optional[str] = None
 
     # ── Configuration ───────────────────────────────────────────────────────
 
@@ -294,9 +297,10 @@ class LiteLLMClient:
             response = await litellm.acompletion(**request)
             self.token_meter.record_usage(getattr(response, "usage", None))
             choice = response.choices[0]
+            self.last_finish_reason = getattr(choice, "finish_reason", None)
             return reply_text(choice.message, strip_think=strip_think,
                               return_reasoning_fallback=return_reasoning_fallback,
-                              finish_reason=getattr(choice, "finish_reason", None), model=request["model"])
+                              finish_reason=self.last_finish_reason, model=request["model"])
 
         return await _with_retries(call)
 
@@ -384,6 +388,33 @@ class LiteLLMClient:
             self.token_meter.record_usage(getattr(response, "usage", None))
             message = response.choices[0].message
             return reply_text(message, strip_think=strip_think), parse_tool_calls(message)
+
+        return await _with_retries(call)
+
+    def complete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                           tool_choice: Any = "auto", metadata: Optional[Dict[str, Any]] = None,
+                           **kwargs) -> Dict[str, Any]:
+        """Sync version of :meth:`acomplete_tool_turn`."""
+        return _run_sync(lambda: self.acomplete_tool_turn(messages, tools, tool_choice, metadata, **kwargs))
+
+    async def acomplete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                                  tool_choice: Any = "auto", metadata: Optional[Dict[str, Any]] = None,
+                                  **kwargs) -> Dict[str, Any]:
+        """One assistant turn of a multi-turn tool conversation:
+        ``{"content": text, "tool_calls": [{"id", "name", "arguments"}]}``,
+        each call's ``arguments`` the raw JSON string the model wrote (the
+        caller validates it and answers the call with a ``tool`` message of
+        its ``id``); :meth:`acomplete_with_tools` parses them instead."""
+        request = self._request(messages, metadata, kwargs, tools=tools, tool_choice=tool_choice)
+
+        async def call() -> Dict[str, Any]:
+            response = await litellm.acompletion(**request)
+            self.token_meter.record_usage(getattr(response, "usage", None))
+            message = response.choices[0].message
+            self.last_finish_reason = getattr(response.choices[0], "finish_reason", None)
+            calls = [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments or ""}
+                     for c in (getattr(message, "tool_calls", None) or [])]
+            return {"content": reply_text(message, strip_think=True), "tool_calls": calls}
 
         return await _with_retries(call)
 

@@ -33,9 +33,15 @@ evaluation/
 └── uq/                scores.py         UncertaintyEvaluator       (uncertainty; QA, every uq run: its method's scores)
                        report.py         ReportUncertaintyEvaluator (uncertainty; reports, methods scoring reports)
                        cost.py           CostEvaluator              (cost; every uq run recording tokens: tokens, calls)
+                       cv.py             what the calibrated scores share: DoG's repeats/folds/class minimum, label pairing
                        metrics.py        names and log lines of uncertainty and cost
                        belief_model/     uptake.py  EvidenceUptakeEvaluator (belief; QA, belief_model runs)
                                          issues.py  IssueEvaluator          (belief; belief_model runs)
+                       dog/              calibration.py  DogCalibrationEvaluator (uncertainty; QA, dog runs: nested CV)
+                       sufficient_context/  selective.py SufficientContextEvaluator (uncertainty; QA, sufficient_context
+                                         runs: CV logistic on label + confidence, and on confidence alone)
+                       tracer/           tuned.py   TracerEvaluator         (uncertainty; QA, tracer runs: DoG's grid by
+                                         Brier, out of fold)
 ```
 
 Every group directory (and `uq/`, `uq/<method>/`) has the same files:
@@ -43,7 +49,8 @@ Every group directory (and `uq/`, `uq/<method>/`) has the same files:
 - `__init__.py` lists the group's modules and exports its evaluators.
 - `metrics.py` holds the group's `GROUP` name, its metric names, and its log line (`log_line` for the
   generation's scope, `run_log_line` for a uq run's). No other file writes a metric name of the group as
-  a literal.
+  a literal. A `uq/<method>/` directory whose rows are all named by its method's declared scores (`dog/`,
+  `tracer/`) has none; `sufficient_context/metrics.py` names its baseline only.
 - One file per evaluator. Its module docstring defines what it measures: the definitions, the **Rows** it adds
   to `metrics.md`, its **per-query** columns, and whether it calls an LLM.
 
@@ -73,7 +80,10 @@ class XEvaluator:
 Each evaluator module also has a plain function with explicit inputs that does the work, so the evaluator can be
 used outside a run (for example in a notebook): `seen_doc_scores(results, qrels)`, `trajectory_stats(results)`,
 `uq_cost(files)`, `evidence_uptake(files, qrels)`, `issue_summary(files)`,
-`uq_scores(finals, accuracy_per_query, scores, headline)` and `report_scores(finals, report_per_query, field)`. The judged evaluators expose `score(results, run_dir)` instead, which
+`uq_scores(finals, accuracy_per_query, scores, headline)`, `report_scores(finals, report_per_query, field)`,
+`dog_calibration(finals, accuracy_per_query, scores)`,
+`sufficient_context_scores(finals, accuracy_per_query, confidences, scores)` and
+`tracer_scores(finals, accuracy_per_query, scores)`. The judged evaluators expose `score(results, run_dir)` instead, which
 returns their raw verdicts.
 
 A `GroupResult` carries:
@@ -83,12 +93,14 @@ A `GroupResult` carries:
 - `sections`: extra titled tables, such as the belief issue table.
 - `raw`: output that a later evaluator reads.
 
-The runner tags a uq run's rows with the run (`verbal`, `belief_model/qwen3.6_27b`), prefixes its per-query columns
+The runner tags a uq run's rows with the run (`verbalized_confidence`, `belief_model/qwen3.6_27b`), prefixes its per-query columns
 with `{run}/`, and adds ` ({run})` to its section titles. A uq evaluator reads the run's method
 (`ctx.method`, a `uncertainty_quantification.UQMethod` class): the uncertainty group scores the fields the method
 declares (`scores`, `report_field`) and the cost group its `tokens` meta key (`UQOutput`), so a new method needs
 no new evaluator. A uq evaluator for one method's own diagnostics names it in `methods` and goes to
-`uq/<method>/`.
+`uq/<method>/`; so does the evaluator fitting a method's `calibrated_scores` per run (out of fold, on the saved
+final lines and the answers' correctness, with `uq/cv.py`): it reads their labels and fields from
+`ctx.method.calibrated_scores` and adds nothing when the method declares none.
 
 ## A run's evaluation
 

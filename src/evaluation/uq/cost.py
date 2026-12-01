@@ -4,7 +4,7 @@ Every uq run of a method calling an LLM.  Per query: ``tokens`` (the total
 tokens) and ``calls`` (the LLM calls) its method recorded in the meta line
 of ``uq/{run}/{qid}.jsonl`` (``tokens``: ``total_tokens``, ``num_calls``; the
 convention of ``uncertainty_quantification.UQOutput``).  A run whose files
-record no tokens (a method calling none, e.g. ``verbal``) adds nothing.
+record no tokens (a method calling none, e.g. ``verbalized_confidence``) adds nothing.
 
 Rows (``cost`` group, the run's ``uq_method`` cell): ``tokens`` and
 ``calls``, their means over the queries that record them.  No LLM call.

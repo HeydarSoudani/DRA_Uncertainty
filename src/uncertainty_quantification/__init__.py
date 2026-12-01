@@ -7,11 +7,34 @@ files under ``uq/{run}/`` and its own rows in the evaluation.
 
 Layout:
     base.py       UQMethod, UQScorer, UQContext, UQOutput, Score: the contract
-    shared/       what every method reads: a query's saved run, the agent's turns
+    shared/       what every method reads: a query's saved run, the agent's turns,
+                  and what the trajectory baselines share (``shared.baseline``:
+                  their base class, input and LLM client; ``shared.tool_steps``:
+                  the trajectory as DoG's code records it)
     methods/      one package per method:
         belief_model/   the belief model (a belief state over the query's
                         beliefs, updated per search iteration, and a final score)
-        verbal/         the agent's own verbal confidence (no LLM call)
+        verbalized_confidence/         the agent's own verbalized confidence (no LLM call)
+        p_true/         P(True) of the answer given the trajectory (Kadavath
+                        et al. 2022 as adapted in DoG App. K.1; token logprobs)
+        verb_1s/        P1 of a Verb-1S top-4 reply anchored on the answer
+                        (Tian et al. 2023 as in DoG's reference code)
+        hedging/        an LLM judge's confidence from the hedging language of
+                        the trajectory and answer (Tao et al. 2025 as adapted
+                        in DoG App. K.3)
+        dog/            DoG: a DAG of grounds built from the trajectory, its 8
+                        features and DoG's calibrator (ported from DoG's
+                        playground code; per-run nested CV in the evaluation)
+        crg/            CRG: a success-claim tree built with tools over the
+                        trajectory, leaf confidences multiplied to the root
+                        (ported from megagonlabs/crg_ce)
+        sufficient_context/  an autorater's label of whether the retrieved
+                        documents suffice (Joren et al. 2025); combined with
+                        the agent's confidence in the evaluation
+        tracer/         TRACER text-only: embedding-based repetition and
+                        coherence per step, top-k + max risk (ported from
+                        sinatayebati/agent-tracer; tuned out of fold in the
+                        evaluation, as DoG App. K.4 tunes it)
 
 Adding a method: a package under ``methods/`` with a ``UQMethod`` subclass
 (``method.py``), listed in :data:`UQ_METHODS`.  This module and the method
@@ -22,10 +45,18 @@ from typing import Dict, List, Type
 
 from .base import DocsOf, Score, UQContext, UQMethod, UQOutput, UQScorer
 from .methods.belief_model.method import BeliefModelUQ
-from .methods.verbal.method import VerbalUQ
+from .methods.crg.method import CrgUQ
+from .methods.dog.method import DogUQ
+from .methods.hedging.method import HedgingUQ
+from .methods.p_true.method import PTrueUQ
+from .methods.sufficient_context.method import SufficientContextUQ
+from .methods.tracer.method import TracerUQ
+from .methods.verb_1s.method import Verb1SUQ
+from .methods.verbalized_confidence.method import VerbalizedConfidenceUQ
 
 #: Every method, by its ``--uq-method`` name.
-UQ_METHODS: Dict[str, Type[UQMethod]] = {cls.name: cls for cls in (BeliefModelUQ, VerbalUQ)}
+UQ_METHODS: Dict[str, Type[UQMethod]] = {cls.name: cls for cls in (BeliefModelUQ, VerbalizedConfidenceUQ, PTrueUQ, Verb1SUQ, HedgingUQ,
+                                                                   DogUQ, CrgUQ, SufficientContextUQ, TracerUQ)}
 
 
 def method_class(name: str) -> Type[UQMethod]:
