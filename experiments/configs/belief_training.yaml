@@ -38,7 +38,7 @@ shared:
 # later; skipped by the other stages until built).  The sources and the checks of data_prepare are fixed
 # in code (src/indexing_corpus_dataset/training_datasets/datasets/).  The
 # source as loaded and every build file are kept in
-# data/training_datasets_raw/{dataset}, the dataset in data/training_datasets
+# data_raw/training_datasets_raw/{dataset}, the dataset in data/training_datasets
 # (queries/{dataset}.jsonl, qrels/{dataset}.txt) of the repo.  data_prepare uses `web` only
 # (webshaper); data_relevance uses `split`, `facts`, `gold_passages`.  The models of
 # the fact writer and the judge are the flags --fact-model and --judge-model

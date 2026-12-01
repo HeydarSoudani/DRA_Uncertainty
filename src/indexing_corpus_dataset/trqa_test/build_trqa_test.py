@@ -112,4 +112,4 @@ if __name__ == "__main__":
 
 # Example usage:
 # python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py
-# python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py --raw-dir data/trqa_raw --out-dir data/trqa_test
+# python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py --raw-dir data_raw/trqa_raw --out-dir data/trqa_test

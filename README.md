@@ -53,8 +53,10 @@ experiments/
 └── configs/                  YAML defaults of every script
 scripts/                      Slurm wrappers (run_*.sh)
 data/                         belief banks ({dataset}/belief_bank, training_datasets/belief_bank), the training
-                              datasets (training_datasets/; build files in training_datasets_raw/), and copies of
-                              TRQA's release (trqa_raw/) and of trqa_test without its corpus and indices (trqa_test/)
+                              datasets (training_datasets/), and a copy of trqa_test without its corpus and
+                              indices (trqa_test/)
+data_raw/                     build files of the training datasets (training_datasets_raw/) and a copy of TRQA's
+                              release (trqa_raw/)
 ```
 
 ## Installation
@@ -79,7 +81,7 @@ Inference and training both read the datasets and indices built here.
 # DATA_ROOT/trqa_test/corpus; then build trqa_test (queries, qrels, annotations per subset) from trqa_raw.
 # The intermediate info files (queries_{subset}_{split}_intermediate_info.jsonl) are not part of the download:
 # copy them into trqa_raw/queries by hand (the downloader names each missing one; copies are in the repo's
-# data/trqa_raw/queries). --out-dir / --corpus-dir move the release and the corpus. A subset whose corpus is not
+# data_raw/trqa_raw/queries). --out-dir / --corpus-dir move the release and the corpus. A subset whose corpus is not
 # on disk gets queries and qrels only (no annotations; the ecommerce corpus is not available yet).
 python src/indexing_corpus_dataset/download/download_datasets.py trqa --subset wiki1
 python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py

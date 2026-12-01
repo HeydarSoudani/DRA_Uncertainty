@@ -3,7 +3,7 @@ annotation (``prepare``), with no LLM call.
 
     raw       the source's records (``datasets/{dataset}/source.py``), nothing
               removed, written to ``DatasetPaths.raw_questions``
-              (data/training_datasets_raw/{dataset}) and read from there
+              (data_raw/training_datasets_raw/{dataset}) and read from there
               afterwards; written again when the code that makes them
               changed (``source_code_hash`` in ``source.json``)
     filters   the checks of the dataset, in order
@@ -14,7 +14,7 @@ annotation (``prepare``), with no LLM call.
     prepared  the questions that pass every check, each record with its
               ``features`` (the chunk ids of its gold pages and what the
               checks measured), to ``DatasetPaths.prepared``
-              (data/training_datasets_raw/{dataset}/prepared.jsonl), the
+              (data_raw/training_datasets_raw/{dataset}/prepared.jsonl), the
               input of stage data_relevance (``relevance.py``)
 
 The ``prepare`` section of ``stats.json`` holds the funnel (per filter the

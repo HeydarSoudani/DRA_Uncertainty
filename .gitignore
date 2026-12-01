@@ -118,6 +118,7 @@ ENV/
 
 # My
 /data/
+/data_raw/
 archive/
 run_outputs/
 script_logging/

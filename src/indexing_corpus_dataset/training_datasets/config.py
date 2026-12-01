@@ -151,7 +151,7 @@ class DatasetPaths:
     """The files of a training dataset.
 
     Its build folder, ``TRAINING_RAW_ROOT/{dataset}``
-    (data/training_datasets_raw/{dataset}): the source as loaded (written
+    (data_raw/training_datasets_raw/{dataset}): the source as loaded (written
     by stage data_prepare, again when the code that makes it changes), the caches of what was looked up or
     fetched for it, the prepared questions (stage data_prepare), the LLM
     memories (stage data_relevance), the dropped questions and the build

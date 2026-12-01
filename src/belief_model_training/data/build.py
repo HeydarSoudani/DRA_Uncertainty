@@ -2,9 +2,9 @@
 (``indexing_corpus_dataset.training_datasets``), one call per dataset.
 
 data_prepare: the source's questions (written to
-data/training_datasets_raw/{dataset}, again when the code that makes them
+data_raw/training_datasets_raw/{dataset}, again when the code that makes them
 changes), filtered with no LLM call into
-data/training_datasets_raw/{dataset}/prepared.jsonl.  data_relevance: the gold
+data_raw/training_datasets_raw/{dataset}/prepared.jsonl.  data_relevance: the gold
 annotation, qrels and split of the prepared questions, with the LLM calls
 (the fact writer and the judge: ``--fact-model``, ``--judge-model``);
 incremental: ``limit`` processes the next N prepared questions not

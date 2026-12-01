@@ -53,11 +53,14 @@ DATA_ROOT = Path(os.environ.get(
 OUTPUT_ROOT = Path(os.environ.get("DRA_OUTPUT_ROOT", str(REPO_ROOT / "run_outputs")))
 
 # The repo's data folder: the training datasets and the belief banks built
-# by this project, and copies of TRQA's files (trqa_raw, trqa_test without
-# its corpus and indices); it follows the checkout.  DATA_ROOT holds the downloaded
-# inputs and the large built data: trqa_test (built from the download,
-# trqa_raw) and wiki_web (corpus_wiki_web and its index).
+# by this project, and a copy of trqa_test without its corpus and indices;
+# it follows the checkout.  The repo's data_raw folder: the build files of
+# the training datasets (training_datasets_raw) and a copy of TRQA's release
+# (trqa_raw).  DATA_ROOT holds the downloaded inputs and the large built
+# data: trqa_raw, trqa_test (built from trqa_raw) and wiki_web
+# (corpus_wiki_web and its index).
 REPO_DATA_ROOT = REPO_ROOT / "data"
+REPO_DATA_RAW_ROOT = REPO_ROOT / "data_raw"
 
 # The training datasets (``BUILT_DATASETS``), all in one folder like an
 # inference dataset's: ``TRAINING_DATASETS_ROOT/queries/{dataset}.jsonl``,
@@ -69,7 +72,7 @@ REPO_DATA_ROOT = REPO_ROOT / "data"
 # memories (stage data_relevance), the dropped questions and the build
 # stats.
 TRAINING_DATASETS_ROOT = REPO_DATA_ROOT / "training_datasets"
-TRAINING_RAW_ROOT = REPO_DATA_ROOT / "training_datasets_raw"
+TRAINING_RAW_ROOT = REPO_DATA_RAW_ROOT / "training_datasets_raw"
 
 # Root of the belief banks, in the repo's data folder; ``DRA_BELIEF_ROOT``
 # overrides it.

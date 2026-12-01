@@ -3,7 +3,7 @@
     data_prepare    the questions of a training dataset worth its gold
               passages, no LLM call: --dataset (infoseek_hard | frames |
               webshaper | trqa_wiki12_val | trqa_ecommerce_val); source as loaded in
-              data/training_datasets_raw/{dataset}, the questions that pass
+              data_raw/training_datasets_raw/{dataset}, the questions that pass
               the checks in its prepared.jsonl
     data_relevance  the gold passages (qrels), rows and sft / rl / val split
               of the prepared questions (LLM calls: the fact LLM

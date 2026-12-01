@@ -5,14 +5,14 @@ dataset of dra_inference, built in two stages
 
     --stage data_prepare --dataset D     (``prepare``, no LLM call)
         the source's questions as loaded, nothing removed, written to
-        data/training_datasets_raw/D (``DatasetPaths.raw_questions``, with
+        data_raw/training_datasets_raw/D (``DatasetPaths.raw_questions``, with
         the caches of the titles looked up and the web pages fetched);
         the questions that pass the dataset's checks (repeated question,
         answer, gold links and pages in the corpus; infoseek_hard: also
         the hardness cells, the tree, a named hop, the claim targets) to
-        data/training_datasets_raw/D/prepared.jsonl, each with its
+        data_raw/training_datasets_raw/D/prepared.jsonl, each with its
         features; the dropped ones with their filter and reasons to
-        data/training_datasets_raw/D/dropped.jsonl
+        data_raw/training_datasets_raw/D/dropped.jsonl
     --stage data_relevance --dataset D --limit N   (``build_relevance``, LLM calls)
         the gold passages (qrels), rows and split of the prepared questions,
         incremental: the next N not processed yet; the fact LLM
@@ -27,7 +27,7 @@ value; TRQA: one per member, with the property and aggregation;
 ``annotation/facts.py``) and its silver beliefs in belief_bank/silver/D.jsonl.  The splits ``sft``, ``rl`` and ``val``
 (``pipeline/splits.py``) are views of those files, read by
 ``dataset_loaders``.  Every build file (the LLM memories, the dropped
-questions, stats.json) stays in data/training_datasets_raw/D.
+questions, stats.json) stays in data_raw/training_datasets_raw/D.
 
 Corpus (``corpus/``): corpus_wiki_web, the one corpus file of
 infoseek_hard, frames and webshaper (DATA_ROOT/wiki_web/corpus, its index

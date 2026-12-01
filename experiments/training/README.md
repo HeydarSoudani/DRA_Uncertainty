@@ -41,8 +41,8 @@ overwrite their YAML keys. Launcher: `scripts/run_train_belief_model.sh` (one jo
 
 | Stage | Does | Flags | Output |
 |---|---|---|---|
-| `data_prepare` | the questions of a training dataset worth its gold annotation: the source as loaded, then the checks (no LLM) | `--dataset` (required) | `data/training_datasets_raw/{dataset}/` |
-| `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data/training_datasets_raw/{dataset}/` |
+| `data_prepare` | the questions of a training dataset worth its gold annotation: the source as loaded, then the checks (no LLM) | `--dataset` (required) | `data_raw/training_datasets_raw/{dataset}/` |
+| `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val), `--policy-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val), `--policy-model`, `--limit`, `--belief-teacher` | the runs' `uq/belief_model/{teacher}/`, `eval/metrics.md` |
 | `filter` | what is trained on: SFT samples from the teacher's replies, RL episodes (CPU) | `--belief-teacher` | `filter/{teacher}/` |
@@ -89,9 +89,9 @@ python $T --stage evaluate --belief-model qwen3.5_4b --dataset browsecomp_plus  
 ## Stages data_prepare and data_relevance: Training datasets
 
 A training dataset is built in two stages, so the LLM calls are spent only on questions worth them.
-`data_prepare` makes no LLM call: it writes the source as loaded to `data/training_datasets_raw/{dataset}` (again only when the code that makes the
+`data_prepare` makes no LLM call: it writes the source as loaded to `data_raw/training_datasets_raw/{dataset}` (again only when the code that makes the
 records changes: its hash is in `source.json`), then
-runs the dataset's checks and writes the questions that pass to `data/training_datasets_raw/{dataset}/prepared.jsonl`.
+runs the dataset's checks and writes the questions that pass to `data_raw/training_datasets_raw/{dataset}/prepared.jsonl`.
 `data_relevance` finds the gold passages (qrels), writes the rows and splits the prepared questions, with the LLM calls that locate
 the gold passages: the fact LLM (frames: the property of each gold page; webshaper: the gold pages of each fact;
 `--fact-model`, default `openrouter/qwen/qwen3.6-27b`) and the
@@ -104,7 +104,7 @@ where the relevant passages of the gold pages come from (judged or chunk 1).
 
 | Folder | File | Contents |
 |---|---|---|
-| `data/training_datasets_raw/{dataset}` (build folder, one per dataset) | `questions.jsonl`, `source.json` | every question of the source in one record format (`training_datasets/pipeline/source.py`, loaded by `datasets/{dataset}/source.py`), nothing removed; where it comes from and the hash of the code that made the records (a change rebuilds them) |
+| `data_raw/training_datasets_raw/{dataset}` (build folder, one per dataset) | `questions.jsonl`, `source.json` | every question of the source in one record format (`training_datasets/pipeline/source.py`, loaded by `datasets/{dataset}/source.py`), nothing removed; where it comes from and the hash of the code that made the records (a change rebuilds them) |
 | | `corpus_titles.jsonl`, `web_pages/` | caches: the chunk ids of each gold page title looked up in corpus_wiki; webshaper's fetched web pages, corpus_web (`web_pages/corpus_web.jsonl`) and `web_pages/corpus_web.json` (what corpus_web was last written from, so an unchanged build keeps it) |
 | | `prepared.jsonl` | data_prepare: the questions that pass the checks, each record with its `features` (the chunk ids of its gold pages; infoseek_hard: depth, branching, nodes) |
 | | `facts.jsonl`, `gold_passages.jsonl` | data_relevance memories: the fact LLM's saved facts (frames, webshaper: per question its facts with their pages), the judge's saved labels (and extracted values); a reply that cannot be read (not JSON, no label) is saved too and is final the second time (the LLMs answer at temperature 0): failed facts, judge label `NO-LABEL` (not relevant); an API error is not saved |

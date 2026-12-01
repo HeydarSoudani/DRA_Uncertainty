@@ -50,7 +50,7 @@ from indexing_corpus_dataset.shared.layout import (  # noqa: E402
     queries_base, qrels_base, nuggets_base, corpus_path, corpus_name, trqa_corpus_name, resolve_split_id,
     trqa_raw_files, RAGTIME_CORPUS_NAME, TRQA_RAW_FOLDER, TRQA_TEST,
 )
-from utils.paths import DATA_ROOT, REPO_DATA_ROOT  # noqa: E402
+from utils.paths import DATA_ROOT, REPO_DATA_RAW_ROOT  # noqa: E402
 
 
 # ===========================================================================
@@ -777,7 +777,7 @@ class TRQADownloader(DatasetDownloader):
     ``corpus`` configs and are not downloaded: each one missing from
     ``out_dir`` is named after the download (``_check_intermediate_info``),
     to be copied there by hand (the repo keeps copies in
-    ``data/trqa_raw/queries``).
+    ``data_raw/trqa_raw/queries``).
     """
 
     name = "trqa"
@@ -864,7 +864,7 @@ class TRQADownloader(DatasetDownloader):
             return
         print(f"The intermediate info files of {self.subset} are not part of {self._HF_REPO}'s download; "
               "add them by hand (copies in the repo: "
-              f"{REPO_DATA_ROOT / TRQA_RAW_FOLDER / 'queries'}):")
+              f"{REPO_DATA_RAW_ROOT / TRQA_RAW_FOLDER / 'queries'}):")
         for path in missing:
             print(f"  {path}")
 
