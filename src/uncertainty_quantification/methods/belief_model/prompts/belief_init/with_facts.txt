@@ -1,6 +1,0 @@
----input---
-- Facts: the facts that lead from the query to its answer, each an id, a statement with "[___]" in place of its value, and the value ("not given" when unknown). They show which entities the query needs and in which order; their values and the names they give that the query does not name are hidden: no belief states them, except a name a rule asks a belief to give (for example a member of a set).
-
----user---
-Facts:
-{facts}

@@ -18,10 +18,17 @@ the same way from TRQA's intermediate info
 member, named by the page title of its first document.  Each member is
 one fact, "the <property> of <member> is [___]" with its value, a list
 value with its items (``member_facts``; the annotation line keeps no
-statement of its own); what the query computes is no fact, the query
-states it.  The writer lists the beliefs as the multi-member init does:
-one "<member>: <property>" per member of the facts, then the aggregate.
-The members are never hidden from the beliefs, by any of their names
+statement of its own); the writer never reads these facts, they give the
+values hidden from the beliefs (``fact_gold.hidden_names``) and the row
+banked with them.  What the query computes is no fact, the query states
+it.  The writer reads the given member beliefs (``given_beliefs``): one
+"<member>: <property>" per member, in the facts' order, under its page
+title, with TRQA's property label; it gets the multi-member init prompt
+with facts (its ``---*_with_facts---`` sections), copies them, adds the
+query's qualifiers to the property and adds the aggregate.  Code keeps
+the members' names and order (``fact_gold.member_beliefs``), so the
+members are the annotation's, never the writer's choice.  The members are
+never hidden from the beliefs, by any of their names
 (``fact_gold.hidden_names``; the row's ``entity_names`` are the members'
 names, TRQA's labels among them).
 """
@@ -109,6 +116,12 @@ class MemberGoldBeliefs(GoldFromFacts):
 
     def members(self, row: dict) -> Tuple[str, ...]:
         return tuple(m["entity"] for m in row["members"])
+
+    def given_beliefs(self, row: dict) -> Tuple[str, ...]:
+        """One "<member>: <property>" per member, with TRQA's property
+        label ("value" without one)."""
+        prop = row.get("property") or "value"
+        return tuple(f"{m}: {prop}" for m in self.members(row))
 
     def entities(self, row: dict) -> Tuple[str, ...]:
         """None: the row's entity names are the members' (allowed)."""

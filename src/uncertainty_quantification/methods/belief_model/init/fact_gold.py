@@ -12,21 +12,35 @@ and, in ``trqa_gold.py``, the multi-member queries whose facts are their
 members (trqa_test and the TRQA training datasets).
 
 A writer LLM (the run's ``belief_model``, native reasoning off) gets the
-belief init prompt of the query's shape with the query's facts (statement,
-value, gold passages; ``prompts.BELIEF_INIT_WITH_FACTS_SYSTEMS``,
-``belief_init/with_facts.txt`` and the shape's example with facts) and
-replies as the initializer does: the facts only show which entities the
-query needs and in which order, the beliefs are in the query's words.
+belief init prompt of the query's shape with what it reads besides the
+query (``writer_input``; ``prompts.BELIEF_INIT_WITH_FACTS_SYSTEMS``, the
+shape's ``---*_with_facts---`` sections of ``belief_init/<shape>.txt``)
+and replies as the initializer does, in the query's words.  A multi-hop or
+multi-clue query's writer reads its facts (statement and value each,
+``facts_block``; the gold passages only decide which facts are kept,
+``useful_facts``): they only show which entities the query needs and in
+which order.
+
+A multi-member query's writer reads its given member beliefs in place of
+facts: code writes one "<member>: <property>" per member
+(``given_beliefs``: in the facts' order, under its name, with the
+dataset's property label), the writer copies them, adds the query's
+qualifiers (a year, a unit) to the property and adds the aggregate
+(``member_beliefs``).  The members are never the writer's choice: code
+keeps the members' names and order, takes the writer's property when it
+is one for every member and contains the dataset's label, else keeps the
+given beliefs (a warning), and takes the writer's last belief as the
+aggregate.
 
 The list is kept when it states neither the answer nor any fact value
 (each item of a list value), bracketed fact subject or other entity name
 of the row (``entity_names``) that the query does not name (a member a
 multi-member belief names is never hidden, ``hidden_names``), has
-the shape's layout (multi-clue: the target "meets B1 to B<k>"; multi-member:
-one belief per member of the facts, then the aggregate,
-``member_problems``) and refers only to earlier beliefs; else it fails for
-good (the writer runs at temperature 0, so asking again gives the same
-list): banked as final (``FINAL``), the query gets silver beliefs
+the shape's layout (multi-clue: the target "meets B1 to B<k>";
+multi-member: an aggregate after the member beliefs, ``member_beliefs``)
+and refers only to earlier beliefs; else it fails for good (the writer
+runs at temperature 0, so asking again gives the same list): banked as
+final (``FINAL``), the query gets silver beliefs
 (``FallbackBeliefSource``).  A reply that is not JSON fails for good too.
 
 The bank key holds the writer, the prompt hash, the version of the checks
@@ -38,7 +52,8 @@ missing file stops at construction.
 
 Results:
 
-- beliefs written: the beliefs (id, text, kind) and, in the bank only
+- beliefs written: the beliefs (id, text, kind), the ``warnings`` of a
+  multi-member list (``member_beliefs``) and, in the bank only
   (``BANK_ONLY``), the row with its facts;
 - rejected (a check failed, or the reply is not JSON): no beliefs, banked
   as final with the row;
@@ -74,9 +89,10 @@ FACT_SHAPES = (MULTI_HOP, MULTI_CLUE, MULTI_MEMBER)
 # (frames, webshaper): an entity name, not a nested description.
 _SUBJECT_RE = re.compile(r"\bof \[([^\[\]]+)\] is \[___\]")
 #: The version of the checks of a reply and of what the writer reads
-#: (``check_reply``, ``hidden_names``, ``member_problems``,
-#: ``facts_block``), in the bank key: bump it whenever one of them changes.
-GOLD_CHECK_VERSION = "2"
+#: (``check_reply``, ``hidden_names``, ``leaked_names``, ``member_beliefs``,
+#: ``facts_block``, ``writer_input``, ``given_beliefs``), in the bank key:
+#: bump it whenever one of them changes.
+GOLD_CHECK_VERSION = "4"
 # Max tokens of the writer's reply.
 WRITER_MAX_TOKENS = 4096
 
@@ -85,7 +101,7 @@ _missing = set(FACT_SHAPES) - set(BELIEF_INIT_WITH_FACTS_SYSTEMS)
 if _missing:
     raise ValueError(f"prompts/belief_init: no ---example_with_facts--- for {sorted(_missing)}")
 #: The hash of the prompts of each shape, in the key of the gold bank.
-PROMPT_HASHES = {shape: hashlib.sha1("\n".join((BELIEF_INIT_WITH_FACTS_SYSTEMS[shape], belief_init_with_facts_user("", ""))).encode("utf-8")).hexdigest()[:12]
+PROMPT_HASHES = {shape: hashlib.sha1("\n".join((BELIEF_INIT_WITH_FACTS_SYSTEMS[shape], belief_init_with_facts_user(shape, "", ""))).encode("utf-8")).hexdigest()[:12]
                  for shape in FACT_SHAPES}
 
 
@@ -129,15 +145,14 @@ def facts_block(facts: List[dict]) -> str:
                      for k, f in enumerate(facts, 1))
 
 
-def member_problems(texts: List[str], members: List[str]) -> List[str]:
-    """What the multi-member belief *texts* get wrong against the layout:
-    one "<member>: <property>" per member of *members* (by any of its
-    names, ``entity_names``; in any order), then the aggregate; [] when
-    none.  A belief's member is the longest text before one of its colons
-    that is a name of a member ("Paris, Texas: area" with a colon in the
-    property too): the member's full name, else a shorter one
-    (``entity_names``: "Drishyam" is the member "Drishyam", not
-    "Drishyam (2015 film)"); a name of several members names none."""
+def _member_index(members: List[str]):
+    """``split(text)``: ``(member, property)`` of a "<member>: <property>"
+    belief *text* among *members*, else None.  A belief's member is the
+    longest text before one of its colons that is a name of a member
+    ("Paris, Texas: area" with a colon in the property too): the member's
+    full name, else a shorter one (``entity_names``: "Drishyam" is the
+    member "Drishyam", not "Drishyam (2015 film)"); a name of several
+    members names none."""
     full: Dict[str, List[str]] = {}
     short: Dict[str, List[str]] = {}
     for m in members:
@@ -145,30 +160,64 @@ def member_problems(texts: List[str], members: List[str]) -> List[str]:
         for n in dict.fromkeys(normalize(n) for n in entity_names(m)):
             short.setdefault(n, []).append(m)
 
-    def member_of(text: str) -> Optional[str]:
+    def split(text: str) -> Optional[Tuple[str, str]]:
         for cut in sorted((i for i, ch in enumerate(text) if ch == ":"), reverse=True):
-            name = normalize(text[:cut])
-            found = full.get(name) or short.get(name)
+            found = full.get(normalize(text[:cut])) or short.get(normalize(text[:cut]))
             if found:
-                return found[0] if len(found) == 1 else None
+                return (found[0], text[cut + 1:].strip()) if len(found) == 1 else None
         return None
 
-    if len(texts) < 2:
-        return ["no member and aggregate beliefs"]
-    out = []
-    if member_of(texts[-1]) is not None:
-        out.append("the last belief is a member, not the aggregate")
-    got = [member_of(t) for t in texts[:-1]]
-    unknown = [t for t, m in zip(texts[:-1], got) if m is None]
-    if unknown:
-        out.append("beliefs that are no member of the facts: " + ", ".join(f'"{t}"' for t in unknown))
-    missing = [m for m in members if m not in got]
-    if missing:
-        out.append("members without a belief: " + ", ".join(f'"{m}"' for m in missing))
-    twice = [m for m in dict.fromkeys(got) if m is not None and got.count(m) > 1]
-    if twice:
-        out.append("members with two beliefs: " + ", ".join(f'"{m}"' for m in twice))
-    return out
+    return split
+
+
+def _writer_property(texts: List[str], given: List[str], members: List[str], split) -> Tuple[Optional[str], str]:
+    """``(property, "")``: the property of the writer's member beliefs
+    *texts* (``member_beliefs``), one per given belief in the order of
+    *members*, the same for every member and containing the dataset's
+    label (the property of the *given* beliefs); ``(None, why)`` else."""
+    if len(texts) < len(given):
+        return None, f"{len(texts)} member beliefs for {len(given)} members"
+    props = []
+    for k, (text, member, own) in enumerate(zip(texts, members, given), 1):
+        got, label = split(text), split(own)
+        if got is None or got[0] != member:
+            return None, f'B{k} does not name the member "{member}"'
+        if label is None or f" {normalize(label[1])} " not in f" {normalize(got[1])} ":
+            return None, f"B{k}'s property does not contain the given one"
+        props.append(got[1])
+    if len({normalize(p) for p in props}) > 1:
+        return None, "the members' properties differ"
+    return props[0], ""
+
+
+def member_beliefs(texts: List[str], given: List[str], members: List[str]
+                   ) -> Tuple[Optional[List[str]], List[str], List[str]]:
+    """``(beliefs, [], warnings)``: a multi-member query's beliefs from the
+    writer's belief *texts* ("" for an item without a text): one
+    "<member>: <property>" per member of *members* (in order, under its
+    name), the writer's property with the query's qualifiers when every
+    member has it (``_writer_property``), else the *given* member beliefs
+    (``GoldFromFacts.given_beliefs``, a warning), then the writer's last
+    belief, the aggregate; the writer's beliefs between the members and
+    the aggregate are left out (a warning).  ``(None, problems, [])``
+    when there are no given beliefs or the last belief has no text or is
+    a member's."""
+    if not given:
+        return None, ["no given member beliefs"], []
+    aggregate = texts[-1]
+    if not aggregate:
+        return None, ["the last belief has no text"], []
+    split = _member_index(members)
+    if normalize(aggregate) in {normalize(g) for g in given} or split(aggregate) is not None:
+        return None, ["the last belief is a member, not the aggregate"], []
+    written, warnings = texts[:-1], []
+    if len(written) > len(given):
+        warnings.append(f"left out beliefs before the aggregate: {written[len(given):]}")
+    prop, why = _writer_property(written, given, members, split)
+    if prop is None:
+        warnings.append(f"member beliefs: kept the given ones ({why})")
+        return list(given) + [aggregate], [], warnings
+    return [f"{m}: {prop}" for m in members] + [aggregate], [], warnings
 
 
 def _outside_names(text: str, names: List[str]) -> List[str]:
@@ -181,34 +230,51 @@ def _outside_names(text: str, names: List[str]) -> List[str]:
     return padded.split("\n")
 
 
+def leaked_names(texts: List[str], hidden: List[str], others: List[str],
+                 members: Tuple[str, ...] = ()) -> List[str]:
+    """The *hidden* names (``hidden_names``) that *texts* state, looked
+    for outside the names of the *members* (a multi-member query's) they
+    state: "Kawabata award" is not stated by "Yasunari Kawabata: award
+    received"."""
+    allowed = [n for m in members for n in entity_names(m)]
+    parts = [part for t in texts for part in _outside_names(t, allowed)]
+    return [n for n in hidden if any(mentions(part, n, others) for part in parts)]
+
+
 def check_reply(data: Dict[str, Any], shape: str, hidden: List[str], others: List[str],
-                members: Tuple[str, ...] = ()) -> Tuple[Optional[List[str]], List[str]]:
-    """``(texts, [])``: the reply's belief texts, or ``(None, problems)``;
-    *members*: a multi-member query's members.  A hidden name is looked
-    for outside the members' names a belief states ("Kawabata award" is
-    not stated by "Yasunari Kawabata: award received")."""
+                members: Tuple[str, ...] = (), given: Tuple[str, ...] = ()
+                ) -> Tuple[Optional[List[str]], List[str], List[str]]:
+    """``(texts, [], warnings)``: the belief texts of the reply of the
+    writer of a *shape* query (``FACT_SHAPES``; a multi-member query's:
+    one per member of *members*, then the writer's aggregate,
+    ``member_beliefs`` with its *given* member beliefs, the warnings its
+    own), or ``(None, problems, [])``.  A belief without a text fails
+    the reply, except a multi-member query's member belief (code writes
+    those)."""
     raw = data.get("beliefs")
     if not isinstance(raw, list) or not raw:
-        return None, ["no belief list"]
+        return None, ["no belief list"], []
     texts = []
     for item in raw:
-        if not isinstance(item, dict) or not str(item.get("text") or "").strip():
-            return None, ["a belief without a text"]
-        texts.append(str(item["text"]).strip())
+        text = str(item.get("text") or "").strip() if isinstance(item, dict) else ""
+        if not text and shape != MULTI_MEMBER:
+            return None, ["a belief without a text"], []
+        texts.append(text)
+    warnings: List[str] = []
+    if shape == MULTI_MEMBER:
+        texts, problems, warnings = member_beliefs(texts, list(given), list(members))
+        if texts is None:
+            return None, problems, []
     problems = []
     if len(set(texts)) < len(texts):
         problems.append("two beliefs with the same text")
-    allowed = [n for m in members for n in entity_names(m)]
-    parts = [part for t in texts for part in _outside_names(t, allowed)]
-    leaked = [n for n in hidden if any(mentions(part, n, others) for part in parts)]
+    leaked = leaked_names(texts, hidden, others, members)
     if leaked:
         problems.append("the beliefs state hidden names " + ", ".join(f'"{n}"' for n in leaked))
     if shape == MULTI_CLUE:
         problems += clue_layout(texts)
-    if shape == MULTI_MEMBER:
-        problems += member_problems(texts, list(members))
     problems += forward_refs(texts)
-    return (None, problems) if problems else (texts, [])
+    return (None, problems, []) if problems else (texts, [], warnings)
 
 
 class GoldFromFacts(BeliefSource):
@@ -237,13 +303,14 @@ class GoldFromFacts(BeliefSource):
 
     def query_bank_fields(self, query_id: Optional[str], query: str) -> Dict[str, Any]:
         """The hash of what the writer reads and the checks use for the
-        query (its facts block, hidden names and members); None without
-        facts (nothing is banked)."""
+        query (its facts block or given beliefs, hidden names and members);
+        None without facts (nothing is banked)."""
         inputs = self._inputs(str(query_id), query)
         if inputs[0] is None:
             return {"facts": None}
-        _, facts, members, hidden, _ = inputs
-        text = json.dumps([facts_block(facts), hidden, list(members)], ensure_ascii=False)
+        row, facts, members, hidden, _ = inputs
+        text = json.dumps([self.writer_input(facts, self.given_beliefs(row)), hidden, list(members)],
+                          ensure_ascii=False)
         return {"facts": hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]}
 
     def _writer_client(self) -> JsonWriter:
@@ -266,6 +333,19 @@ class GoldFromFacts(BeliefSource):
     def members(self, row: dict) -> Tuple[str, ...]:
         """A multi-member query's members (named by its beliefs)."""
         return ()
+
+    def given_beliefs(self, row: dict) -> Tuple[str, ...]:
+        """The beliefs the writer is given (a multi-member query's member
+        beliefs); none by default."""
+        return ()
+
+    @staticmethod
+    def writer_input(facts: List[dict], given: Tuple[str, ...]) -> str:
+        """What the writer reads besides the query: the *given* beliefs,
+        "B<k>: <text>" each, else the facts (``facts_block``)."""
+        if given:
+            return "\n".join(f"B{k}: {text}" for k, text in enumerate(given, 1))
+        return facts_block(facts)
 
     def entities(self, row: dict) -> Tuple[str, ...]:
         """The row's entity names (``rows.py`` ``entity_names``: InfoSeek's
@@ -290,9 +370,10 @@ class GoldFromFacts(BeliefSource):
         if row is None:
             return [], {**base, "errors": [f"gold beliefs: {facts}"]}
         bank_only = {"row": {**row, "facts": facts}}
+        given = self.given_beliefs(row)
         try:
-            data = self._writer_client().ask(BELIEF_INIT_WITH_FACTS_SYSTEMS[self.shape],
-                                             belief_init_with_facts_user(query, facts_block(facts)))
+            data = self._writer_client().ask(BELIEF_INIT_WITH_FACTS_SYSTEMS[self.shape], belief_init_with_facts_user(
+                self.shape, query, self.writer_input(facts, given)))
         except ReplyError:
             # The model's reply, not the API: at temperature 0 asking again
             # gives the same.
@@ -300,13 +381,16 @@ class GoldFromFacts(BeliefSource):
                         BANK_ONLY: bank_only}
         except Exception as e:  # noqa: BLE001 - not banked; asked again next run
             return [], {**base, "errors": [f"gold beliefs: writer: {e}"]}   # sources.INIT_CALL_ERRORS
-        texts, problems = check_reply(data, self.shape, hidden, others, members)
+        texts, problems, warnings = check_reply(data, self.shape, hidden, others, members, given)
         if texts is None:
             return [], {**base, "errors": [f"gold beliefs: rejected: {'; '.join(problems)}"], FINAL: True,
                         BANK_ONLY: bank_only}
         beliefs = [Belief(id=f"B{k}", text=text, kind=kind)
                    for k, (text, kind) in enumerate(zip(texts, belief_kinds(self.shape, texts)), 1)]
-        return beliefs, {**base, "errors": [], BANK_ONLY: bank_only}
+        info = {**base, "errors": [], BANK_ONLY: bank_only}
+        if warnings:
+            info["warnings"] = warnings
+        return beliefs, info
 
 
 def useful_facts(facts: List[dict]) -> List[dict]:

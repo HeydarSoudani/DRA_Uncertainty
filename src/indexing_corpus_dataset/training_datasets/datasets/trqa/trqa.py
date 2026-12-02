@@ -6,6 +6,7 @@ and the TRQA gold beliefs of the belief model
 (``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``), so trqa_test's annotations
 and the training datasets' are made the same way."""
 
+import html
 from pathlib import Path
 from typing import Dict, Iterable, List
 
@@ -36,10 +37,13 @@ def docs_of(lines: Iterable[str]) -> Dict[str, List[str]]:
 
 def member_titles(lookup: CorpusLookup, infos: Iterable[dict]) -> Dict[str, str]:
     """The page title of each member's first document in the intermediate
-    *infos* (doc id -> title), read from the corpus of *lookup*."""
+    *infos* (doc id -> title), read from the corpus of *lookup*, its HTML
+    entities unescaped (the corpus keeps "Angels &amp; Demons (film)", the
+    Wikipedia title is "Angels & Demons (film)")."""
     firsts = list(dict.fromkeys(v["passage_ids"][0] for info in infos
                                 for v in info.get("entity_values") or [] if v.get("passage_ids")))
-    return {doc_id: doc["title"].strip() for doc_id, doc in lookup.get(firsts).items() if doc["title"].strip()}
+    titles = {doc_id: html.unescape(doc["title"]).strip() for doc_id, doc in lookup.get(firsts).items()}
+    return {doc_id: title for doc_id, title in titles.items() if title}
 
 
 def require_corpus(path: Path, what: str) -> Path:

@@ -3,6 +3,17 @@
 - The property is what the query looks up for each member, with the query's qualifiers (for example a year, a unit) but no condition on its value (for example "award received", not "received the award X").
 - The last belief is what the query computes (for example a count, a sum, the earliest value), with every condition on the set and the values.
 
+---rules_with_facts---
+- The beliefs B1 to B<n> are given, one "<member>: <property>" for each member of the set the query computes over: copy them in their order with each member's name unchanged, and add the query's qualifiers (for example a year, a unit) to the property, the same for every member, but no condition on its value.
+- Add one last belief: what the query computes from the members' values (for example a count, a sum, the earliest value), with the query's qualifiers (for example a year, a unit) and every condition on the set and the values.
+
+---input_with_facts---
+- Beliefs: the given beliefs, each an id and "<member>: <property>", one for each member of the set the query computes over.
+
+---user_with_facts---
+Beliefs:
+{facts}
+
 ---example---
 Query: What was the highest total fertility rate in 2014 among the autonomous countries within the Kingdom of Denmark that are located north of Denmark?
 
@@ -17,9 +28,9 @@ Output:
 
 ---example_with_facts---
 Query: What was the highest total fertility rate in 2014 among the autonomous countries within the Kingdom of Denmark that are located north of Denmark?
-Facts:
-F1: the total fertility rate of Greenland is [___] (value: 2.04)
-F2: the total fertility rate of Faroe Islands is [___] (value: 2.41)
+Beliefs:
+B1: Greenland: total fertility rate in 2014
+B2: Faroe Islands: total fertility rate in 2014
 
 Output:
 {

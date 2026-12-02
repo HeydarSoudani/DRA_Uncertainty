@@ -74,7 +74,7 @@ class GenerateConfig:
     trajectories and the correctness y of their answers)."""
     # Query worker processes of the generate stage (dra_inference --workers).
     workers: int = 1
-    quiet: bool = True
+    quiet: bool = False
 
 
 @dataclass
@@ -84,7 +84,7 @@ class UQStageConfig:
     val splits; evaluate: the belief model evaluated)."""
     # Queries the uq stage runs at once (dra_inference --uq-workers); null = uq_workers of the inference config.
     uq_workers: Optional[int] = None
-    quiet: bool = True
+    quiet: bool = False
 
 
 @dataclass

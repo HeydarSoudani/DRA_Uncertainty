@@ -191,7 +191,7 @@ silver when an LLM extracts structure the question does not state (`DatasetSpec.
 |---|---|---|
 | BrowseComp-Plus, NeuCLIR, RAGTIME | the extractor's beliefs (the question's own clues and requirements) | none |
 | infoseek_hard, frames, webshaper | made from the facts of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/fact_gold.py`) | the extractor's beliefs from the question |
-| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, the same writer as the facts, `fact_gold.GoldFromFacts`) | the extractor's set beliefs |
+| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, the same writer as the facts, `fact_gold.GoldFromFacts`; the member beliefs given, the writer adds the query's qualifiers and the aggregate) | the extractor's set beliefs |
 | trqa_wiki12_val, trqa_ecommerce_val | made from the members of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`), as trqa_test's | the extractor's set beliefs |
 
 **Belief source** (`belief_source`: `gold`, the default, or `silver`). A choice on trqa_test and the training
@@ -222,13 +222,16 @@ The banks:
   (gold for BrowseComp-Plus, NeuCLIR, RAGTIME; silver for trqa_test; a training dataset has one bank for all its splits,
   `BELIEF_ROOT/training_datasets/belief_bank/silver/{dataset}.jsonl`), `BankedBeliefSource`.
 - trqa_test's gold beliefs, in `belief_bank/gold/` next to its silver ones (key: the writer, the query shape and the
-  hash of its prompt). `belief_model` writes them with the multi-member init prompt plus the query's members as facts
-  (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, `fact_gold.py`; `prompts/belief_init/with_facts.txt` and the
-  `---example_with_facts---` of `multi_member.txt`): one fact per member, "the <property> of <member> is [___]" with
-  its value, from the query's annotation line (`annotations/annotations_{subset}.jsonl`, written by
+  hash of its prompt). Code gives the member beliefs, one "<member>: <property>" per member of the query's annotation
+  line with TRQA's property label (`annotations/annotations_{subset}.jsonl`, written by
   `src/indexing_corpus_dataset/trqa_test/build_trqa_test.py` from TRQA's intermediate info in `trqa_raw`, the
-  members named by the page title of their first document in the subset's corpus). The list must name exactly the members, then the aggregate, and state no value nor the
-  answer. The bank line keeps the row and its facts under `bank_only`, never written to a run's files. A rejected list
+  members named by the page title of their first document in the subset's corpus, HTML entities unescaped);
+  `belief_model` reads them with the multi-member init prompt with facts (the `---*_with_facts---` sections of
+  `prompts/belief_init/multi_member.txt`), copies them, adds the query's qualifiers (a year, a unit) to the property
+  and adds the aggregate (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py`,
+  `fact_gold.member_beliefs`). Code keeps the members' names and order; it takes the writer's property when it is
+  the same for every member and contains TRQA's label, else it keeps the given beliefs (a warning). The aggregate
+  must not be a member nor state a value or the answer. The bank line keeps the row and its facts under `bank_only`, never written to a run's files. A rejected list
   is banked as final with no beliefs, and the query gets silver ones; a failed writer call is not banked and is asked
   again next run.
 - A training dataset's gold beliefs made from its annotation lines (the TRQA datasets: members; the others: facts): as

@@ -1,6 +1,13 @@
 ---rules---
 - Every unnamed entity on the way to the answer is one belief. List them in the order they must be found, so the last belief is the target entity.
 
+---input_with_facts---
+- Facts: the facts that lead from the query to its answer, each an id, a statement with "[___]" in place of its value, and the value ("not given" when unknown). They show which entities the query needs and in which order; their values and the names they give that the query does not name are hidden: no belief states them.
+
+---user_with_facts---
+Facts:
+{facts}
+
 ---example---
 Query: Which lighthouse was designed by an engineer who was born in the town where the Varn Folk Museum was founded?
 

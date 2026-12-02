@@ -6,7 +6,7 @@ One folder per belief model call (stage), each laid out the same way:
     <stage>/user.txt      the user template
     <stage>/<shape>.txt   the parts of one query shape, as ``---name---``
                           sections: rules, example (belief_init also
-                          example_with_facts)
+                          their variants with facts, ``<name>_with_facts``)
 
 The stages are ``belief_init`` (the beliefs of a query), ``belief_update``
 (the new belief state after a turn) and ``belief_score`` (the WEP that
@@ -24,13 +24,20 @@ A placeholder alone on its line whose text is empty is removed with its
 line.
 
 The gold belief writer (``init.fact_gold``, ``init.trqa_gold``: the gold
-beliefs of the training datasets and of trqa_test) uses the init prompt with facts: the ``{facts_<part>}`` placeholders of
-``belief_init/system.txt`` take the sections of
-``belief_init/with_facts.txt`` (empty, so removed, for the initializer),
-the shape's ``---example_with_facts---`` is its example, and its user
-message adds the facts (``{facts}`` of
-``belief_init/user.txt``).  Every prompt is built at import, which fails on a section the core
-has no placeholder for, an unknown section or an unknown placeholder.
+beliefs of the training datasets and of trqa_test) uses the init prompt
+with facts, the initializer's prompt with variable sections, all in the
+shape's file (``FACTS_PLACEHOLDERS``): ``---rules_with_facts---`` and
+``---example_with_facts---`` take the place of the shape's rules and
+example, ``---input_with_facts---`` fills ``{facts_input}`` of
+``belief_init/system.txt`` (empty, so removed, for the initializer) and
+``---user_with_facts---`` is the facts block of its user message
+(``{facts}`` of ``belief_init/user.txt``).  A shape with a prompt with
+facts has all of ``REQUIRED_WITH_FACTS``.  A multi-member query's facts
+are its given member beliefs (``---rules_with_facts---``): the writer
+copies them, adds the query's qualifiers to the property and adds the
+aggregate.  Every prompt is built at import, which fails on a section the
+core has no placeholder for, an unknown section or an unknown
+placeholder.
 """
 
 import re
@@ -41,14 +48,23 @@ from ..core.types import MULTI_ASPECT, MULTI_CLUE, MULTI_HOP, MULTI_MEMBER, QUER
 
 _PROMPTS_DIR = Path(__file__).resolve().parent
 
-SHAPE_SECTIONS = ("rules", "example", "example_with_facts")
-# The sections of ``belief_init/with_facts.txt`` that fill ``{facts_<part>}``.
-FACTS_PARTS = ("input",)
+# The placeholder of the core that each section of a shape file fills.
+SHAPE_PLACEHOLDERS = {"rules": "shape_rules", "example": "example"}
+# The same in the init prompt with facts (in place of the shape's own).
+FACTS_PLACEHOLDERS = {"rules_with_facts": "shape_rules", "example_with_facts": "example",
+                      "input_with_facts": "facts_input"}
+# The facts block of the user message of the prompt with facts.
+FACTS_USER = "user_with_facts"
+# The sections every shape with a prompt with facts has.
+REQUIRED_WITH_FACTS = ("example_with_facts", "input_with_facts", FACTS_USER)
+# Where each section may be: a section with facts (the user's block among
+# them) only in a core with ``{facts_input}``.
+_FACTS_SECTIONS = set(FACTS_PLACEHOLDERS) | {FACTS_USER}
+_PLACES = {**SHAPE_PLACEHOLDERS, **FACTS_PLACEHOLDERS, FACTS_USER: "facts_input"}
 
 _SECTION_RE = re.compile(r"^---(\w+)---$", re.MULTILINE)
 _PLACEHOLDER_RE = re.compile(r"\{(shape_\w+|facts_\w+|wep_definitions|example)\}")
-_KNOWN_PLACEHOLDERS = ({"shape_rules", "wep_definitions", "example"}
-                       | {f"facts_{part}" for part in FACTS_PARTS})
+_KNOWN_PLACEHOLDERS = {"wep_definitions"} | set(_PLACES.values())
 _RULE_NUMBER_RE = re.compile(r"^(\d+)\. ", re.MULTILINE)
 
 
@@ -108,22 +124,20 @@ def _compose(stage: str, shape: str, with_facts: bool = False) -> str:
         raise ValueError(f"{stage}/system.txt: unknown placeholders {sorted(unknown)}")
     fills = {"wep_definitions": "\n\n".join(WEP_DEFINITIONS[t] for t in SHAPE_WEP_TYPES[shape])}
     sections = _sections(f"{stage}/{shape}.txt")
-    for name, body in sections.items():
-        if name == "example_with_facts":
-            if "facts_input" not in used:
-                raise ValueError(f"{stage}/{shape}.txt: section ---{name}--- has no place in {stage}/system.txt")
-            continue
-        key = "example" if name == "example" else f"shape_{name}"
-        if name not in SHAPE_SECTIONS or key not in used:
+    for name in sections:
+        needs = {_PLACES.get(name)} | ({"facts_input"} if name in _FACTS_SECTIONS else set())
+        if not needs <= used:
             raise ValueError(f"{stage}/{shape}.txt: section ---{name}--- has no place in {stage}/system.txt")
-        fills[key] = _number_rules(core, body) if name == "rules" else body
+    chosen = dict(SHAPE_PLACEHOLDERS)
     if with_facts:
-        if "example_with_facts" not in sections:
-            raise ValueError(f"{stage}/{shape}.txt: no section ---example_with_facts---")
-        fills["example"] = sections["example_with_facts"]
-        parts = _sections(f"{stage}/with_facts.txt")
-        for part in FACTS_PARTS:
-            fills[f"facts_{part}"] = parts[part]
+        missing = [name for name in REQUIRED_WITH_FACTS if name not in sections]
+        if missing:
+            raise ValueError(f"{stage}/{shape}.txt: no section " + ", ".join(f"---{m}---" for m in missing))
+        chosen.update(FACTS_PLACEHOLDERS)
+    for name, placeholder in chosen.items():
+        if name in sections:
+            body = sections[name]
+            fills[placeholder] = _number_rules(core, body) if placeholder == "shape_rules" else body
     for key in used:
         body = fills.get(key, "")
         if not body:
@@ -146,6 +160,9 @@ BELIEF_INIT_SYSTEMS = _systems("belief_init")
 # with an example with facts.
 BELIEF_INIT_WITH_FACTS_SYSTEMS = {shape: _compose("belief_init", shape, with_facts=True) for shape in QUERY_SHAPES
                                   if "example_with_facts" in _sections(f"belief_init/{shape}.txt")}
+# The facts block of the user message with facts of each of those shapes.
+_BELIEF_INIT_FACTS_USER = {shape: _sections(f"belief_init/{shape}.txt")[FACTS_USER]
+                           for shape in BELIEF_INIT_WITH_FACTS_SYSTEMS}
 BELIEF_UPDATE_SYSTEMS = _systems("belief_update")
 BELIEF_SCORE_SYSTEMS = _systems("belief_score")
 for _stage, _systems_of in (("belief_init", BELIEF_INIT_SYSTEMS), ("belief_update", BELIEF_UPDATE_SYSTEMS)):
@@ -186,11 +203,10 @@ def belief_init_user(shape: str, query: str, max_beliefs: Optional[int]) -> str:
     return BELIEF_INIT_USER.format(query=query, cap=cap, facts="")
 
 
-_WITH_FACTS = _sections("belief_init/with_facts.txt")
+def belief_init_with_facts_user(shape: str, query: str, facts: str) -> str:
+    """The initializer's user message with facts (the gold belief writer's)
+    for a *shape* query: uncapped, with the query's *facts*
+    (``init.fact_gold.GoldFromFacts.writer_input``) in the shape's
+    ``---user_with_facts---`` block."""
+    return BELIEF_INIT_USER.format(query=query, cap="", facts="\n" + _BELIEF_INIT_FACTS_USER[shape].format(facts=facts))
 
-
-def belief_init_with_facts_user(query: str, facts: str) -> str:
-    """The initializer's user message with facts (the gold belief
-    writer's): uncapped, with the query's *facts*
-    (``init.fact_gold.facts_block``)."""
-    return BELIEF_INIT_USER.format(query=query, cap="", facts="\n" + _WITH_FACTS["user"].format(facts=facts))

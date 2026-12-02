@@ -97,13 +97,13 @@ data:
 # ── Stage generate: dra_inference --stage generate on a split (the agents' trajectories) ─
 generate:
   workers: 1                          # generate stage query workers (dra_inference --workers)
-  quiet: true
+  quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
 # ── Stages teacher and evaluate: dra_inference --stage uq --uq-method belief_model (teacher on sft, val; evaluation) ─
 # The uq method is fixed: training trains the belief model (shared/inference.py UQ_METHOD).
 uq_stage:
   uq_workers: null                    # queries the uq stage runs at once (dra_inference --uq-workers; null = uq_workers of the inference config)
-  quiet: true
+  quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─
 # The rules (src/belief_model_training/filtering/rules.py):

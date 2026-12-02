@@ -307,8 +307,9 @@ query becomes one row of `queries/{dataset}.jsonl` and its members (values and d
 `aggregation` one line of `annotations/{dataset}.jsonl`; the qrels are TRQA's. Both search trqa_test's corpus
 (`wiki_partial`, `ecommerce`). The shared code is `training_datasets/datasets/trqa/`; its `trqa.annotation_line`
 also writes trqa_test's annotations (`src/indexing_corpus_dataset/trqa_test/build_trqa_test.py`), so the gold beliefs
-of training and inference are made from the same lines (`trqa_gold.MemberGoldBeliefs`). The members are named by
-the page titles of their documents, so trqa_ecommerce_val needs the ecommerce corpus on disk.
+of training and inference are made from the same lines (`trqa_gold.MemberGoldBeliefs`; the member beliefs are
+given, the writer adds the query's qualifiers to the property and the aggregate, `fact_gold.member_beliefs`). The members are named by
+the page titles of their documents (HTML entities unescaped), so trqa_ecommerce_val needs the ecommerce corpus on disk.
 
 Left out of trqa_wiki12_val by data_prepare: the one query whose text is also a TRQA test query, and the 14 wiki2 ids that each name two
 different questions (28 queries). 1,145 queries remain (91 wiki1, 1,054 wiki2), all with qrels: 343 sft, 687 rl
@@ -324,7 +325,7 @@ split and its gold passages. The rows hold no beliefs: the belief model's gold b
 trqa_test's at inference (`gold_beliefs: annotation`, `belief_choice: true`; silver beliefs are the init on the question
 alone). On infoseek_hard and frames (multi-hop) and webshaper (multi-clue) the teacher writes them from the query's
 facts (`uncertainty_quantification/methods/belief_model/init/fact_gold.py`) with the belief init prompt of the shape: the query and its facts
-in (`prompts/belief_init/with_facts.txt`, the shape's `---example_with_facts---`), the beliefs as the init writes them,
+in (the shape's `---*_with_facts---` sections of `prompts/belief_init/<shape>.txt`), the beliefs as the init writes them,
 in the query's words, out.
 The answer, every fact value and every bracketed fact subject the query does not name are hidden: a belief refers to
 the belief that finds one by its id ("the person who became the chairman of B3 in 1949"); a list that states one, or

@@ -2,6 +2,13 @@
 - Every fact the query states about the target entity is one belief, starting with the entity's type.
 - One more belief combines the facts by their ids: "the <type> that meets B1 to B<k>".
 
+---input_with_facts---
+- Facts: the facts that lead from the query to its answer, each an id, a statement with "[___]" in place of its value, and the value ("not given" when unknown). They show which entities the query needs and in which order; their values and the names they give that the query does not name are hidden: no belief states them.
+
+---user_with_facts---
+Facts:
+{facts}
+
 ---example---
 Query: A composer studied in Vienna in the 1880s. He wrote an opera about a lighthouse keeper, and his brother was the mayor of a port town. What is the composer's name?
 
