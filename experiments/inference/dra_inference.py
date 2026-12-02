@@ -74,7 +74,7 @@ warnings.filterwarnings("ignore", category=ResourceWarning, message=".*unclosed.
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 logging.getLogger("asyncio.sslproto").setLevel(logging.CRITICAL)
 
-from indexing_corpus_dataset.shared.layout import BELIEF_SOURCES, DATASETS
+from indexing_corpus_dataset.shared.layout import BELIEF_SOURCES, DATASETS, GOLD_BELIEFS
 from uncertainty_quantification import UQ_METHODS, parse_methods
 from utils.paths import OUTPUT_ROOT
 
@@ -283,13 +283,13 @@ def parse_args():
     # ── Generation (the uq and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")
     parser.add_argument("--subset", type=_none_if_null, default=None, help="Dataset subset/collection (unset or null = the dataset's default in layout.DATASET_SPECS). trqa_test: wiki1|wiki2|ecommerce; the training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): the split sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run.")
-    parser.add_argument("--policy-model", type=str, default="glm", choices=list(POLICY_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
+    parser.add_argument("--policy-model", type=str, default="oss_20b", choices=list(POLICY_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
     parser.add_argument("--retriever", type=str, default="qwen3_emb_4b", choices=["bm25", "spladepp", "spladev3", "rerank_l6", "rerank_l12", "contriever", "dpr", "e5", "bge", "qwen3_emb_0.6b", "qwen3_emb_4b", "qwen3_emb_8b", "agentir_4b"], help="Retriever; its index must be built for --dataset.")
     parser.add_argument("--workers", type=int, default=1, help="Query-level worker processes of the generate stage; each loads its own retriever and agent. On a GPU machine one worker per GPU (capped at the GPUs, or at --gpu-ids); on a CPU machine CPU processes (the retriever on CPU, one copy in RAM each). 0 = auto: the GPU count, 1 without GPU. Ignored by the uq and eval stages (no GPU; the uq stage runs --uq-workers threads).")
     # ── Uncertainty quantification ─────────────────────────────────────────
-    parser.add_argument("--uq-method", type=str, default="verbalized_confidence,belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
+    parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
     parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(BELIEF_MODEL_TO_LLM), help="The LLM of the uq methods that call one (their runs uq/{method}/{name}/, one per model); its id is selected from src/utils/models.py BELIEF_MODEL_TO_LLM: qwen3.5_4b (Qwen/Qwen3.5-4B on local vLLM: the method starts its server on the first visible GPU, port 7010, and stops it after; needs a GPU), qwen3.5_9b (openrouter/qwen/qwen3.5-9b) or qwen3.6_27b (openrouter/qwen/qwen3.6-27b). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score. p_true reads token logprobs, so it runs the model's local route (src/utils/models.py LOGPROB_LLM: qwen3.6_27b -> Qwen/Qwen3.6-27B-FP8 on local vLLM, port 7011, needs a GPU; qwen3.5_9b has none).")
-    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Unset = belief_source in --config.")
+    parser.add_argument("--belief-source", type=str, default=GOLD_BELIEFS, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default gold.")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, each uq method's trajectories left without a file of its own. The evaluation still scores every finished query of the run (as with --query-ids-file).")
     parser.add_argument("--quiet", type=parse_bool, nargs="?", const=True, default=False, help="Print minimal logs (overrides verbose)")
@@ -352,11 +352,8 @@ if __name__ == "__main__":
 # ============================================================================
 #   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 1 --workers 1 
 #   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --workers 1 --quiet
-#   python experiments/inference/dra_inference.py --stage uq --uq-method verbalized_confidence,belief_model --dataset browsecomp_plus --limit 1 --uq-model qwen3.5_9b
-#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset trqa_test --subset wiki2 --limit 1
-#   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet
 
-#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 2 --workers 2 --quiet
-#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 2 --workers 2 --quiet
-#   python experiments/inference/dra_inference.py --stage uq --dataset browsecomp_plus --limit 2 --quiet
-#   python experiments/inference/dra_inference.py --stage uq --uq-method verbalized_confidence --dataset trqa_test --subset wiki2 --quiet
+#   python experiments/inference/dra_inference.py --stage uq --dataset browsecomp_plus --limit 1
+#   python experiments/inference/dra_inference.py --stage uq --dataset trqa_test --subset wiki2 --limit 1
+
+#   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet

@@ -99,13 +99,16 @@ generate:
   workers: 1                          # generate stage query workers (dra_inference --workers)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
-# ── Stages teacher and evaluate: dra_inference --stage uq --uq-method belief_model (teacher on sft, val; evaluation) ─
-# The uq method is fixed: training trains the belief model (shared/inference.py UQ_METHOD).
+# ── Stages teacher and evaluate: dra_inference --stage uq --uq-method belief_model,verbalized_confidence (teacher on sft, val; evaluation) ─
+# The uq methods are fixed: training trains the belief model (shared/inference.py UQ_METHOD); the
+# agent's verbalized confidence (BASELINE_UQ_METHODS, no LLM call) is the baseline in the same eval/metrics.md.
 uq_stage:
   uq_workers: null                    # queries the uq stage runs at once (dra_inference --uq-workers; null = uq_workers of the inference config)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─
+# First it banks the teacher's beliefs no uq run made (LLM calls, banked ones read): the gold beliefs
+# of the rl / val episodes, the silver init beliefs of the sft / val episodes' queries.
 # The rules (src/belief_model_training/filtering/rules.py):
 #   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue;
 #   2. cell (SFT train set): y x band of the teacher's final WEP (low: almost no chance, unknown,
@@ -119,10 +122,10 @@ uq_stage:
 #      (a dataset with one side empty is left out, with a warning).
 #   The val sets are not balanced.  Random picks use shared.seed.
 filter:
-  sft_init_datasets: [infoseek_hard, webshaper, frames]  # init samples: question -> the teacher's silver init (stage teacher banks it); not the TRQA datasets
+  sft_init_datasets: [infoseek_hard, webshaper, frames]  # init samples: question -> the teacher's silver init (stage filter banks it for the sft / val episodes); not the TRQA datasets
   band_cap: {}                        # {dataset: M}: episodes per band at most (not listed / null: no cap); set from the grid in filter/{teacher}/stats.json
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
-  workers: 8                          # threads replaying the teacher's beliefs
+  workers: 8                          # threads replaying the teacher's beliefs and making the missing teacher beliefs (rl / val gold, silver init)
 
 # ── Stage sft: SFT (LoRA, merged into {student}/sft/final) ──────────────────
 sft:

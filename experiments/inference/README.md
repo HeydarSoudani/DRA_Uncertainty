@@ -42,7 +42,7 @@ python experiments/inference/dra_inference.py \
 | `--retriever` | must have an index built for the dataset |
 | `--policy-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
 | `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |
-| `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `verbalized_confidence,belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
+| `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
 | `--uq-model` | the LLM of the methods that call one, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--workers` | query-level worker processes of the generate stage: one per GPU on a GPU machine, CPU processes otherwise; `0` = auto (GPU count, 1 without GPU) |
@@ -211,9 +211,9 @@ each query's list once, at the start of the query (`BeliefModel.reset`). The run
 2. The beliefs of that kind: read from the bank when there, else made, added to the bank and used. Every kind is
    made the first time a query needs it, in the uq stage; no build step.
 
-Before the workers start (after the vLLM servers are up), the run makes and banks the missing beliefs of its
-queries in parallel (`prepare_beliefs`, with counts per kind and origin); the workers share that belief source
-and read them from the bank, and a query still missing is made by its worker. The settings are checked before any model is loaded
+No belief is made before the workers start: the workers share one belief source, and each query's beliefs are
+made in its own turn, right before its updates (read from the bank, or made and added to it, so the next run reads
+them). `--limit N` makes at most N belief lists. The settings are checked before any model is loaded
 (`check_belief_inputs`: e.g. a missing gold file, trqa_test's annotations or a training dataset's rows, stops the run).
 
 The banks:

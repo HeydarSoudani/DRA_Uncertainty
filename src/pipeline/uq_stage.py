@@ -116,7 +116,7 @@ def _run_method(plan: RunPlan, method, saved: Dict[str, Any]) -> None:
         return
 
     with method.serve():
-        method.prepare({qid: plan.all_questions[qid] for qid in todo})
+        method.prepare()
         print(f"\n[UQ] Running {run} on {len(todo)} queries, saving to {uq_dir(run_dir, run)}/...")
         n_done = run_uq_method(
             run_dir, run, method, todo,

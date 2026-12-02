@@ -188,9 +188,9 @@ class UQMethod(ABC):
         LLM); none by default."""
         return contextlib.nullcontext()
 
-    def prepare(self, questions: Dict[str, str]) -> None:
-        """A batch step over the queries to run (*questions*: id to text),
-        before any is scored; none by default."""
+    def prepare(self) -> None:
+        """A setup step before any query is scored (inside ``serve``, shared
+        by every worker); none by default."""
 
     @abstractmethod
     def new_scorer(self) -> UQScorer:

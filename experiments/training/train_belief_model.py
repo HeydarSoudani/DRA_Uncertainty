@@ -12,14 +12,17 @@
               --limit (the next N prepared questions; 0 = rewrite the
               files only)
     generate  dra_inference --stage generate on --dataset / --subset (sft | rl |
-              val) for each agent (--policy-model, default shared.policy_models);
+              val) for each agent (--policy-model, default oss_20b);
               then the statistics
-    teacher   dra_inference --stage uq --uq-method belief_model --uq-model
-              {--belief-teacher, default shared.belief_teacher} --belief-source
+    teacher   dra_inference --stage uq --uq-method belief_model,verbalized_confidence
+              --uq-model {--belief-teacher, default shared.belief_teacher} --belief-source
               gold on --dataset / --subset (sft | val) for each agent, over the
-              generated trajectories (uq/belief_model/{teacher}/ of each run)
-    filter    what is trained on (CPU): the SFT samples from the teacher's
-              replies (--belief-teacher) and the RL episodes, under
+              generated trajectories (uq/belief_model/{teacher}/ of each run);
+              each query's belief init right before its updates (banked)
+    filter    what is trained on (CPU): first the teacher's beliefs no uq run
+              made (gold of the rl / val episodes, silver init of the sft / val
+              episodes' queries; banked ones read), then the SFT samples from the
+              teacher's replies (--belief-teacher) and the RL episodes, under
               {BELIEF_TRAINING_ROOT}/filter/{teacher} (rules: the filter section)
     sft       LoRA SFT of --belief-student (default shared.belief_student) on the filtered
               samples, merged into {BELIEF_TRAINING_ROOT}/{student}/sft/final
@@ -27,13 +30,16 @@
     rl        GRPO over belief chains of the filtered episodes, from
               --init-model (default the student's sft/final); --beliefs gold
               (run rl) or own (run rl_own_init)
-    evaluate  dra_inference --stage uq --uq-method belief_model --uq-model
-              {--belief-model} on --dataset / --subset (a training dataset:
+    evaluate  dra_inference --stage uq --uq-method belief_model,verbalized_confidence
+              --uq-model {--belief-model} on --dataset / --subset (a training dataset:
               default val) for each agent (a trained model or a baseline)
 
 Training trains one uncertainty method, the belief model: the stages
 teacher and evaluate run dra_inference's uq stage with --uq-method
-belief_model only (belief_model_training.shared.inference.UQ_METHOD).
+belief_model (belief_model_training.shared.inference.UQ_METHOD) and the
+agent's verbalized confidence as a baseline (BASELINE_UQ_METHODS, no LLM
+call), both scored in the run's eval/metrics.md; training reads the belief
+model's files only.
 
 A training dataset not built yet (no queries file, e.g. trqa_ecommerce_val
 until its corpus is added) is skipped by the stages generate to evaluate,
@@ -43,7 +49,8 @@ Settings: --config (YAML; sections shared, data (stages data_prepare and
 data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
-keys; --quiet overwrites generate.quiet and uq_stage.quiet; --workers overwrites generate.workers.  The trained models are served by dra_inference as {student}_sft,
+keys; --quiet overwrites generate.quiet and uq_stage.quiet; --workers overwrites generate.workers
+(stage generate) or uq_stage.uq_workers (stages teacher, evaluate).  The trained models are served by dra_inference as {student}_sft,
 {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
 """
 
@@ -67,11 +74,11 @@ STAGE_FLAGS = {
     "data_prepare":   {"dataset"},
     "data_relevance": {"dataset", "limit", "judge_model", "fact_model"},
     "generate": {"dataset", "subset", "policy_model", "limit", "quiet", "workers"},
-    "teacher":  {"dataset", "subset", "policy_model", "limit", "quiet", "belief_teacher"},
+    "teacher":  {"dataset", "subset", "policy_model", "limit", "quiet", "workers", "belief_teacher"},
     "filter":   {"belief_teacher"},
     "sft":      {"belief_student"},
     "rl":       {"belief_student", "init_model", "beliefs"},
-    "evaluate": {"dataset", "subset", "policy_model", "limit", "quiet", "belief_model"},
+    "evaluate": {"dataset", "subset", "policy_model", "limit", "quiet", "workers", "belief_model"},
 }
 REQUIRED = {
     "data_prepare":   {"dataset"},
@@ -80,15 +87,17 @@ REQUIRED = {
     "teacher":  {"dataset", "subset"},
     "evaluate": {"dataset", "belief_model"},
 }
-#: The flags that overwrite a key of the YAML.
+#: The flags that overwrite a key of the YAML (--workers: per stage, WORKERS_KEY).
 CONFIG_KEYS = {
     "belief_teacher": "shared.belief_teacher",
     "belief_student": "shared.belief_student",
     "init_model": "rl.init_model",
     "beliefs":    "rl.beliefs",
     "quiet":      ("generate.quiet", "uq_stage.quiet"),
-    "workers":    "generate.workers",
 }
+#: The YAML key --workers overwrites: generate's query worker processes,
+#: the uq stage's query threads (dra_inference --uq-workers) of teacher and evaluate.
+WORKERS_KEY = {"generate": "generate.workers", "teacher": "uq_stage.uq_workers", "evaluate": "uq_stage.uq_workers"}
 
 
 def _non_negative_int(value: str) -> int:
@@ -108,10 +117,10 @@ def _parse_args() -> argparse.Namespace:
     # ── Stages data_prepare, data_relevance, generate, teacher, evaluate ────
     parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | trqa_wiki12_val | trqa_ecommerce_val; evaluate (required): also any dra_inference --dataset.")
     parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset (a training dataset: default val).")
-    parser.add_argument("--policy-model", type=str, default="oss_20b", help="generate, teacher, evaluate: one agent (default: every agent of shared.policy_models).")
+    parser.add_argument("--policy-model", type=str, default="oss_20b", help="generate, teacher, evaluate: the agent (default: oss_20b).")
     parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
     parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
-    parser.add_argument("--workers", type=_non_negative_int, default=None, help="generate: query workers, dra_inference --workers (0 = auto, one per GPU; default: generate.workers of the YAML).")
+    parser.add_argument("--workers", type=_non_negative_int, default=None, help="generate: query worker processes, dra_inference --workers (0 = auto, one per GPU; default: generate.workers of the YAML); teacher, evaluate: queries the uq stage runs at once, dra_inference --uq-workers (default: uq_stage.uq_workers of the YAML).")
     # ── Stage data_relevance ────────────────────────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page) and webshaper (the gold pages of each fact), one call per question (default: {DEFAULT_FACT_MODEL}).")
@@ -148,6 +157,10 @@ def main() -> None:
     for k in given & set(CONFIG_KEYS):
         keys = CONFIG_KEYS[k] if isinstance(CONFIG_KEYS[k], tuple) else (CONFIG_KEYS[k],)
         overrides.update({key: getattr(args, k) for key in keys})
+    if "workers" in given:
+        if stage != "generate" and args.workers < 1:
+            raise SystemExit(f"--stage {stage}: --workers must be >= 1 (0 = auto is generate only)")
+        overrides[WORKERS_KEY[stage]] = args.workers
     try:
         cfg = load_config(args.config, overrides)
     except ValueError as e:
@@ -195,13 +208,15 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 100
 
-# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 25 --workers 2 --quiet
-# python experiments/training/train_belief_model.py --stage generate --dataset frames --subset sft --limit 40 --workers 2 --quiet
-# python experiments/training/train_belief_model.py --stage generate --dataset webshaper --subset sft --limit 29 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 10 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset webshaper --subset sft --limit 2 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset frames --subset sft --limit 10 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset trqa_wiki12_val --subset sft --limit 10 --workers 2 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset rl
 
-# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset sft
-# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset val
+# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset sft --limit 4 --workers 4 --quiet
+# python experiments/training/train_belief_model.py --stage teacher --dataset webshaper --subset sft --limit 4 --workers 4 --quiet
+# python experiments/training/train_belief_model.py --stage teacher --dataset frames --subset sft --limit 4 --workers 4 --quiet
 
 # python experiments/training/train_belief_model.py --stage filter
 

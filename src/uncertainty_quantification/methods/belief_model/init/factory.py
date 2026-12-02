@@ -34,8 +34,9 @@ Functions:
   by the uq stage's workers.
 - ``dataset_gold_beliefs``: the gold belief producer of an annotation
   dataset.
-- ``prepare_beliefs``: makes the missing beliefs of the run's queries
-  before the workers start, so they read them from the bank.
+- ``bank_beliefs``: makes the missing beliefs of a set of queries
+  outside a uq run (belief training's stage filter); the uq stage makes
+  each query's beliefs in its own turn (``BeliefModel.reset``).
 - ``belief_llm``: the client of a belief model LLM.
 """
 
@@ -59,10 +60,6 @@ from ..core.types import MULTI_MEMBER
 from .sources import BankedBeliefSource, BeliefSource, FallbackBeliefSource, LLMBeliefSource
 
 logger = logging.getLogger(__name__)
-
-# Queries whose beliefs ``prepare_beliefs`` makes at once (LLM calls).
-PREPARE_WORKERS = 16
-
 
 def belief_llm(model: str):
     """LLM client of a belief model call, native reasoning off.  A ``vllm/``
@@ -242,21 +239,21 @@ def gold_producer(dataset: str, belief_source: str) -> Optional[str]:
     return f"fact_gold/{GOLD_CHECK_VERSION}"
 
 
-def prepare_beliefs(source: BeliefSource, queries: Dict[str, str], workers: int = PREPARE_WORKERS) -> Dict[str, Any]:
+def bank_beliefs(source: BeliefSource, queries: Dict[str, str], workers: int) -> Dict[str, Any]:
     """Get the beliefs of every query of *queries* (``{qid: text}``) from
-    *source*, so the missing ones are made and banked here, before the
-    workers start (they then read them from the bank; a query still
-    missing is made by its worker).  Prints and returns the counts: per
+    *source*: read from its bank, or made and added to it (a failed one is
+    not added, so the next call asks again).  For beliefs needed outside a
+    uq run (belief training's stage filter); the uq stage makes each
+    query's beliefs in its own turn.  Prints and returns the counts: per
     kind, per origin (``bank_hit``, ``bank_added``) and the queries
-    ``failed`` (no beliefs).
-    *workers*: queries made at once (a locally served model takes more)."""
+    ``failed`` (no beliefs).  *workers*: queries made at once."""
     source.prepare()
 
     def one(item):
         qid, query = item
         try:
             return qid, source.get(qid, query)
-        except Exception as e:  # noqa: BLE001 - its worker tries again
+        except Exception as e:  # noqa: BLE001 - not banked: the next call tries again
             logger.warning("Belief init of %s failed", qid, exc_info=True)
             return qid, ([], {"errors": [f"belief_source: {e}"]})   # sources.INIT_CALL_ERRORS
 

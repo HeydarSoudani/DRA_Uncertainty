@@ -12,9 +12,9 @@ one finished query of a run with a judged answer and gold beliefs:
 * the correctness y of the agent's final answer
   (``eval/generation/accuracy.jsonl``; a query without a verdict, or whose
   judge failed, is not an episode);
-* its gold beliefs (``read_gold_rows``), banked by stage teacher
-  (``teacher.run.bank_teacher_beliefs``): made from the dataset's
-  annotation with the teacher's texts (``init.fact_gold``, ``init.trqa_gold``),
+* its gold beliefs (``read_gold_rows``), banked per query by stage
+  teacher's uq run (sft, val) or by stage filter (``bank_teacher_beliefs``:
+  the rl episodes it selects, val): made from the dataset's annotation with the teacher's texts (``init.fact_gold``, ``init.trqa_gold``),
   as trqa_test's at inference (the TRQA datasets: their members;
   infoseek_hard, frames, webshaper: their facts); no training dataset has
   gold beliefs from the question;
@@ -29,13 +29,15 @@ before its corpus is added) is skipped by every stage with a warning
 (``built_datasets``).
 """
 
+import dataclasses
 import functools
 import json
 import logging
 import threading
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from indexing_corpus_dataset.shared.layout import (
     ALL_SPLIT, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path, build_dataset_dir_name,
@@ -153,6 +155,72 @@ def teacher_bank(dataset: str, teacher: str, kind: str = GOLD_BELIEFS):
                               belief_bank_path(dataset, ALL_SPLIT, GOLD_BELIEFS))
 
 
+def gold_annotated(dataset: str) -> Set[str]:
+    """The queries of *dataset* whose annotation line has facts (the TRQA
+    datasets: their members), the only ones gold beliefs can be made
+    for; a query without them gets silver ones in a uq run."""
+    from indexing_corpus_dataset.shared.layout import annotations_path
+    from indexing_corpus_dataset.training_datasets.annotation.facts import read
+
+    return {qid for qid, item in read(annotations_path(dataset)).items() if item.get("facts")}
+
+
+def bank_teacher_beliefs(dataset: str, teacher: str, kind: str, queries: Dict[str, str], workers: int,
+                         tag: str = "") -> List[str]:
+    """Make the missing beliefs of *kind* of *queries* (``{qid: text}``) as
+    the uq stage's belief model on ``--uq-model {teacher}`` makes them
+    (``build_belief_source``, the same bank and keys as ``teacher_bank``):
+    a query banked already is read, one missing is made and added.  Gold:
+    only the queries of ``gold_annotated`` (the others have none to write
+    from).  Returns the queries left without beliefs (asked again by the
+    next call).  Clears the cache of ``read_gold_rows``, so a later read
+    sees the beliefs added here."""
+    from uncertainty_quantification.methods.belief_model import bank_beliefs, build_belief_source
+    from utils.models import BELIEF_MODEL_TO_LLM
+
+    if kind not in (GOLD_BELIEFS, SILVER_BELIEFS):
+        raise ValueError(f"unknown belief kind {kind!r}")
+    if kind == GOLD_BELIEFS:
+        annotated = gold_annotated(dataset)
+        queries = {qid: q for qid, q in queries.items() if qid in annotated}
+    if not queries:
+        return []
+    spec = DATASET_SPECS[dataset]
+    model = BELIEF_MODEL_TO_LLM[teacher]
+    if kind == GOLD_BELIEFS:
+        source = build_belief_source(dataset, ALL_SPLIT, belief_model=model, max_beliefs=spec.max_beliefs,
+                                     fallback=False)
+    else:
+        source = build_belief_source(dataset, ALL_SPLIT, belief_model=model, max_beliefs=spec.max_beliefs,
+                                     belief_source=SILVER_BELIEFS)
+    print(f"{tag} {dataset}: the teacher's {kind} beliefs of {len(queries)} queries (banked ones read)")
+    failed = bank_beliefs(source, queries, workers)["failed"]
+    read_gold_rows.cache_clear()
+    if failed:
+        print(f"{tag} {dataset}: {len(failed)} queries without {kind} beliefs (asked again by the next run); "
+              "left out")
+    return failed
+
+
+def attach_gold_beliefs(episodes: List[Episode], teacher: str, tag: str = "") -> Tuple[List[Episode], Counter]:
+    """*episodes* (loaded without beliefs: ``load_episodes`` with teacher
+    None) with their gold beliefs, the *teacher*'s banked ones
+    (``read_gold_rows``); an episode without them is left out.  Returns
+    the episodes kept and the ones left out per dataset
+    (``{dataset: n}``)."""
+    kept: List[Episode] = []
+    dropped: Counter = Counter()
+    for ep in episodes:
+        row = read_gold_rows(ep.dataset, teacher).get(ep.qid)
+        if row is None:
+            dropped[ep.dataset] += 1
+            continue
+        kept.append(dataclasses.replace(ep, gold_beliefs=row["beliefs"]))
+    for dataset, n in sorted(dropped.items()):
+        print(f"{tag} {dataset}: {n} episodes without the teacher's gold beliefs; left out")
+    return kept, dropped
+
+
 @functools.lru_cache(maxsize=None)
 def read_gold_rows(dataset: str, teacher: Optional[str], kind: str = GOLD_BELIEFS) -> Dict[str, Dict[str, Any]]:
     """``{qid: row}`` of the dataset's rows (the queries file) with usable
@@ -160,7 +228,8 @@ def read_gold_rows(dataset: str, teacher: Optional[str], kind: str = GOLD_BELIEF
     banked ones (``teacher_bank``); a query not banked yet, or without
     them, is left out.  *teacher* None (stage generate's statistics,
     before stage teacher): every row, its ``beliefs`` empty.  Read once
-    per process (cached): the callers do not change the rows."""
+    per process (cached; ``bank_teacher_beliefs`` clears the cache): the
+    callers do not change the rows."""
     bank = teacher_bank(dataset, teacher, kind) if teacher is not None else None
     rows = {}
     for row in iter_jsonl(gold_beliefs_path(dataset)):
@@ -225,11 +294,12 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
 
 
 def load_episodes(output_root: Path, datasets: List[str], split: str, policy_models: List[str], retriever: str,
-                  teacher: str, tag: str = "", wanted: Optional[Set[str]] = None) -> List[Episode]:
+                  teacher: Optional[str], tag: str = "", wanted: Optional[Set[str]] = None) -> List[Episode]:
     """The episodes of *split* over every dataset and agent (datasets not
     built and missing runs are reported and skipped); *teacher*: whose
-    banked gold beliefs they take (``read_gold_rows``); *wanted*: only the
-    episodes of these keys (``Episode.key``; None: all)."""
+    banked gold beliefs they take (``read_gold_rows``; None: no beliefs,
+    every query of the dataset kept, ``attach_gold_beliefs`` adds them);
+    *wanted*: only the episodes of these keys (``Episode.key``; None: all)."""
     out: List[Episode] = []
     for dataset in datasets:
         if not dataset_built(dataset):

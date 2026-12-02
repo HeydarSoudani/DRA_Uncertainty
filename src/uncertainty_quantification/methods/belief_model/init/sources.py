@@ -237,7 +237,7 @@ FINAL = "final"
 #: Prefixes of the belief info errors of a call that raised before any
 #: reply (the API or the server, not the model; nothing banked, so the
 #: next call makes the beliefs again): the belief source itself
-#: (``BeliefModel.reset``, ``init.factory.prepare_beliefs``), the
+#: (``BeliefModel.reset``, ``init.factory.bank_beliefs``), the
 #: extractor's call (``LLMBeliefSource.get``), the gold belief writer
 #: (``init.fact_gold``; its failure would otherwise leave the query on its
 #: silver beliefs; a list it rejects is "gold beliefs: rejected:").  Each error is written where it is raised; keep them

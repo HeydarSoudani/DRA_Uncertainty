@@ -24,7 +24,8 @@ its cell.
 **Init.**  On the datasets of ``filter.sft_init_datasets``, one sample per query
 of the split, outside the grid: the init prompt of the dataset (its shape
 and cap) and the teacher's silver init beliefs (from the question alone,
-banked by stage teacher, ``runs.read_gold_rows`` with kind silver) as the
+banked by stage filter for the queries of the sft and val episodes,
+``runs.read_gold_rows`` with kind silver) as the
 reply, in the prompt example's layout.  The gold beliefs are made from
 the facts, which the init call never sees, so they are no init targets.
 A query with more beliefs than the prompt's cap gives none.

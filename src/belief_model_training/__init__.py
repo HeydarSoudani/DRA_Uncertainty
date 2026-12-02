@@ -20,7 +20,7 @@ own-init RL run).  Eight stages,
                     Brier of the final score behind a format gate (rl/,
                     shared/reward.py)
     evaluate        dra_inference --stage uq --uq-method belief_model with a
-                    belief model (evaluate/)
+                    belief model, verbalized confidence as baseline (evaluate/)
 
 Shared across stages (shared/):
     config      settings (experiments/configs/belief_training.yaml), run paths
@@ -29,12 +29,14 @@ Shared across stages (shared/):
     reward      gate and Brier reward
     student     chat prompt, weights, tokenization
     inference   dra_inference child process; the uq method of training
-                (UQ_METHOD = belief_model) and its files
+                (UQ_METHOD = belief_model) and its files, the baselines run
+                next to it (BASELINE_UQ_METHODS = verbalized_confidence)
 
 The belief model, the agents and dra_inference are used as they are.
 Training uses one uncertainty method only, the belief model
 (``uncertainty_quantification.methods.belief_model``): the stages teacher
-and evaluate run it through dra_inference's uq stage, and a chain is the
+and evaluate run it through dra_inference's uq stage (with the agent's
+verbalized confidence as a baseline, read by no training stage), and a chain is the
 same ``BeliefModel``, built by the same ``build_belief_model``, with only
 its LLM client swapped.
 """

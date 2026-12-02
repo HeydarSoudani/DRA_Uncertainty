@@ -42,12 +42,12 @@ fi
 set -euo pipefail
 
 PARTITION="${1:-h100}"
-TIME="${TIME:-2:00:00}"
+TIME="${TIME:-1:00:00}"
 GPUS="${GPUS:-2}"
 
 case "$PARTITION" in
     a100|gpu_a100) PART=gpu_a100; CPUS_PER_GPU=18; MEM_PER_GPU=120 ;;
-    h100|gpu_h100) PART=gpu_h100; CPUS_PER_GPU=16; MEM_PER_GPU=180 ;;
+    h100|gpu_h100) PART=gpu_h100; CPUS_PER_GPU=16; MEM_PER_GPU=160 ;;
     *)
         echo "ERROR: unknown partition '$PARTITION' (expected 'a100' or 'h100')" >&2
         exit 1 ;;

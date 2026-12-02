@@ -1,78 +1,44 @@
 """Stage teacher: the teacher's beliefs over the generated trajectories.
 
 Per agent (``shared.policy_models``, or the one given),
-``dra_inference --stage uq --uq-method belief_model --uq-model {teacher}``
-(``shared.belief_teacher`` or --belief-teacher) on the ``sft`` or ``val``
+``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
+--uq-model {teacher}`` (``shared.belief_teacher`` or --belief-teacher) on the ``sft`` or ``val``
 split: the teacher belief model over the saved trajectories (the uq run
 ``belief_model/{teacher}``, ``uq/belief_model/{teacher}/`` of the run), the
 SFT samples of stage filter, and its evaluation (s_T against y) in the
-run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}``).  The
+run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}``), next
+to the agent's verbalized confidence (``uq/verbalized_confidence/``, uq_method
+``verbalized_confidence``; no LLM call), the baseline it is compared with
+(``shared.inference.BASELINE_UQ_METHODS``).  The
 uq stage is pinned to the gold beliefs
 (``--belief-source gold``), the beliefs every chain of training starts
 from (``chain.gold_belief_source``).  The ``rl`` split needs no teacher.
 The stage resumes (the queries already done are skipped) and runs only
-over finished trajectories; ``limit`` caps the queries it runs.  A
-training dataset not built yet is skipped with a warning.
+over finished trajectories of the queries with facts (``runs.gold_annotated``,
+passed as ``--query-ids-file``: a query without them would run on silver
+beliefs, which no training stage uses); ``limit`` caps the queries it
+runs.  A training dataset not built yet is skipped with a warning.
 
-The stage first banks the gold beliefs of every query of the dataset,
-every split (``bank_teacher_beliefs``): made from the dataset's
-annotation with the teacher's texts, as trqa_test's at inference (the
-TRQA datasets: their members; infoseek_hard, frames, webshaper: their facts).  They are
-the gold beliefs of training (``runs.read_gold_rows``), the rl split's
-included, which gets no teacher run; the uq stage then reads them
-from the bank (the same bank and keys).  On the datasets of ``filter.sft_init_datasets`` it also
-banks the teacher's silver init beliefs (from the question alone) of the
-sft and val queries, the targets of the init samples.
+Belief init runs per query inside the uq stage, right before the
+query's updates: the gold beliefs (made from the dataset's annotation
+with the teacher's texts, as trqa_test's at inference; the TRQA datasets:
+their members; infoseek_hard, frames, webshaper: their facts) are read
+from the dataset's gold bank, or made and added to it.  So ``limit``
+queries make at most ``limit`` belief lists.  The gold beliefs of the rl
+split (no teacher run) and the teacher's silver init beliefs (the targets
+of the init samples) are made by stage filter, for what it selects
+(``runs.bank_teacher_beliefs``).
 """
 
 from typing import List, Optional
 
 from ..shared.config import TrainingConfig
-from ..shared.inference import belief_uq_dir, check_belief_source, run_dra_inference
-from ..shared.runs import dataset_built, find_run, not_built_message
+from ..shared.inference import BASELINE_UQ_METHODS, belief_uq_dir, check_belief_source, run_dra_inference
+from ..shared.runs import dataset_built, find_run, gold_annotated, not_built_message
 
-#: The splits whose trajectories get the teacher's beliefs (and whose
-#: queries give the init samples: ``filtering.samples.SETS``).
+#: The splits whose trajectories get the teacher's beliefs (the SFT
+#: sample sets: ``filtering.samples.SETS``).
 TEACHER_SPLITS = ("sft", "val")
-
-
-def bank_teacher_beliefs(dataset: str, teacher: str, with_silver: bool) -> None:
-    """Bank the beliefs of the queries of *dataset* as the uq stage's belief
-    model on the *teacher* makes them; the ones banked already are kept
-    (``prepare_beliefs``).  Gold: made from the dataset's annotation with
-    the teacher's texts, for the queries of every split with an annotation
-    line holding facts.  *with_silver*: also the teacher's silver init
-    beliefs (from the question alone) of the sft and val queries, the
-    targets of the init samples (``filter.sft_init_datasets``)."""
-    from uncertainty_quantification.methods.belief_model import build_belief_source, prepare_beliefs
-    from indexing_corpus_dataset.shared.dataset_loaders import load_queries
-    from indexing_corpus_dataset.shared.layout import (
-        ALL_SPLIT, DATASET_SPECS, SILVER_BELIEFS, annotations_path, dataset_root,
-    )
-    from indexing_corpus_dataset.training_datasets.annotation.facts import read
-    from utils.models import BELIEF_MODEL_TO_LLM
-
-    spec = DATASET_SPECS[dataset]
-    model = BELIEF_MODEL_TO_LLM[teacher]
-    every = load_queries(dataset_root(dataset), ALL_SPLIT, spec.query_key, dataset=dataset)
-    runs = []
-    annotated = {qid for qid, item in read(annotations_path(dataset)).items() if item.get("facts")}
-    gold = {qid: q for qid, q in every.items() if qid in annotated}
-    if gold:
-        runs.append(("gold beliefs", "every split", gold, build_belief_source(
-            dataset, ALL_SPLIT, belief_model=model, max_beliefs=spec.max_beliefs, fallback=False)))
-    if with_silver:
-        init_queries = {qid: q for split in TEACHER_SPLITS
-                        for qid, q in load_queries(dataset_root(dataset), split, spec.query_key,
-                                                   dataset=dataset).items()}
-        runs.append(("silver init beliefs", "/".join(TEACHER_SPLITS), init_queries, build_belief_source(
-            dataset, ALL_SPLIT, belief_model=model, max_beliefs=spec.max_beliefs, belief_source=SILVER_BELIEFS)))
-    for what, splits, queries, source in runs:
-        print(f"\n[stage teacher] {dataset}: the teacher's {what} of {len(queries)} queries ({splits})")
-        result = prepare_beliefs(source, queries)
-        if result["failed"]:
-            print(f"[stage teacher] {dataset}: {len(result['failed'])} queries without {what} (asked again by "
-                  "the next run); training leaves them out")
 
 
 def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: List[str],
@@ -91,8 +57,14 @@ def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: Li
         print(f"[stage teacher] WARNING {not_built_message(dataset)}")
         return
     teacher = cfg.shared.belief_teacher
-    bank_teacher_beliefs(dataset, teacher, with_silver=dataset in cfg.filter.sft_init_datasets)
-    queries = load_queries(dataset_root(dataset), split, DATASET_SPECS[dataset].query_key, dataset=dataset)
+    every = load_queries(dataset_root(dataset), split, DATASET_SPECS[dataset].query_key, dataset=dataset)
+    annotated = gold_annotated(dataset)
+    queries = sorted(qid for qid in every if qid in annotated)
+    if len(queries) < len(every):
+        print(f"[stage teacher] {dataset}/{split}: {len(every) - len(queries)} of {len(every)} queries have no "
+              "facts to make gold beliefs from; left out (training uses gold beliefs only)")
+    if not queries:
+        return
     for policy in policy_models:
         run_dir = find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, policy)
         if run_dir is None:
@@ -100,9 +72,10 @@ def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: Li
             continue
         finished = len(set(scan_queries(run_dir)[0]) & set(queries))
         print(f"\n[stage teacher] {dataset}/{split}/{policy}: teacher {teacher} over {finished} finished "
-              f"trajectories ({len(queries) - finished} of {len(queries)} queries without one)")
+              f"trajectories ({len(queries) - finished} of {len(queries)} queries with facts without one)")
         check_belief_source(run_dir, dataset, teacher, GOLD_BELIEFS)
         run_dra_inference(cfg, stage="uq", dataset=dataset, subset=split, policy_model=policy,
-                          uq_model=teacher, belief_source=GOLD_BELIEFS, limit=limit)
+                          uq_model=teacher, belief_source=GOLD_BELIEFS, limit=limit, query_ids=queries)
         print(f"[stage teacher] {dataset}/{split}/{policy}: teacher beliefs in "
-              f"{belief_uq_dir(run_dir, teacher).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE}")
+              f"{belief_uq_dir(run_dir, teacher).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE} "
+              f"(next to {', '.join(BASELINE_UQ_METHODS)})")

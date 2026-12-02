@@ -112,7 +112,7 @@ EVAL_MIN_SCHEMA = 54
 
 class BeliefModelUQ(UQMethod):
     """The belief model as an uncertainty quantification method: per query,
-    its beliefs (``prepare``: made and banked before the workers start), one
+    its beliefs (made or read from the bank in its own turn, ``BeliefModel.reset``), one
     belief update per search iteration, then, on a short-answer query, the
     final update on the answer turn's reasoning and the final scorer on the
     answer (s_T)."""
@@ -137,8 +137,6 @@ class BeliefModelUQ(UQMethod):
     def __init__(self, ctx: UQContext) -> None:
         super().__init__(ctx)
         self._source = None
-        # Queries whose beliefs are made at once (a local server batches them).
-        self._prepare_workers: Optional[int] = None
 
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
@@ -175,7 +173,7 @@ class BeliefModelUQ(UQMethod):
     def _serve(self) -> Iterator[None]:
         """A locally served belief LLM (``vllm/``): its own vLLM server for
         the stage only (started after the generate stage released its GPUs),
-        and more queries at once for belief init (the server batches them)."""
+        up for every query's calls (belief init included)."""
         if not (self.ctx.uq_model or "").startswith("vllm/"):
             yield
             return
@@ -183,30 +181,27 @@ class BeliefModelUQ(UQMethod):
         previous = os.environ.get("BELIEF_VLLM_API_BASE")
         with serve(require_spec(self.ctx.uq_model)) as api_base:
             os.environ["BELIEF_VLLM_API_BASE"] = api_base
-            self._prepare_workers = self.ctx.workers
             try:
                 yield
             finally:
                 # The server stops with the block: no later call may reach for it.
-                self._prepare_workers = None
                 if previous is None:
                     os.environ.pop("BELIEF_VLLM_API_BASE", None)
                 else:
                     os.environ["BELIEF_VLLM_API_BASE"] = previous
 
-    def prepare(self, questions: Dict[str, str]) -> None:
-        """The beliefs of *questions*, made and banked before the workers
-        start; the workers' belief models share this source and read every
-        query's from the bank."""
-        from . import build_belief_source, prepare_beliefs
+    def prepare(self) -> None:
+        """The belief source the workers' belief models share, set up once
+        (``BeliefSource.prepare``); no belief is made here.  Each query's
+        beliefs are made in its own turn, before its updates
+        (``BeliefModel.reset``): read from the dataset's belief bank, or
+        made and added to it, so the next run reads them."""
+        from . import build_belief_source
         options = self.ctx.options
         self._source = build_belief_source(self.ctx.dataset, self.ctx.split, belief_model=self.ctx.uq_model,
                                            max_beliefs=options["max_beliefs"],
                                            belief_source=options["belief_source"], data_root=self.ctx.data_path)
-        if self._prepare_workers:
-            prepare_beliefs(self._source, questions, workers=self._prepare_workers)
-        else:
-            prepare_beliefs(self._source, questions)
+        self._source.prepare()
 
     def new_scorer(self) -> "BeliefScorer":
         return BeliefScorer(self._build_model(), verbose=self.ctx.verbose)

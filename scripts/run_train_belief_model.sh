@@ -23,16 +23,16 @@
 #   generate (agents on OpenRouter; the retriever wants a GPU):
 #     sbatch --export=ALL,STAGE=generate,DATASET=infoseek_hard,SUBSET=sft,LIMIT=50 scripts/run_train_belief_model.sh
 #     sbatch --export=ALL,STAGE=generate,DATASET=infoseek_hard,SUBSET=rl,POLICY_MODEL=glm scripts/run_train_belief_model.sh
-#   teacher (dra_inference --stage uq --uq-method belief_model; teacher on OpenRouter; CPU, documents read from the corpus by id):
+#   teacher (dra_inference --stage uq --uq-method belief_model,verbalized_confidence; teacher on OpenRouter; CPU, documents read from the corpus by id):
 #     sbatch --partition=rome --gpus=0 --export=ALL,STAGE=teacher,DATASET=infoseek_hard,SUBSET=sft scripts/run_train_belief_model.sh
-#   filter (CPU):
+#   filter (CPU; the teacher on OpenRouter for the beliefs no uq run made):
 #     sbatch --partition=rome --gpus=0 --time=02:00:00 --mem=32GB --export=ALL,STAGE=filter scripts/run_train_belief_model.sh
 #   sft (data parallel over the job's GPUs):
 #     sbatch --gpus=4 --export=ALL,STAGE=sft scripts/run_train_belief_model.sh
 #   rl:
 #     sbatch --export=ALL,STAGE=rl scripts/run_train_belief_model.sh
 #     sbatch --export=ALL,STAGE=rl,BELIEFS=own scripts/run_train_belief_model.sh
-#   evaluate (dra_inference --stage uq --uq-method belief_model; a trained model is served on local vLLM: 1 GPU):
+#   evaluate (dra_inference --stage uq --uq-method belief_model,verbalized_confidence; a trained model is served on local vLLM: 1 GPU):
 #     sbatch --time=04:00:00 --export=ALL,STAGE=evaluate,BELIEF_MODEL=qwen3.5_4b_rl,DATASET=infoseek_hard,SUBSET=val scripts/run_train_belief_model.sh
 
 source scripts/_activate.sh

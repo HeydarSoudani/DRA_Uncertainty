@@ -1,5 +1,23 @@
 """Stage filter: what the training stages train on (CPU only).
 
+Each split's episodes are read once, without beliefs (finished, judged,
+answered).  The RL train set is selected first (the length rule, then
+the y balance), as it needs no beliefs.  Then the stage makes the
+teacher's beliefs no uq run made (``runs.bank_teacher_beliefs``, the
+LLM calls of the teacher; banked ones are read, so a rerun makes only
+the missing ones):
+
+* the gold beliefs of the RL train episodes kept and of the val
+  episodes: the rl split has no teacher run, and the val one may have
+  run on part of its queries (``--limit``);
+* the teacher's silver init beliefs (from the question alone) of the
+  queries of the sft and val episodes of ``filter.sft_init_datasets``,
+  the targets of the init samples.
+
+Every episode then takes its gold beliefs from the bank
+(``runs.attach_gold_beliefs``); one without them is left out
+(``no_gold_beliefs`` in the counts; the RL train set is not refilled).
+
 Writes under ``{BELIEF_TRAINING_ROOT}/filter/{teacher}/``, for every student:
 
 * ``sft_samples.jsonl``: the SFT samples of the train (sft) and val sets,
@@ -25,12 +43,14 @@ rewrites the three files.
 
 import json
 from collections import Counter
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from utils.io import read_jsonl, write_jsonl
 
 from ..shared.config import RunPaths, TrainingConfig
-from ..shared.runs import Episode, built_datasets, dataset_built, load_episodes
+from ..shared.runs import (
+    Episode, attach_gold_beliefs, bank_teacher_beliefs, built_datasets, dataset_built, load_episodes, read_gold_rows,
+)
 from .rules import balance_y, episode_drop_reason
 from .samples import SETS, build_samples
 
@@ -45,71 +65,122 @@ def _pool(cfg: TrainingConfig) -> Dict[str, Any]:
             "retriever": sh.retriever}
 
 
-def select_rl_episodes(cfg: TrainingConfig, paths: RunPaths, episodes: Dict[str, List[Episode]],
-                       warnings: List[str]) -> Dict[str, Any]:
-    """``filter/{teacher}/rl_episodes.jsonl``: the RL episodes of the train
-    and val sets from *episodes* (by split); on the train set the length
-    rule, then the y balance per dataset (``filtering.rules``); returns the
-    counts of each set and the warnings (*warnings*, the ones already
-    found, then this stage's)."""
+def select_rl_train(cfg: TrainingConfig, episodes: List[Episode], warnings: List[str]) -> Tuple[List[Episode], Counter]:
+    """The RL train set (the rl split) from *episodes*, loaded without
+    beliefs: the length rule, then the y balance per dataset
+    (``filtering.rules``), so stage filter makes gold beliefs only for the
+    episodes kept.  Returns them and the counts; a dataset left out is
+    added to *warnings*."""
+    counts: Counter = Counter()
+    short = []
+    for ep in episodes:
+        reason = episode_drop_reason(ep, cfg.filter.rl_max_chain_steps)
+        if reason is None:
+            short.append(ep)
+        else:
+            counts[reason] += 1
+    kept: List[Episode] = []
+    for dataset in sorted({ep.dataset for ep in short}):
+        of_dataset = [ep for ep in short if ep.dataset == dataset]
+        balanced = balance_y(of_dataset, lambda ep: ep.y, seed=f"{cfg.shared.seed}/{dataset}")
+        counts["y_balanced_out"] += len(of_dataset) - len(balanced)
+        if not balanced:
+            side = "correct" if of_dataset[0].y else "wrong"
+            warning = (f"{dataset}: left out, all {len(of_dataset)} episodes {side} "
+                       "(the y balance needs both sides)")
+            print(f"[stage filter] WARNING rl train: {warning}")
+            warnings.append(warning)
+            counts[f"dataset_left_out_{dataset}"] = len(of_dataset)
+        kept += balanced
+    kept.sort(key=lambda ep: ep.key)
+    return kept, counts
+
+
+def write_rl_episodes(paths: RunPaths, sets: Dict[str, List[Episode]], counts: Dict[str, Counter],
+                      warnings: List[str]) -> Dict[str, Any]:
+    """``filter/{teacher}/rl_episodes.jsonl``: the RL episodes of each set
+    of *sets* (``RL_SETS``, selected and with gold beliefs); *counts*: the
+    ones left out per set so far.  Returns the counts of each set and
+    *warnings*."""
     rows: List[Dict[str, Any]] = []
     all_counts: Dict[str, Any] = {}
-    warnings = list(warnings)
     for set_name, split in RL_SETS.items():
-        counts: Counter = Counter()
-        kept = episodes[split]
-        if set_name == "train":
-            short = []
-            for ep in kept:
-                reason = episode_drop_reason(ep, cfg.filter.rl_max_chain_steps)
-                if reason is None:
-                    short.append(ep)
-                else:
-                    counts[reason] += 1
-            kept = []
-            for dataset in sorted({ep.dataset for ep in short}):
-                of_dataset = [ep for ep in short if ep.dataset == dataset]
-                balanced = balance_y(of_dataset, lambda ep: ep.y, seed=f"{cfg.shared.seed}/{dataset}")
-                counts["y_balanced_out"] += len(of_dataset) - len(balanced)
-                if not balanced:
-                    side = "correct" if of_dataset[0].y else "wrong"
-                    warning = (f"{dataset}: left out, all {len(of_dataset)} episodes {side} "
-                               "(the y balance needs both sides)")
-                    print(f"[stage filter] WARNING rl train: {warning}")
-                    warnings.append(warning)
-                    counts[f"dataset_left_out_{dataset}"] = len(of_dataset)
-                kept += balanced
-            kept.sort(key=lambda ep: ep.key)
-        for ep in kept:
-            counts["episodes"] += 1
-            counts["episodes_y1" if ep.y else "episodes_y0"] += 1
+        set_counts = Counter(counts.get(set_name, {}))
+        for ep in sets[set_name]:
+            set_counts["episodes"] += 1
+            set_counts["episodes_y1" if ep.y else "episodes_y0"] += 1
             rows.append({"set": set_name, "dataset": ep.dataset, "split": ep.split,
                          "policy_model": ep.policy_model, "qid": ep.qid, "y": ep.y})
-        all_counts[set_name] = dict(sorted(counts.items()))
+        all_counts[set_name] = dict(sorted(set_counts.items()))
         print(f"[stage filter] rl {set_name} ({split}): {all_counts[set_name]}")
-    all_counts["warnings"] = warnings
+    all_counts["warnings"] = list(warnings)
     paths.filter_dir.mkdir(parents=True, exist_ok=True)
     write_jsonl(paths.rl_episodes, rows)
     print(f"[stage filter] wrote {len(rows)} RL episodes to {paths.rl_episodes}")
     return all_counts
 
 
+def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]) -> None:
+    """The teacher's beliefs of *kind* of the queries of *episodes*
+    (``runs.bank_teacher_beliefs``: banked ones read, missing ones made)."""
+    for dataset in sorted({ep.dataset for ep in episodes}):
+        rows = read_gold_rows(dataset, None)   # every row, no beliefs read
+        queries = {ep.qid: rows[ep.qid]["text"] for ep in episodes if ep.dataset == dataset}
+        bank_teacher_beliefs(dataset, cfg.shared.belief_teacher, kind, queries, cfg.filter.workers,
+                             tag="[stage filter]")
+
+
 def run_filter(cfg: TrainingConfig) -> None:
+    from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS, SILVER_BELIEFS
+
     sh = cfg.shared
     paths = RunPaths(teacher=sh.belief_teacher)
     settings = cfg.to_dict()["filter"]
     print(f"[stage filter] teacher {sh.belief_teacher}; settings {json.dumps(settings)}; output {paths.filter_dir}")
     not_built: List[str] = []
     datasets = built_datasets(sh.training_datasets, "[stage filter]", not_built)
+    # Each split's episodes, read once, without beliefs.
     splits = sorted(set(SETS.values()) | set(RL_SETS.values()))
-    episodes = {split: load_episodes(cfg.inference_output, datasets, split, sh.policy_models,
-                                     sh.retriever, sh.belief_teacher, tag="[stage filter]")
-                for split in splits}
+    loaded = {split: load_episodes(cfg.inference_output, datasets, split, sh.policy_models,
+                                   sh.retriever, None, tag="[stage filter]")
+              for split in splits}
+    rl_warnings = list(not_built)
+    rl_train, rl_train_counts = select_rl_train(cfg, loaded[RL_SETS["train"]], rl_warnings)
+    rl_loaded = {"train": rl_train, "val": loaded[RL_SETS["val"]]}
+
+    # The gold beliefs no teacher run made: the rl train episodes kept and
+    # the val ones (the teacher may have run on part of them, --limit).
+    bank_episode_beliefs(cfg, GOLD_BELIEFS, [ep for split in ("train", "val") for ep in rl_loaded[split]])
+    no_gold: Dict[str, Counter] = {}
+    episodes: Dict[str, List[Episode]] = {}
+    for split in sorted(set(SETS.values())):
+        episodes[split], no_gold[split] = attach_gold_beliefs(loaded[split], sh.belief_teacher,
+                                                              tag=f"[stage filter] {split}:")
+    rl_sets: Dict[str, List[Episode]] = {}
+    rl_counts: Dict[str, Counter] = {"train": rl_train_counts}
+    for set_name, split in RL_SETS.items():
+        if split in episodes:
+            rl_sets[set_name] = episodes[split]
+            rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(no_gold[split].values())
+        else:
+            rl_sets[set_name], dropped = attach_gold_beliefs(rl_loaded[set_name], sh.belief_teacher,
+                                                             tag=f"[stage filter] {split}:")
+            rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(dropped.values())
+
+    # The teacher's silver init beliefs (the targets of the init samples)
+    # of the queries of the SFT sets' episodes.
+    init_datasets = set(cfg.filter.sft_init_datasets)
+    bank_episode_beliefs(cfg, SILVER_BELIEFS, [ep for split in SETS.values() for ep in episodes[split]
+                                               if ep.dataset in init_datasets])
+
     sft_counts = build_samples(cfg, paths, episodes, datasets, not_built)
-    rl_counts = select_rl_episodes(cfg, paths, episodes, not_built)
+    for set_name, split in SETS.items():
+        sft_counts[set_name] = dict(sorted({**sft_counts[set_name],
+                                            "episodes_no_gold_beliefs": sum(no_gold[split].values())}.items()))
+    rl_out = write_rl_episodes(paths, rl_sets, rl_counts, rl_warnings)
     stats = {"belief_teacher": sh.belief_teacher, **_pool(cfg),
              "not_built": [d for d in sh.training_datasets if d not in datasets],
-             "filter": settings, "sft": sft_counts, "rl": rl_counts}
+             "filter": settings, "sft": sft_counts, "rl": rl_out}
     paths.filter_stats.write_text(json.dumps(stats, indent=2) + "\n")
     print(f"[stage filter] counts in {paths.filter_stats}")
 
