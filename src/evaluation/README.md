@@ -42,6 +42,8 @@ evaluation/
                                          runs: CV logistic on label + confidence, and on confidence alone)
                        tracer/           tuned.py   TracerEvaluator         (uncertainty; QA, tracer runs: DoG's grid by
                                          Brier, out of fold)
+                       rupa/             tuned.py   RupaEvaluator           (uncertainty; QA, rupa runs: RUPA's search by
+                                         AUROC then AUPRC, out of fold)
 ```
 
 Every group directory (and `uq/`, `uq/<method>/`) has the same files:
@@ -50,7 +52,7 @@ Every group directory (and `uq/`, `uq/<method>/`) has the same files:
 - `metrics.py` holds the group's `GROUP` name, its metric names, and its log line (`log_line` for the
   generation's scope, `run_log_line` for a uq run's). No other file writes a metric name of the group as
   a literal. A `uq/<method>/` directory whose rows are all named by its method's declared scores (`dog/`,
-  `tracer/`) has none; `sufficient_context/metrics.py` names its baseline only.
+  `tracer/`, `rupa/`) has none; `sufficient_context/metrics.py` names its baseline only.
 - One file per evaluator. Its module docstring defines what it measures: the definitions, the **Rows** it adds
   to `metrics.md`, its **per-query** columns, and whether it calls an LLM.
 
@@ -82,8 +84,8 @@ used outside a run (for example in a notebook): `seen_doc_scores(results, qrels)
 `uq_cost(files)`, `evidence_uptake(files, qrels)`, `issue_summary(files)`,
 `uq_scores(finals, accuracy_per_query, scores, headline)`, `report_scores(finals, report_per_query, field)`,
 `dog_calibration(finals, accuracy_per_query, scores)`,
-`sufficient_context_scores(finals, accuracy_per_query, confidences, scores)` and
-`tracer_scores(finals, accuracy_per_query, scores)`. The judged evaluators expose `score(results, run_dir)` instead, which
+`sufficient_context_scores(finals, accuracy_per_query, confidences, scores)`,
+`tracer_scores(finals, accuracy_per_query, scores)` and `rupa_scores(finals, accuracy_per_query, scores)`. The judged evaluators expose `score(results, run_dir)` instead, which
 returns their raw verdicts.
 
 A `GroupResult` carries:

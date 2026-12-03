@@ -40,7 +40,8 @@ from .shared.log import RULE, log_lines
 from .shared.result import NO_RUN, GroupResult, Row, Section
 from .trajectory import TrajectoryEvaluator
 from .uq import (CostEvaluator, DogCalibrationEvaluator, EvidenceUptakeEvaluator, IssueEvaluator,
-                 ReportUncertaintyEvaluator, SufficientContextEvaluator, TracerEvaluator, UncertaintyEvaluator)
+                 ReportUncertaintyEvaluator, RupaEvaluator, SufficientContextEvaluator, TracerEvaluator,
+                 UncertaintyEvaluator)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ EVALUATORS = (
     DogCalibrationEvaluator,      # uncertainty (QA, reads ctx.accuracy), dog: nested CV
     SufficientContextEvaluator,   # uncertainty (QA, reads ctx.accuracy), sufficient_context: CV logistic
     TracerEvaluator,              # uncertainty (QA, reads ctx.accuracy), tracer: DoG grid, out of fold
+    RupaEvaluator,                # uncertainty (QA, reads ctx.accuracy), rupa: RUPA's search, out of fold
     CostEvaluator,                # cost, every method recording tokens
     EvidenceUptakeEvaluator,      # belief (QA), belief_model
     IssueEvaluator,               # belief, belief_model

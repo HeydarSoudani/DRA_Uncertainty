@@ -199,6 +199,8 @@ def assemble_pipeline_kwargs(args, llm_client, retriever, workers: int, verbose:
     pipeline_kwargs["uq_workers"] = args.workers or UQ_AUTO_WORKERS
     pipeline_kwargs["max_beliefs"] = args.max_beliefs
     pipeline_kwargs["belief_source"] = args.belief_source
+    # The rupa and saup methods' step uncertainty U function (--step-u; absent from callers without it).
+    pipeline_kwargs["step_u"] = getattr(args, "step_u", None)
 
     # Keys named as the CLI args: a worker rebuilds its LLM client and
     # retriever with setup_llm / setup_retriever_from_args on this dict.

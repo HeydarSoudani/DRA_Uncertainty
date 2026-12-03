@@ -156,6 +156,9 @@ class UQMethod(ABC):
     #: The final-line field compared with a report's nugget coverage (report
     #: datasets); None: not scored on reports.
     report_field: ClassVar[Optional[str]] = None
+    #: The methods whose saved files it reuses (e.g. rupa's U in saup): when
+    #: they are asked for in the same uq stage, they run first.
+    reuses: ClassVar[Tuple[str, ...]] = ()
 
     def __init__(self, ctx: UQContext) -> None:
         self.ctx = ctx

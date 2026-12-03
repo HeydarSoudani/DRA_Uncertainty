@@ -11,7 +11,9 @@ Layout:
                   and what the trajectory baselines share (``shared.baseline``:
                   their base class, input and LLM client; ``shared.tool_steps``:
                   the trajectory as DoG's code records it; ``shared.resampling``:
-                  the sampling methods' new runs of the agent and their agreement)
+                  the sampling methods' new runs of the agent and their agreement;
+                  ``shared.agent_steps`` and ``shared.step_u``: the propagation
+                  methods' agent steps and step uncertainty U_i)
     methods/      one package per method:
         belief_model/   the belief model (a belief state over the query's
                         beliefs, updated per search iteration, and a final score)
@@ -36,6 +38,15 @@ Layout:
                         coherence per step, top-k + max risk (ported from
                         sinatayebati/agent-tracer; tuned out of fold in the
                         evaluation, as DoG App. K.4 tunes it)
+        rupa/           RUPA: relational uncertainty propagation of the step
+                        uncertainty U_i over the trajectory (ported from
+                        icip-cas/RUPA; U_i from the U function ``--step-u``,
+                        ``shared/step_u/``, one folder per function; tuned
+                        out of fold in the evaluation)
+        saup/           SAUP-P and SAUP-D: weighted RMS of the same U_i with
+                        position or RoBERTa SQuAD v2 distance weights, and the
+                        uniform RMS (from the paper's text; RUPA's saved U
+                        reused)
         self_consistency/     the sampling-based methods (ported from R2C's
         reasoning_consistency/  code, HeydarSoudani/R2C): N new runs of the
         rrr_consistency/      run's agent from the question, from a random
@@ -59,6 +70,8 @@ from .methods.hedging.method import HedgingUQ
 from .methods.p_true.method import PTrueUQ
 from .methods.r2c.method import R2CUQ
 from .methods.reasoning_consistency.method import ReasoningConsistencyUQ
+from .methods.rupa.method import RupaUQ
+from .methods.saup.method import SaupUQ
 from .methods.rrr_consistency.method import RrrConsistencyUQ
 from .methods.self_consistency.method import SelfConsistencyUQ
 from .methods.sufficient_context.method import SufficientContextUQ
@@ -69,6 +82,7 @@ from .methods.verbalized_confidence.method import VerbalizedConfidenceUQ
 #: Every method, by its ``--uq-method`` name.
 UQ_METHODS: Dict[str, Type[UQMethod]] = {cls.name: cls for cls in (BeliefModelUQ, VerbalizedConfidenceUQ, PTrueUQ, Verb1SUQ, HedgingUQ,
                                                                    DogUQ, CrgUQ, SufficientContextUQ, TracerUQ,
+                                                                   RupaUQ, SaupUQ,
                                                                    SelfConsistencyUQ, ReasoningConsistencyUQ,
                                                                    RrrConsistencyUQ, R2CUQ)}
 

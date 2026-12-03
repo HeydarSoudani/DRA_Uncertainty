@@ -25,6 +25,8 @@ here, a method's own diagnostics in its directory.
                    QA                                        group ``uncertainty``
     tracer/        TracerEvaluator: DoG's TRACER grid chosen by Brier out
                    of fold; QA                               group ``uncertainty``
+    rupa/          RupaEvaluator: the configuration of RUPA's search chosen
+                   by AUROC (then AUPRC) out of fold; QA     group ``uncertainty``
 
 Every score here is read against the generation group's output (the answer
 verdicts or the Auto-ARGUE records), never judged again; no LLM call.
@@ -34,11 +36,13 @@ from .belief_model import EvidenceUptakeEvaluator, IssueEvaluator, evidence_upta
 from .cost import CostEvaluator, uq_cost
 from .dog import DogCalibrationEvaluator, dog_calibration
 from .report import ReportUncertaintyEvaluator, report_scores
+from .rupa import RupaEvaluator, rupa_scores
 from .scores import UncertaintyEvaluator, uq_scores
 from .sufficient_context import SufficientContextEvaluator, sufficient_context_scores
 from .tracer import TracerEvaluator, tracer_scores
 
 __all__ = ["CostEvaluator", "DogCalibrationEvaluator", "EvidenceUptakeEvaluator", "IssueEvaluator",
-           "ReportUncertaintyEvaluator", "SufficientContextEvaluator", "TracerEvaluator", "UncertaintyEvaluator",
-           "dog_calibration", "evidence_uptake", "issue_summary", "report_scores", "sufficient_context_scores",
+           "ReportUncertaintyEvaluator", "RupaEvaluator", "SufficientContextEvaluator", "TracerEvaluator", "UncertaintyEvaluator",
+           "dog_calibration", "evidence_uptake", "issue_summary", "report_scores", "rupa_scores",
+           "sufficient_context_scores",
            "tracer_scores", "uq_cost", "uq_scores"]

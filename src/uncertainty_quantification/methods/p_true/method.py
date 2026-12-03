@@ -78,6 +78,7 @@ setting (``openrouter_provider``): files of other hosts are made again.
 """
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -87,7 +88,7 @@ from ...shared.baseline import (API_REQUEST_TIMEOUT, TEMPERATURE, TrajectoryBase
 from ...shared.prompts import fill, read_prompt
 from ...shared.saved_query import SavedQuery
 from ...shared.tool_steps import steps_text
-from .parse import TOP_LOGPROBS, p_true
+from .parse import TOP_LOGPROBS, PTrue, p_true
 
 _PROMPTS = Path(__file__).parent / "prompts"
 SYSTEM_PROMPT = read_prompt(_PROMPTS / "system.txt")
@@ -148,6 +149,27 @@ class PTrueUQ(TrajectoryBaseline):
         return PTrueScorer(self.call_llm(), self.openrouter_provider(), self.max_passage_tokens())
 
 
+@dataclass
+class PTrueCall:
+    """One P(True) call (:meth:`PTrueScorer.call`).
+
+    Attributes:
+        result:        P(True) of the reply, None when it has no True/False token.
+        reply:         The reply's text.
+        finish_reason: The reply's finish reason.
+        error:         Why there is no reply, saved (the prompt does not fit
+                       the model: ``context_window_error``).
+        failed:        What failed otherwise (an API error, a reply without
+                       logprobs: a host fault): not saved, the next uq stage
+                       runs the query again.
+    """
+    result: Optional[PTrue] = None
+    reply: Optional[str] = None
+    finish_reason: Optional[str] = None
+    error: Optional[str] = None
+    failed: Optional[str] = None
+
+
 class PTrueScorer(UQScorer):
     """One call per query on its own client (its own token count)."""
 
@@ -174,8 +196,24 @@ class PTrueScorer(UQScorer):
                                    given.answer)
         meta: Dict[str, Any] = {"tool_steps": len(given.steps.steps), "prompt_chars": len(prompt)}
         final = final_fields(given.answer, ideas=given.ideas, token_position=None, true_mass=None, false_mass=None)
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
         progress("P(True) call")
+        call = self.call(prompt, meter)
+        if call.failed:  # not saved: the next uq stage runs it again
+            return UQOutput(failed=f"P(True) call: {call.failed}")
+        meta["tokens"] = meter.snapshot()
+        if call.error:
+            final["error"] = call.error
+            return UQOutput(meta=meta, final=final)
+        final.update(reply=call.reply, finish_reason=call.finish_reason)
+        if call.result is not None:
+            final.update(confidence=call.result.confidence, parsed=True, token_position=call.result.position,
+                         true_mass=call.result.true_mass, false_mass=call.result.false_mass)
+        return UQOutput(meta=meta, final=final)
+
+    def call(self, prompt: str, meter) -> PTrueCall:
+        """One call with the user message *prompt* (the system prompt before
+        it), its tokens recorded in *meter* (``utils.token_meter.TokenMeter``)."""
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
         try:
             response = self.client.chat.completions.create(
                 model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_TOKENS,
@@ -183,24 +221,15 @@ class PTrueScorer(UQScorer):
             )
         except Exception as exc:  # noqa: BLE001
             error = context_window_error(exc)
-            if error is None:  # not saved: the next uq stage runs it again
-                return UQOutput(failed=f"P(True) call: {type(exc).__name__}: {exc}")
-            final["error"] = error
-            meta["tokens"] = meter.snapshot()
-            return UQOutput(meta=meta, final=final)
+            if error is None:
+                return PTrueCall(failed=f"{type(exc).__name__}: {exc}")
+            return PTrueCall(error=error)
         if response.usage is not None:
             meter.record_usage(response.usage)
         else:  # a reply without usage still counts as a call
             meter.record()
-        meta["tokens"] = meter.snapshot()
-
         choice = response.choices[0]
         content = choice.logprobs.content if choice.logprobs is not None else None
         if not content:  # a host fault, not the model's reply: run again
-            return UQOutput(failed="P(True) call: the reply has no token logprobs")
-        result = p_true(content)
-        final.update(reply=choice.message.content, finish_reason=choice.finish_reason)
-        if result is not None:
-            final.update(confidence=result.confidence, parsed=True, token_position=result.position,
-                         true_mass=result.true_mass, false_mass=result.false_mass)
-        return UQOutput(meta=meta, final=final)
+            return PTrueCall(failed="the reply has no token logprobs")
+        return PTrueCall(result=p_true(content), reply=choice.message.content, finish_reason=choice.finish_reason)

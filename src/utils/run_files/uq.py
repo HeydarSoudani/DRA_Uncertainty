@@ -60,9 +60,24 @@ def uq_runs(run_dir: Union[str, Path]) -> List[str]:
     return runs
 
 
+#: Decimals of a saved float, and of a :class:`Precise` one.
+DECIMALS = 4
+PRECISE_DECIMALS = 6
+
+
+class Precise(float):
+    """A float saved to :data:`PRECISE_DECIMALS` decimals, not :data:`DECIMALS`
+    (:func:`clean_record`): a value ranked against other queries' values,
+    where 4 decimals make ties (e.g. RUPA's search confidences)."""
+
+
 def clean_record(obj: Any) -> Any:
     """JSON-safe copy: numpy scalars to Python, non-finite floats to None,
-    floats rounded to 4 decimals, tuples and sets to lists."""
+    floats rounded to :data:`DECIMALS` decimals (a :class:`Precise` one to
+    :data:`PRECISE_DECIMALS`), tuples and sets to lists."""
+    if isinstance(obj, Precise):
+        value = float(obj)
+        return round(value, PRECISE_DECIMALS) if math.isfinite(value) else None
     if isinstance(obj, dict):
         return {str(k): clean_record(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):
@@ -70,7 +85,7 @@ def clean_record(obj: Any) -> Any:
     if isinstance(obj, (bool, int, float, str)) or obj is None:
         if isinstance(obj, float):  # np.float64 too (a float subclass)
             value = float(obj)
-            return round(value, 4) if math.isfinite(value) else None
+            return round(value, DECIMALS) if math.isfinite(value) else None
         return obj
     # numpy values (imported only when one is met: this package stays light).
     import numpy as np

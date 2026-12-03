@@ -24,7 +24,7 @@ QUANTIFIES = ("uq", "all")
 
 #: The method-specific CLI settings given to the uq methods
 #: (``UQContext.options``, ``UQMethod.check_inputs``).
-UQ_OPTION_KEYS = ("belief_source", "max_beliefs")
+UQ_OPTION_KEYS = ("belief_source", "max_beliefs", "step_u")
 
 
 def uq_options(kwargs: dict) -> dict:

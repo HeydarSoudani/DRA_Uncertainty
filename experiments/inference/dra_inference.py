@@ -76,6 +76,7 @@ logging.getLogger("asyncio.sslproto").setLevel(logging.CRITICAL)
 
 from indexing_corpus_dataset.shared.layout import BELIEF_SOURCES, DATASETS, GOLD_BELIEFS
 from uncertainty_quantification import UQ_METHODS, parse_methods
+from uncertainty_quantification.shared.step_u import DEFAULT_STEP_U, STEP_U_FUNCTIONS
 from utils.paths import OUTPUT_ROOT
 
 from utils.models import (
@@ -291,6 +292,7 @@ def parse_args():
     parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
     parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(BELIEF_MODEL_TO_LLM), help="The LLM of the uq methods that call one (their runs uq/{method}/{name}/, one per model); its id is selected from src/utils/models.py BELIEF_MODEL_TO_LLM: qwen3.5_4b (Qwen/Qwen3.5-4B on local vLLM: the method starts its server on the first visible GPU, port 7010, and stops it after; needs a GPU), qwen3.5_9b (openrouter/qwen/qwen3.5-9b) or qwen3.6_27b (openrouter/qwen/qwen3.6-27b). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score. Every baseline runs on OpenRouter (a local vLLM model is refused) with the belief model's host pin, except p_true, which reads token logprobs from the host pinned in src/utils/models.py LOGPROB_OPENROUTER_PROVIDER (qwen3.6_27b -> Reka; qwen3.5_9b has none).")
     parser.add_argument("--belief-source", type=str, default=GOLD_BELIEFS, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default gold.")
+    parser.add_argument("--step-u", type=str, default=DEFAULT_STEP_U, choices=list(STEP_U_FUNCTIONS), help="rupa and saup methods: their step uncertainty U_i per agent step, computed with --uq-model (src/uncertainty_quantification/shared/step_u STEP_U_FUNCTIONS, one folder per function): " + "; ".join(f"{name}: {cls.description}" for name, cls in STEP_U_FUNCTIONS.items()) + ". Recorded in each method's settings (the runs stay uq/rupa/{uq-model}/ and uq/saup/{uq-model}/; another function runs every query again); saup reads the U of rupa's files made with the same settings instead of calling again, and the answer step's U comes from the p_true run when it has the call (p_true and rupa run first when asked together). Default " + DEFAULT_STEP_U + ".")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, each uq method's trajectories left without a file of its own. The evaluation still scores every finished query of the run (as with --query-ids-file).")
     parser.add_argument("--quiet", type=parse_bool, nargs="?", const=True, default=False, help="Print minimal logs (overrides verbose)")
@@ -355,7 +357,6 @@ if __name__ == "__main__":
 #   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --workers 1 --quiet
 
 #   python experiments/inference/dra_inference.py --stage uq --dataset browsecomp_plus --limit 1
-#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset browsecomp_plus --limit 10 --workers 4 --quiet
-#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 1
+#   python experiments/inference/dra_inference.py --stage uq --uq-method sufficient_context --dataset browsecomp_plus --limit 10 --workers 4 --quiet # p_true verb_1s hedging dog crg sufficient_context
 
 #   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet
