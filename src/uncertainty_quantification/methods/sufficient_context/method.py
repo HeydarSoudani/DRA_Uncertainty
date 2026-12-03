@@ -117,8 +117,9 @@ PROMPT_DIR = Path(__file__).parent / "prompts"
 #: App. C.1, verbatim.
 AUTORATER_TEMPLATE = read_prompt(PROMPT_DIR / "user.txt")
 
-#: Output tokens of the reply (its questions, answers and explanation).
-MAX_TOKENS = 4000
+#: Output tokens of the reply (its questions, answers and explanation; BCP
+#: replies on ~70 documents ran past 4,000 tokens before their label).
+MAX_TOKENS = 16_000
 #: Seconds per call (prompts up to ~165k tokens).
 REQUEST_TIMEOUT = 600.0
 #: Tokens of the context per chunk when the whole context does not fit

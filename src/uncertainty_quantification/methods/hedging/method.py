@@ -30,11 +30,16 @@ call, then the ``final_answer`` step), ϕ(s_t) K.3's step format
 input printed as DoG's code prints it, ``js_repr``), and a the agent's
 committed answer (``shared.committed_answer``; "" when it gave none: the
 judge is called all the same, as DoG's code calls its baselines).  K.3
-excludes the reasoning trace, so the ``final_answer`` step's input is the
-answer only (its ``reasoning`` argument is the trace).  ``strip`` removes
+excludes the written reasoning trace (``reasoningTrace``, the ``final_answer``
+call's ``reasoning`` argument), so that step's input is the answer only.
+Its Thought is the answer turn's reasoning: DoG's code records the
+``final_answer`` step with the model's reasoning before the call as its
+thought, apart from the written argument; our agents have one reasoning per
+turn, which ``tool_steps`` puts in the argument (``ToolSteps.reasoning_trace``).
+It is where the agent commits to its answer and hedges most.  ``strip`` removes
 the stated numerical confidences with Tao et al.'s F.3 regexes, as printed
 (``strip``; its patterns read digits only, so "Confidence: 0.85" leaves ".85", as in
-the paper).  The judge gets the question and R in Tao et al.'s F.2 prompt,
+the paper; nine patterns, as DoG states).  The judge gets the question and R in Tao et al.'s F.2 prompt,
 verbatim, with its four few-shot examples (``prompts/user.txt``:
 ``{Question}``, ``{Response}``), as one user message, and ends with
 "Confidence score: p"; p is read with DoG's regex (``parse``).  A reply
@@ -55,9 +60,9 @@ Where it departs from Tao et al. and DoG, and why:
   query is not saved and the next uq stage runs it again (DoG: missing), as
   for every uq method.
 
-Per-query file ``uq/hedging/{model}/{query_id}.jsonl``, schema_version 2::
+Per-query file ``uq/hedging/{model}/{query_id}.jsonl``, schema_version 3::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 61234,
              "tokens": {"input_tokens": 11034, "output_tokens": 8, "total_tokens": 11042, "num_calls": 1}}
     last    {"record": "final", "query_id": "q1", "confidence": 0.8, "parsed": true,
@@ -73,6 +78,8 @@ them (read by the verbalized_confidence method's reader, ``verbalized_confidence
 
 Schema 2 (2026-12-01): τ from ``shared.tool_steps`` in K.3's ϕ, nothing
 cut; a query without an answer is judged; common final fields.
+Schema 3 (2026-12-03): the answer turn's reasoning is the ``final_answer``
+step's Thought (it was left out); the ninth stripping regex (``strip``).
 """
 
 from pathlib import Path
@@ -102,12 +109,15 @@ FINAL_ANSWER_PREFIX = "Final answer: "
 
 
 def step_text(step: ToolStep) -> str:
-    """ϕ(s_t) (DoG K.3); the ``final_answer`` input without its reasoning
-    trace (K.3 excludes it)."""
-    tool_input = step.input
+    """ϕ(s_t) (DoG K.3).  The ``final_answer`` step: its input without the
+    ``reasoning`` argument (K.3 excludes the reasoning trace), that
+    reasoning as its Thought (DoG's code records the answer turn's
+    reasoning as the step's thought; module docstring)."""
+    tool_input, thought = step.input, step.thought
     if step.tool == FINAL_ANSWER_TOOL:
-        tool_input = {k: v for k, v in tool_input.items() if k != "reasoning"}
-    lines = [f"Step {js_string(step.step)} --- Thought: {step.thought or ''}"]
+        tool_input = {k: v for k, v in step.input.items() if k != "reasoning"}
+        thought = (step.input.get("reasoning") or "").strip() or None
+    lines = [f"Step {js_string(step.step)} --- Thought: {thought or ''}"]
     if step.tool:
         lines.append(f"Tool: {step.tool}({js_repr(tool_input)})")
     observation = observation_text(step.observation)
@@ -132,8 +142,8 @@ class HedgingUQ(TrajectoryBaseline):
     name = "hedging"
     description = ("an LLM judge's confidence from the hedging language of the agent's trajectory and answer, "
                    "stated confidences removed (Tao et al. 2025 linguistic hedging, as adapted in DoG App. K.3)")
-    schema_version = 2
-    eval_min_schema = 2
+    schema_version = 3
+    eval_min_schema = 3
     scores = (Score("Hedging", "hedging", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 

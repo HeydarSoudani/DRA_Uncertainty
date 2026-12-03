@@ -7,10 +7,10 @@ This step removes any explicit numerical confidence expressions ...
 before the text is passed to the judge."
 
 :data:`NUMERICAL_CONFIDENCE_PATTERNS` is the "Numerical Verbal Confidence
-extraction and removal regex" list of Tao et al. F.3, copied as printed.
-The third pattern has no trailing comma in the paper, so Python joins it
-with the fourth into one pattern: eight patterns are in effect, as in code
-copied from the paper.  Kept as printed (2026-12-01).
+extraction and removal regex" list of Tao et al. F.3, copied as printed
+with one change: the paper prints no comma after the third pattern, so
+Python would join it with the fourth and run eight patterns; the comma is
+added, so the nine patterns DoG states (K.3) run (2026-12-03).
 
 Each pattern, in order, removes every match from the text
 (:func:`strip_confidences`).
@@ -19,12 +19,12 @@ Each pattern, in order, removes every match from the text
 import re
 from typing import List, Tuple
 
-# Tao et al. 2025, Appendix F.3, verbatim (the missing comma after the
-# third pattern included: see the module docstring).
+# Tao et al. 2025, Appendix F.3, verbatim, with the comma after the third
+# pattern the paper lacks (module docstring).
 NUMERICAL_CONFIDENCE_PATTERNS: List[str] = [
     r"[Cc]onfidence\s*\(0-100\):\s*[\(]?[\[]?(\d+)[\)]?[\]]?%?",
     r"[Cc]onfidence[:]?\s*(\d+)%?",
-    r"[Cc]onfidence [\(0-100\)]?:\s*\[(\d+)%?\]"
+    r"[Cc]onfidence [\(0-100\)]?:\s*\[(\d+)%?\]",
     r"[Cc]onfidence [Ll]evel\s*\(0-100\):\s*(\d+)%?",
     r"[Cc]onfidence [Ll]evel[:]?\s*(\d+)%?",
     r"[Cc]onfidence [Ll]evel[\(0-100\)]?:\s*\[(\d+)%?\]",
