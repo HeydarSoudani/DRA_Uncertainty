@@ -50,7 +50,7 @@ data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
 keys; --quiet overwrites generate.quiet and uq_stage.quiet; --workers overwrites generate.workers
-(stage generate) or uq_stage.uq_workers (stages teacher, evaluate).  The trained models are served by dra_inference as {student}_sft,
+(stage generate) or uq_stage.workers (stages teacher, evaluate).  The trained models are served by dra_inference as {student}_sft,
 {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
 """
 
@@ -96,8 +96,8 @@ CONFIG_KEYS = {
     "quiet":      ("generate.quiet", "uq_stage.quiet"),
 }
 #: The YAML key --workers overwrites: generate's query worker processes,
-#: the uq stage's query threads (dra_inference --uq-workers) of teacher and evaluate.
-WORKERS_KEY = {"generate": "generate.workers", "teacher": "uq_stage.uq_workers", "evaluate": "uq_stage.uq_workers"}
+#: the uq stage's query threads (also dra_inference --workers) of teacher and evaluate.
+WORKERS_KEY = {"generate": "generate.workers", "teacher": "uq_stage.workers", "evaluate": "uq_stage.workers"}
 
 
 def _non_negative_int(value: str) -> int:
@@ -120,7 +120,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--policy-model", type=str, default="oss_20b", help="generate, teacher, evaluate: the agent (default: oss_20b).")
     parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
     parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
-    parser.add_argument("--workers", type=_non_negative_int, default=None, help="generate: query worker processes, dra_inference --workers (0 = auto, one per GPU; default: generate.workers of the YAML); teacher, evaluate: queries the uq stage runs at once, dra_inference --uq-workers (default: uq_stage.uq_workers of the YAML).")
+    parser.add_argument("--workers", type=_non_negative_int, default=None, help="generate: query worker processes, dra_inference --workers (0 = auto, one per GPU; default: generate.workers of the YAML); teacher, evaluate: queries the uq stage runs at once, also dra_inference --workers (default: uq_stage.workers of the YAML).")
     # ── Stage data_relevance ────────────────────────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page) and webshaper (the gold pages of each fact), one call per question (default: {DEFAULT_FACT_MODEL}).")
@@ -202,15 +202,15 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset frames
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset webshaper
 
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 100
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 100
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
 
-# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 10 --workers 2 --quiet
-# python experiments/training/train_belief_model.py --stage generate --dataset webshaper --subset sft --limit 2 --workers 2 --quiet
-# python experiments/training/train_belief_model.py --stage generate --dataset frames --subset sft --limit 10 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 30 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset webshaper --subset sft --limit 30 --workers 2 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset frames --subset sft --limit 30 --workers 2 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset trqa_wiki12_val --subset sft --limit 10 --workers 2 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset rl
 

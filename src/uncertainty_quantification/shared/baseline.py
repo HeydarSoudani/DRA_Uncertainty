@@ -5,18 +5,20 @@ of their calls, their final-line fields and their method class, as DoG
 
 * :class:`TrajectoryBaseline`: the method class they derive from: QA
   datasets, the documents' text read (the observations of τ), the LLM of
-  the calls (``call_llm``: ``--uq-model``, or a route of it) with its local
-  server when it is a ``vllm/`` one, and the settings every baseline
-  records (its prompts' hash among them).
+  the calls (``call_llm``: ``--uq-model``, an OpenRouter model: a ``vllm/``
+  one is refused) and the settings every baseline records (its prompts'
+  hash among them).
 * :class:`BaselineInput`: one query's input, built the same way for every
   baseline (:func:`baseline_input`): the whole question, τ as DoG's code
   records it (``tool_steps``: one step per tool call, nothing cut) and the
   agent's committed answer ("" when it gave none: the call is made all the
   same, as DoG's code makes it).
 * :func:`baseline_llm`: the client of a baseline's calls, set as the belief
-  model's are (an API model routed to its OpenRouter provider pin, a
-  ``vllm/`` one at its local server; reasoning off), so every method runs
-  the same backbone.
+  model's API calls are (routed to its OpenRouter provider pin; reasoning
+  off), so every method runs the same backbone on the same hosts.  Every
+  baseline runs on OpenRouter: none starts a local server.  P(True) is the
+  one exception to the pin: it reads token logprobs, which the pinned hosts
+  do not return (``methods.p_true``).
 * :func:`final_fields` and :func:`context_window_error`: the fields every
   baseline's final line has, and the one way a prompt that does not fit
   the model is recorded (saved with ``error``, no score; any other API
@@ -26,10 +28,9 @@ Every baseline runs with the model's reasoning off (``enable_thinking``
 false) and greedy decoding (temperature 0), as the belief model does.
 """
 
-import contextlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 
 from ..base import DocsOf, UQMethod
 from .agent_answer import answer_candidates
@@ -95,16 +96,11 @@ def provider_pin(model: str) -> Optional[Dict[str, Any]]:
     return dict(pin) if pin else None
 
 
-def baseline_llm(model: str, api_base: Optional[str] = None):
-    """The generator of a baseline's calls on *model*: a ``vllm/`` model at
-    its local server *api_base*, any other through the API routed to its
-    provider pin; greedy, reasoning off."""
+def baseline_llm(model: str):
+    """The generator of a baseline's calls on the OpenRouter model *model*,
+    routed to its provider pin; greedy, reasoning off."""
     from reasoner_component import create_generator, disable_native_thinking
 
-    if model.startswith("vllm/"):
-        if api_base is None:
-            raise RuntimeError(f"{model} is served locally: enter the method's serve() first")
-        return disable_native_thinking(create_generator(model, api_base=api_base, temperature=TEMPERATURE))
     generator = create_generator(model, backend="api", temperature=TEMPERATURE)
     if pin := provider_pin(model):
         generator.set_extra_body(provider=pin)
@@ -131,40 +127,25 @@ class TrajectoryBaseline(UQMethod):
     #: The folder of its prompt files (their hash is a setting); None: none.
     prompt_dir: ClassVar[Optional[Path]] = None
 
-    def __init__(self, ctx) -> None:
-        super().__init__(ctx)
-        #: The local server of ``call_llm`` while ``serve`` runs (``vllm/``).
-        self.api_base: Optional[str] = None
-
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
                      options: Dict[str, Any]) -> None:
-        if cls.uses_llm and not uq_model:
+        if not cls.uses_llm:
+            return
+        if not uq_model:
             raise SystemExit(f"{cls.name} needs an LLM: pass --uq-model")
+        if uq_model.startswith("vllm/"):
+            raise SystemExit(f"{cls.name} runs on OpenRouter, as every baseline: {uq_model} is a local vLLM model "
+                             f"(pass an OpenRouter --uq-model, e.g. qwen3.6_27b)")
 
     def call_llm(self) -> str:
         """The LLM of the method's calls: ``--uq-model``."""
         return self.ctx.uq_model or ""
 
-    def serve(self):
-        return self._serve()
-
-    @contextlib.contextmanager
-    def _serve(self) -> Iterator[None]:
-        """A ``vllm/`` call LLM's local server, for the method's queries only
-        (started after the generate stage released its GPUs); nothing for an
-        API one."""
-        llm = self.call_llm()
-        if not llm.startswith("vllm/"):
-            yield
-            return
-        from reasoner_component.vllm_server import require_spec, serve
-        with serve(require_spec(llm)) as api_base:
-            self.api_base = api_base
-            try:
-                yield
-            finally:
-                self.api_base = None
+    def openrouter_provider(self) -> Optional[Dict[str, Any]]:
+        """The OpenRouter hosts of the method's calls: the belief model's
+        pin (:func:`provider_pin`); a method may route elsewhere."""
+        return provider_pin(self.call_llm())
 
     def settings(self) -> Dict[str, Any]:
         """The method and its LLM (``uq_model``, and ``call_llm`` with its
@@ -173,7 +154,8 @@ class TrajectoryBaseline(UQMethod):
         llm = self.call_llm()
         out = {**super().settings(), "max_passage_tokens": self.max_passage_tokens()}
         if self.uses_llm:
-            out.update(call_llm=llm, openrouter_provider=provider_pin(llm), temperature=TEMPERATURE, thinking=False)
+            out.update(call_llm=llm, openrouter_provider=self.openrouter_provider(), temperature=TEMPERATURE,
+                       thinking=False)
         if self.prompt_dir is not None:
             out["prompt_hash"] = prompt_hash(self.prompt_dir)
         return out

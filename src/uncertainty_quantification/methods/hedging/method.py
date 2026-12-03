@@ -141,7 +141,7 @@ class HedgingUQ(TrajectoryBaseline):
         return {**super().settings(), "max_tokens": MAX_TOKENS}
 
     def new_scorer(self) -> "HedgingScorer":
-        return HedgingScorer(baseline_llm(self.call_llm(), self.api_base), self.max_passage_tokens())
+        return HedgingScorer(baseline_llm(self.call_llm()), self.max_passage_tokens())
 
 
 class HedgingScorer(UQScorer):

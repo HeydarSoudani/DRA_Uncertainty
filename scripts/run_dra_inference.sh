@@ -45,9 +45,9 @@ WORKERS=${WORKERS:-4}              # generate stage: one query-level worker per 
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence}
 UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}
 if [[ "$UQ_MODEL" == "qwen3.5_4b" ]]; then
-    UQ_WORKERS=${UQ_WORKERS:-64}  # uq stage: queries at once; the local server batches them
+    UQ_WORKERS=${UQ_WORKERS:-64}  # uq stage: queries at once (its --workers); the local server batches them
 else
-    UQ_WORKERS=${UQ_WORKERS:-16}  # uq stage: queries at once (threads, API calls)
+    UQ_WORKERS=${UQ_WORKERS:-16}  # uq stage: queries at once (its --workers; threads, API calls)
 fi
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"
@@ -59,7 +59,7 @@ if [[ "$STAGE" == "generate" || "$STAGE" == "all" ]]; then
 fi
 if [[ "$STAGE" == "uq" || "$STAGE" == "all" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" \
-        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-workers "$UQ_WORKERS"
+        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --workers "$UQ_WORKERS"
 fi
 if [[ "$STAGE" == "eval" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" --stage eval

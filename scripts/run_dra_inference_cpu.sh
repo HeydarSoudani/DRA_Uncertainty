@@ -4,7 +4,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --partition=staging
-#SBATCH --time=04:00:00
+#SBATCH --time=08:00:00
 #SBATCH --mem=28GB
 #SBATCH --output=script_logging/%x_%j.out
 
@@ -25,17 +25,17 @@ RETRIEVER=qwen3_emb_4b
 POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
 STAGE=${STAGE:-uq}                 # uq | eval
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence,belief_model}  # uq stage: methods, comma-separated (src/uncertainty_quantification UQ_METHODS)
-UQ_WORKERS=${UQ_WORKERS:-4}        # uq stage: queries at once per method (threads, API calls only)
+WORKERS=${WORKERS:-4}              # uq stage: queries at once per method (dra_inference --workers; threads, API calls only)
 UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b (OpenRouter); qwen3.5_4b and the trained belief models run on local vLLM: scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}/, the others are kept
-LIMIT=${LIMIT:-100}                # uq stage only: trajectories left without a file per method; empty = all
+LIMIT=${LIMIT:-199}                # uq stage only: trajectories left without a file per method (not a total); empty = all
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"
         --policy-model "$POLICY_MODEL" --quiet)
 
 # A uq model served on local vLLM (qwen3.5_4b, the trained belief models
 # {student}_sft / _rl / _rl_own_init: a vllm/ id in utils.models.BELIEF_MODEL_TO_LLM)
-# needs a GPU; so do p_true (token logprobs: its local route, utils.models.LOGPROB_LLM)
-# and tracer (its embedder), which stop on a CPU node in their own checks.
+# needs a GPU; so does tracer (its embedder), which stops on a CPU node in its
+# own check.  The other baselines run on OpenRouter only, p_true included.
 if [[ "$STAGE" == "uq" ]]; then
     UQ_LLM=$(python -c "from utils.models import BELIEF_MODEL_TO_LLM as m; print(m.get('$UQ_MODEL', ''))")
     if [[ "$UQ_LLM" == vllm/* ]]; then
@@ -47,7 +47,7 @@ fi
 case "$STAGE" in
     uq)
         python experiments/inference/dra_inference.py "${COMMON[@]}" \
-            --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-workers "$UQ_WORKERS" ${LIMIT:+--limit "$LIMIT"} ;;
+            --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --workers "$WORKERS" ${LIMIT:+--limit "$LIMIT"} ;;
     eval)
         python experiments/inference/dra_inference.py "${COMMON[@]}" --stage eval ;;
     *)

@@ -2,7 +2,8 @@
 
 One client wraps one LiteLLM config (model string, endpoint, key, default
 sampling parameters; built by ``routing.get_litellm_client``).  Every call
-retries transient failures with exponential backoff, records its token usage
+retries transient failures with exponential backoff (each request cut at a
+wall-clock limit, the whole call at a deadline), records its token usage
 on ``token_meter``, and turns the reply into text through the helpers of
 ``reasoner_component.base``, so it answers like ``VLLMGenerator``.
 
@@ -17,6 +18,7 @@ import asyncio
 import inspect
 import logging
 import threading
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Type
 
 import litellm
@@ -78,6 +80,17 @@ _patch_logging_worker()
 # the ``ValueError`` raises.
 STRUCTURED_PARSE_ATTEMPTS = 3
 
+# Wall-clock seconds of one request, when the call sets no ``timeout``: past
+# it the request is cancelled and counts as a transient failure.  LiteLLM's
+# own timeout bounds each read of the connection, not the request, so a
+# connection that keeps sending bytes without a reply can hold a call for
+# hours.
+REQUEST_TIMEOUT = 600.0
+
+# Wall-clock seconds of one call, all its attempts and waits included: past
+# it the last error raises (``_with_retries``).
+CALL_DEADLINE = 1200.0
+
 # HTTP statuses worth retrying: timeout, conflict, rate limit (5xx too).
 _TRANSIENT_STATUSES = frozenset({408, 409, 429})
 
@@ -115,16 +128,32 @@ def is_transient_error(exc: BaseException) -> bool:
     return "Timeout" in name or "Connection" in name
 
 
-async def _with_retries(call: Callable[[], Awaitable[Any]], *, max_total_wait: float = 60.0,
+def _attempt_timeout(request: Dict[str, Any]) -> float:
+    """The wall-clock limit of one request of *request*: its ``timeout``
+    when a number, else :data:`REQUEST_TIMEOUT`."""
+    timeout = request.get("timeout")
+    return float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else REQUEST_TIMEOUT
+
+
+async def _with_retries(call: Callable[[], Awaitable[Any]], *, attempt_timeout: float = REQUEST_TIMEOUT,
+                        deadline: float = CALL_DEADLINE, max_total_wait: float = 60.0,
                         initial_wait: float = 1.0, max_wait: float = 32.0, backoff: float = 2.0) -> Any:
     """Await ``call()`` until it succeeds, backing off exponentially between
-    attempts.  An error retrying cannot help (``is_transient_error``) raises
-    at once; after *max_total_wait* seconds of waiting the last transient
-    error raises as a ``RuntimeError`` ("query skipped")."""
+    attempts.  Each attempt is cancelled after *attempt_timeout* seconds
+    (a transient failure).  An error retrying cannot help
+    (``is_transient_error``) raises at once; the last transient error
+    raises as a ``RuntimeError`` ("query skipped") after *max_total_wait*
+    seconds of backoff waits or *deadline* seconds since the first attempt,
+    whichever comes first."""
+    start = time.monotonic()
     waited, wait, attempt = 0.0, initial_wait, 0
     while True:
+        limit = max(1.0, min(attempt_timeout, deadline - (time.monotonic() - start)))
         try:
-            result = await call()
+            try:
+                result = await asyncio.wait_for(call(), limit)
+            except asyncio.TimeoutError:
+                raise TimeoutError(f"no reply within {limit:.0f}s") from None
             if attempt:
                 logger.info("Query succeeded after %d retry attempt(s) and %.1fs of waiting", attempt, waited)
             return result
@@ -133,11 +162,13 @@ async def _with_retries(call: Callable[[], Awaitable[Any]], *, max_total_wait: f
             if not is_transient_error(e):
                 logger.error("%s on attempt %d, not retrying: %s", type(e).__name__, attempt, e)
                 raise
-            if waited >= max_total_wait:
-                msg = f"Query skipped after {attempt} attempts and {waited:.1f}s total wait time. Last error: {e}"
+            elapsed = time.monotonic() - start
+            if waited >= max_total_wait or elapsed >= deadline:
+                msg = (f"Query skipped after {attempt} attempts, {elapsed:.0f}s in all "
+                       f"({waited:.1f}s of waiting). Last error: {e}")
                 logger.error(msg)
                 raise RuntimeError(msg) from e
-            pause = min(wait, max_wait, max_total_wait - waited)
+            pause = min(wait, max_wait, max_total_wait - waited, deadline - elapsed)
             logger.warning("Attempt %d failed (%s); retrying in %.1fs (waited %.1fs so far)",
                            attempt, e, pause, waited)
             await asyncio.sleep(pause)
@@ -302,7 +333,7 @@ class LiteLLMClient:
                               return_reasoning_fallback=return_reasoning_fallback,
                               finish_reason=self.last_finish_reason, model=request["model"])
 
-        return await _with_retries(call)
+        return await _with_retries(call, attempt_timeout=_attempt_timeout(request))
 
     # ── Structured output ───────────────────────────────────────────────────
 
@@ -326,7 +357,7 @@ class LiteLLMClient:
 
         for attempt in range(1, STRUCTURED_PARSE_ATTEMPTS + 1):
             try:
-                return await _with_retries(call)
+                return await _with_retries(call, attempt_timeout=_attempt_timeout(request))
             except ValueError:
                 if attempt == STRUCTURED_PARSE_ATTEMPTS:
                     raise
@@ -364,7 +395,7 @@ class LiteLLMClient:
                 await _close_stream(stream)
             return scan.result()
 
-        return await _with_retries(call)
+        return await _with_retries(call, attempt_timeout=_attempt_timeout(request))
 
     # ── Tool calls ──────────────────────────────────────────────────────────
 
@@ -389,7 +420,7 @@ class LiteLLMClient:
             message = response.choices[0].message
             return reply_text(message, strip_think=strip_think), parse_tool_calls(message)
 
-        return await _with_retries(call)
+        return await _with_retries(call, attempt_timeout=_attempt_timeout(request))
 
     def complete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
                            tool_choice: Any = "auto", metadata: Optional[Dict[str, Any]] = None,
@@ -416,7 +447,7 @@ class LiteLLMClient:
                      for c in (getattr(message, "tool_calls", None) or [])]
             return {"content": reply_text(message, strip_think=True), "tool_calls": calls}
 
-        return await _with_retries(call)
+        return await _with_retries(call, attempt_timeout=_attempt_timeout(request))
 
     # ── Lifecycle ───────────────────────────────────────────────────────────
 

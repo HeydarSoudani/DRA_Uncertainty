@@ -97,8 +97,8 @@ def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: 
         cmd += ["--uq-method", ",".join((UQ_METHOD,) + BASELINE_UQ_METHODS), "--uq-model", uq_model]
         if belief_source is not None:
             cmd += ["--belief-source", belief_source]
-        if cfg.uq_stage.uq_workers is not None:
-            cmd += ["--uq-workers", str(cfg.uq_stage.uq_workers)]
+        if cfg.uq_stage.workers is not None:
+            cmd += ["--workers", str(cfg.uq_stage.workers)]
         quiet = cfg.uq_stage.quiet
     else:
         raise ValueError(f"stage {stage!r}: expected generate or uq")

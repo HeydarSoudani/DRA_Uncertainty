@@ -30,7 +30,7 @@ index, rerankers, ``top_k`` and ``seen_top_k``).
   random draws come from a generator seeded per query (:data:`SEED`, R2C's
   ``--seed`` default, and the query id), so a rerun draws the same.
 * The samples of a query run in parallel (one agent each); the queries in
-  ``--uq-workers`` threads, as every uq method's.
+  ``--workers`` threads, as every uq method's.
 * The agent's runs, the R2C helper calls and the equivalence judge all
   count in ``meta["tokens"]`` (the cost group), with the agent's and the
   uq model's apart (``agent_tokens``, ``uq_tokens``).
@@ -269,7 +269,7 @@ class ResamplingMethod(TrajectoryBaseline):
     @contextlib.contextmanager
     def serve(self) -> Iterator[None]:
         """The run's search tool (its retriever loaded once, shared by every
-        thread) and the uq model's server when it is a ``vllm/`` one."""
+        thread)."""
         from pipeline.factories import build_rerankers, build_search_tool, setup_retriever_from_args
         from pipeline.resources import offload_encoder
         from pipeline.run_plan import check_search_inputs
@@ -277,23 +277,22 @@ class ResamplingMethod(TrajectoryBaseline):
         searcher = self._searcher_section()
         retriever_name = searcher["retriever_name"]
         check_search_inputs(self.ctx.dataset, self.ctx.split, self.ctx.corpus_path, self.ctx.index_dir, retriever_name)
-        with self._serve():
-            retriever = setup_retriever_from_args(SimpleNamespace(
-                retriever=retriever_name, index_dir=self.ctx.index_dir, corpus_path=self.ctx.corpus_path,
-                top_k=searcher["top_k"], dataset=self.ctx.dataset))
-            post_retrieval, post_fusion = build_rerankers(searcher["post_retrieval_reranker_name"],
-                                                          searcher["post_fusion_reranker_name"],
-                                                          searcher["rerank_top_k"])
-            tool = build_search_tool(retriever, post_retrieval_reranker=post_retrieval,
-                                     post_fusion_reranker=post_fusion, rerank_top_k=searcher["rerank_top_k"],
-                                     retrieval_input=searcher["retrieval_input"],
-                                     post_fusion_reranker_input=searcher["post_fusion_reranker_input"])
-            self.search_tool = _LockedSearchTool(tool)
-            try:
-                yield
-            finally:
-                self.search_tool = None
-                offload_encoder(retriever)
+        retriever = setup_retriever_from_args(SimpleNamespace(
+            retriever=retriever_name, index_dir=self.ctx.index_dir, corpus_path=self.ctx.corpus_path,
+            top_k=searcher["top_k"], dataset=self.ctx.dataset))
+        post_retrieval, post_fusion = build_rerankers(searcher["post_retrieval_reranker_name"],
+                                                      searcher["post_fusion_reranker_name"],
+                                                      searcher["rerank_top_k"])
+        tool = build_search_tool(retriever, post_retrieval_reranker=post_retrieval,
+                                 post_fusion_reranker=post_fusion, rerank_top_k=searcher["rerank_top_k"],
+                                 retrieval_input=searcher["retrieval_input"],
+                                 post_fusion_reranker_input=searcher["post_fusion_reranker_input"])
+        self.search_tool = _LockedSearchTool(tool)
+        try:
+            yield
+        finally:
+            self.search_tool = None
+            offload_encoder(retriever)
 
     def settings(self) -> Dict[str, Any]:
         """The baseline settings, N, the seed, the equivalence prompt's
@@ -323,7 +322,7 @@ class ResamplingScorer(UQScorer):
 
     def __init__(self, method: ResamplingMethod) -> None:
         self.method = method
-        self.llm = baseline_llm(method.call_llm(), method.api_base)
+        self.llm = baseline_llm(method.call_llm())
         self.agents = [method.build_agent() for _ in range(method.n_samples)]
 
     def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],

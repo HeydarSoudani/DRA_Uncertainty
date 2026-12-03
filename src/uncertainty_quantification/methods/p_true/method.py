@@ -43,16 +43,19 @@ Our setting (``shared.baseline``, as every trajectory baseline):
 Where it departs from DoG, and why:
 * The judge is one backbone for every baseline (``--uq-model``, the belief
   model's LLM), not the agent's own model: every method is compared on the
-  same model.  Its logprobs come from the same weights at the same
-  precision on local vLLM (``utils.models.LOGPROB_LLM``: qwen3.6_27b ->
-  Qwen/Qwen3.6-27B-FP8; OpenRouter's FP8 hosts return no logprobs), so the
-  method needs a GPU; it starts the server and stops it after.
+  same model, on OpenRouter as every baseline.  Its hosts differ from the
+  others': the fp8 hosts the belief model and the other baselines are
+  pinned to return no logprobs, so P(True) is pinned to the host that
+  returns the model's raw distribution
+  (``utils.models.LOGPROB_OPENROUTER_PROVIDER``: qwen3.6-27b -> Reka, no
+  fallback; Reka does not state its precision).  An LLM without such a pin
+  cannot run the method.
 * The model's own reasoning is off (``enable_thinking`` false) and decoding
   greedy (temperature 0), as for every belief model call
   (``shared.baseline``): the first content token is the verdict; the
   logprobs do not depend on the temperature.
-* A prompt past the server's context window is saved with ``error`` and no
-  score; a reply without logprobs (a server fault) and any other error are
+* A prompt past the host's context window is saved with ``error`` and no
+  score; a reply without logprobs (a host fault) and any other error are
   not saved, and the next uq stage runs the query again.
 
 Per-query file ``uq/p_true/{model}/{query_id}.jsonl``, schema_version 2::
@@ -70,14 +73,17 @@ evaluation leaves such a query out and counts it.
 
 Schema 2 (2026-12-01): τ from ``shared.tool_steps`` in K.1's fields,
 nothing cut; a query without an answer is called; common final fields.
+The hosts (2026-12-03: OpenRouter's Reka, before local vLLM FP8) are a
+setting (``openrouter_provider``): files of other hosts are made again.
 """
 
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ...base import DocsOf, Score, UQOutput, UQScorer
-from ...shared.baseline import (TEMPERATURE, TrajectoryBaseline, baseline_input, context_window_error,
-                                final_fields)
+from ...shared.baseline import (API_REQUEST_TIMEOUT, TEMPERATURE, TrajectoryBaseline, baseline_input,
+                                context_window_error, final_fields)
 from ...shared.prompts import fill, read_prompt
 from ...shared.saved_query import SavedQuery
 from ...shared.tool_steps import steps_text
@@ -94,8 +100,6 @@ STEP_HEADER = "Step {i}:"
 
 #: Output tokens of the verdict (one word is asked for).
 MAX_TOKENS = 16
-#: Seconds per request (a long trajectory prompt on a busy server).
-REQUEST_TIMEOUT = 600.0
 
 
 def build_user_prompt(question: str, reasoning: str, ideas: List[str], answer: str) -> str:
@@ -113,7 +117,8 @@ class PTrueUQ(TrajectoryBaseline):
 
     name = "p_true"
     description = ("P(True) of the agent's answer given its trajectory, from the True/False token "
-                   "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); local vLLM, needs a GPU")
+                   "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); OpenRouter, pinned to a "
+                   "host that returns logprobs")
     schema_version = 2
     eval_min_schema = 2
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
@@ -122,35 +127,41 @@ class PTrueUQ(TrajectoryBaseline):
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
                      options: Dict[str, Any]) -> None:
-        from utils.models import LOGPROB_LLM, logprob_llm
+        from utils.models import LOGPROB_OPENROUTER_PROVIDER
         super().check_inputs(dataset, split, data_path, uq_model, options)
-        if logprob_llm(uq_model) is None:
-            raise SystemExit(f"p_true reads token logprobs, which {uq_model} has no local route for "
-                             f"(utils.models.LOGPROB_LLM: {', '.join(LOGPROB_LLM)}; or a vllm/ model)")
+        if uq_model not in LOGPROB_OPENROUTER_PROVIDER:
+            raise SystemExit(f"p_true reads token logprobs, which {uq_model} has no OpenRouter host pinned for "
+                             f"(utils.models.LOGPROB_OPENROUTER_PROVIDER: {', '.join(LOGPROB_OPENROUTER_PROVIDER)})")
+        if not os.getenv("OPENROUTER_API_KEY"):
+            raise SystemExit("p_true calls OpenRouter: OPENROUTER_API_KEY is not set")
 
-    def call_llm(self) -> str:
-        """The local route of ``--uq-model`` (``utils.models.logprob_llm``):
-        the logprobs come from local vLLM."""
-        from utils.models import logprob_llm
-        return logprob_llm(self.ctx.uq_model or "") or ""
+    def openrouter_provider(self) -> Optional[Dict[str, Any]]:
+        """The host that returns logprobs (``LOGPROB_OPENROUTER_PROVIDER``)."""
+        from utils.models import LOGPROB_OPENROUTER_PROVIDER
+        pin = LOGPROB_OPENROUTER_PROVIDER.get(self.call_llm())
+        return dict(pin) if pin else None
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "top_logprobs": TOP_LOGPROBS, "max_tokens": MAX_TOKENS}
 
     def new_scorer(self) -> "PTrueScorer":
-        if self.api_base is None:
-            raise RuntimeError("PTrueUQ.serve must be entered before new_scorer (the local server)")
-        from reasoner_component.vllm_server.registry import bare_model_name
-        return PTrueScorer(self.api_base, bare_model_name(self.call_llm()), self.max_passage_tokens())
+        return PTrueScorer(self.call_llm(), self.openrouter_provider(), self.max_passage_tokens())
 
 
 class PTrueScorer(UQScorer):
     """One call per query on its own client (its own token count)."""
 
-    def __init__(self, api_base: str, model: str, max_passage_tokens: Optional[int]) -> None:
+    def __init__(self, model: str, provider: Optional[Dict[str, Any]], max_passage_tokens: Optional[int]) -> None:
         from reasoner_component.providers.routing import get_openai_client
-        self.client = get_openai_client(api_base, timeout=REQUEST_TIMEOUT)
-        self.model = model
+        from utils.models import OPENROUTER_BASE_URL
+        self.client = get_openai_client(OPENROUTER_BASE_URL, os.environ["OPENROUTER_API_KEY"],
+                                        timeout=API_REQUEST_TIMEOUT)
+        self.model = model.removeprefix("openrouter/")
+        # Reasoning off both ways: OpenRouter's switch and the chat template's.
+        self.extra_body: Dict[str, Any] = {"reasoning": {"enabled": False},
+                                           "chat_template_kwargs": {"enable_thinking": False}}
+        if provider:
+            self.extra_body["provider"] = provider
         self.max_passage_tokens = max_passage_tokens
 
     def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
@@ -168,8 +179,7 @@ class PTrueScorer(UQScorer):
         try:
             response = self.client.chat.completions.create(
                 model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_TOKENS,
-                logprobs=True, top_logprobs=TOP_LOGPROBS,
-                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                logprobs=True, top_logprobs=TOP_LOGPROBS, extra_body=self.extra_body,
             )
         except Exception as exc:  # noqa: BLE001
             error = context_window_error(exc)
@@ -186,7 +196,7 @@ class PTrueScorer(UQScorer):
 
         choice = response.choices[0]
         content = choice.logprobs.content if choice.logprobs is not None else None
-        if not content:  # a server fault, not the model's reply: run again
+        if not content:  # a host fault, not the model's reply: run again
             return UQOutput(failed="P(True) call: the reply has no token logprobs")
         result = p_true(content)
         final.update(reply=choice.message.content, finish_reason=choice.finish_reason)

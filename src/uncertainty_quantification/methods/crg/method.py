@@ -32,10 +32,9 @@ schemas).  The trajectory is rendered as CRG renders an OpenHands
 conversation (``trajectory``).
 
 Where it departs from CRG's code, and why:
-* The model is one backbone for every baseline (``--uq-model``, through the
-  API with its OpenRouter provider pin; a ``vllm/`` model is refused: the
-  conversation needs API tool calling): every method is compared on the
-  same model (CRG: Qwen3.8-27B-FP8, separate from the agent, as here).
+* The model is one backbone for every baseline (``--uq-model``, through
+  OpenRouter with its provider pin, as every baseline): every method is
+  compared on the same model (CRG: Qwen3.8-27B-FP8, separate from the agent, as here).
 * Reasoning off and temperature 0, as for every baseline call.  CRG's
   construction conversation runs with reasoning "medium", top_p 0.95 and
   its ``completion_kwargs`` (temperature 1.0, top_k 20, presence_penalty 0,
@@ -125,14 +124,6 @@ class CrgUQ(TrajectoryBaseline):
     scores = (Score("CRG", "crg", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
-    @classmethod
-    def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
-                     options: Dict[str, Any]) -> None:
-        super().check_inputs(dataset, split, data_path, uq_model, options)
-        if uq_model.startswith("vllm/"):
-            raise SystemExit(f"crg runs on API models only (its graph is built in a tool-calling conversation, "
-                             f"which the local vLLM client does not run): {uq_model}")
-
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "max_tokens": MAX_TOKENS, "max_steps": MAX_STEPS,
                 "evidence_attempts": EVIDENCE_ATTEMPTS, "leaf_attempts": LEAF_ATTEMPTS, "leaf_workers": LEAF_WORKERS,
@@ -141,7 +132,7 @@ class CrgUQ(TrajectoryBaseline):
                 "domain_success_criteria": DOMAIN_CRITERIA, "code": "megagonlabs/crg_ce@7523d2b"}
 
     def new_scorer(self) -> "CrgScorer":
-        llm = baseline_llm(self.call_llm(), self.api_base)
+        llm = baseline_llm(self.call_llm())
         return CrgScorer(llm, self.max_passage_tokens())
 
 

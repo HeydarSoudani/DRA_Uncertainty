@@ -103,7 +103,7 @@ generate:
 # The uq methods are fixed: training trains the belief model (shared/inference.py UQ_METHOD); the
 # agent's verbalized confidence (BASELINE_UQ_METHODS, no LLM call) is the baseline in the same eval/metrics.md.
 uq_stage:
-  uq_workers: null                    # queries the uq stage runs at once (dra_inference --uq-workers; null = uq_workers of the inference config)
+  workers: null                       # queries the uq stage runs at once (dra_inference --workers; null = its default, 0 = auto)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─

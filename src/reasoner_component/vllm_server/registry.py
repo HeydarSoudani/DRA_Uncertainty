@@ -29,8 +29,6 @@ MODELS_DIR = Path(os.environ.get("DRA_MODELS_DIR", "/projects/0/prjs0834/heydars
 AGENT_PORT = 6008
 JUDGE_PORT = 6009
 BELIEF_PORT = 7010
-# The local route of a uq method reading token logprobs (utils.models.LOGPROB_LLM).
-UQ_PORT = 7011
 RERANKER_PORT = 8000
 RANK_R1_PORT = 8001
 
@@ -58,7 +56,7 @@ class ServerSpec:
 
     model: str
     port: int
-    role: str                                   # "agent" | "reranker" | "belief" | "judge" | "uq"
+    role: str                                   # "agent" | "reranker" | "belief" | "judge"
     label: str
     tp_size: int = 1
     model_gb: Optional[float] = None
@@ -98,7 +96,7 @@ def _qwen7b_agent(model: str, label: str) -> ServerSpec:
 
 
 def _qwen35_4b_belief(model: str, label: str) -> ServerSpec:
-    # Tuned for throughput: the uq stage sends --uq-workers requests at
+    # Tuned for throughput: the uq stage sends --workers requests at
     # once, and every call shares the system prompt.  Paged attention reserves
     # nothing for max_model_len up front, so it covers the longest belief call.
     return ServerSpec(
@@ -111,14 +109,6 @@ def _qwen35_4b_belief(model: str, label: str) -> ServerSpec:
 
 _BASE_BELIEF = _qwen35_4b_belief("Qwen/Qwen3.5-4B", "Belief model Qwen3.5-4B")
 
-
-def _uq_logprob_model(model: str, label: str, **kw) -> ServerSpec:
-    # The uq stage sends --uq-workers requests at once.  The baselines cut
-    # nothing (as DoG's code): a prompt past max_model_len is saved with a
-    # context-window error and no score.
-    return ServerSpec(model=model, port=UQ_PORT, role="uq", label=label,
-                      max_model_len=131072, max_num_seqs=32,
-                      extra_args=("--language-model-only",), **kw)  # text only: no vision tower
 
 _SPECS: Tuple[ServerSpec, ...] = (
     # ── Agents ────────────────────────────────────────────────────────────────
@@ -159,10 +149,6 @@ _SPECS: Tuple[ServerSpec, ...] = (
                max_model_len=16384, max_num_seqs=4, model_gb=64.0),
     # ── Belief models ─────────────────────────────────────────────────────────
     _BASE_BELIEF,
-    # ── uq methods reading token logprobs (utils.models.LOGPROB_LLM) ─────────
-    # Qwen3.6-27B FP8 (the precision of the belief model's OpenRouter hosts);
-    # 24 heads / 4 kv heads.
-    _uq_logprob_model("Qwen/Qwen3.6-27B-FP8", "Qwen3.6-27B-FP8 (uq logprobs)", model_gb=30.0, allowed_tp=(1, 2, 4)),
 )
 
 

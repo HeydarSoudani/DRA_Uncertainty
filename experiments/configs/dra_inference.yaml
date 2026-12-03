@@ -7,12 +7,13 @@
 # The frequently-varied knobs stay on the CLI:
 #   --stage
 #   generation: --dataset  --subset  --policy-model  --retriever
-#   generation: --workers  (query worker processes; one per GPU, or CPU processes)
+#   generation + uq: --workers  (queries at once: generate worker processes, one per GPU or CPU processes;
+#                                uq threads per method; 0 = auto, the default)
 #   uq:         --uq-method  (comma-separated, e.g. verbalized_confidence,belief_model; src/uncertainty_quantification UQ_METHODS)
 #               --uq-model  (qwen3.6_27b | qwen3.5_9b on OpenRouter; qwen3.5_4b and the trained belief models
 #                            qwen3.5_4b_sft | qwen3.5_4b_rl | qwen3.5_4b_rl_own_init on local vLLM, GPU;
 #                            src/utils/models.py BELIEF_MODEL_TO_LLM)
-#               --uq-workers  --belief-source   (defaults below)
+#               --belief-source   (default below)
 #   shared:     --limit  --quiet
 #   The uq and eval stages need no GPU (with an API uq model): run them on a CPU node.
 #
@@ -64,9 +65,6 @@ use_plan: false                 # Enable planning in ReAct agent (only --policy-
 max_extend_steps: 5             # Max outline extensions (cpm_report)
 hard_mode: true                 # Enforce strict validation rules (cpm_report)
 max_passage_tokens: 512         # Tokens of one retrieved document (its first ones, Qwen/Qwen3.5-4B tokenizer) shown to every agent; the belief model method reads the value the generate stage recorded (run_config.json); as BrowseComp-Plus
-
-# ── Uncertainty quantification (--stage uq; --uq-method and --uq-model are CLI only) ──
-uq_workers: 8                       # Queries the uq stage runs at once per method (threads, each with its own client)
 
 # ── The belief_model method (--belief-source also on the CLI) ──
 max_beliefs: null                  # Cap on silver beliefs only (null = the dataset's default in layout.DATASET_SPECS): trqa_test and the TRQA training datasets 52 (the members and the aggregate), infoseek_hard and frames 8 hops, webshaper uncapped. Gold beliefs are never capped; a value on BrowseComp-Plus, NeuCLIR or RAGTIME (gold only) stops the run

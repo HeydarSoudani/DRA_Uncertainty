@@ -17,6 +17,9 @@ from utils.yaml_config import apply_config_to_args, validate_choices
 
 logger = logging.getLogger(__name__)
 
+# The uq stage's query threads with --workers 0 (auto, the default).
+UQ_AUTO_WORKERS = 8
+
 
 # ============================================================================
 # File-backed run configuration
@@ -64,9 +67,6 @@ FILE_BACKED_DEFAULTS = {
     "max_extend_steps": 5,
     "hard_mode": True,
     "max_passage_tokens": MAX_PASSAGE_TOKENS,
-    # Uncertainty quantification (the uq stage; the methods are --uq-method,
-    # their LLM --uq-model)
-    "uq_workers": 8,
     # The belief model method's settings
     "max_beliefs": None,
     "belief_source": "gold",
@@ -195,7 +195,8 @@ def assemble_pipeline_kwargs(args, llm_client, retriever, workers: int, verbose:
     pipeline_kwargs["uq_methods"] = args.uq_methods
     pipeline_kwargs["uq_model"] = args.uq_model
     pipeline_kwargs["uq_model_name"] = args.uq_model_name
-    pipeline_kwargs["uq_workers"] = args.uq_workers
+    # --workers: the uq stage's query threads (0 = auto: UQ_AUTO_WORKERS).
+    pipeline_kwargs["uq_workers"] = args.workers or UQ_AUTO_WORKERS
     pipeline_kwargs["max_beliefs"] = args.max_beliefs
     pipeline_kwargs["belief_source"] = args.belief_source
 

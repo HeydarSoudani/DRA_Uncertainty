@@ -104,7 +104,7 @@ class Verb1SUQ(TrajectoryBaseline):
         return {**super().settings(), "k": K, "max_tokens": MAX_TOKENS}
 
     def new_scorer(self) -> "Verb1SScorer":
-        return Verb1SScorer(baseline_llm(self.call_llm(), self.api_base), self.max_passage_tokens())
+        return Verb1SScorer(baseline_llm(self.call_llm()), self.max_passage_tokens())
 
 
 class Verb1SScorer(UQScorer):

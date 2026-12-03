@@ -51,7 +51,7 @@ overwrite their YAML keys. Launcher: `scripts/run_train_belief_model.sh` (one jo
 | `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--policy-model`, `--limit`, `--workers` | the run's `eval/metrics.md` |
 
 A stage refuses the flags it does not take. `--limit` means the next N prepared questions in `data_relevance` and the queries the
-dra_inference stage runs in `generate`, `teacher` and `evaluate`; `--workers` is dra_inference's `--workers` in `generate` (`generate.workers`) and its `--uq-workers` in `teacher` and `evaluate` (`uq_stage.uq_workers`). `sft` and `rl` take no dataset flag: they pool every
+dra_inference stage runs in `generate`, `teacher` and `evaluate`; `--workers` is dra_inference's `--workers` in `generate` (`generate.workers`) and also in `teacher` and `evaluate`, where it sets the uq stage's threads (`uq_stage.workers`). `sft` and `rl` take no dataset flag: they pool every
 training dataset and agent of `shared`, on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split.
 
 A training dataset of `shared.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`; today
@@ -378,7 +378,7 @@ from the gold beliefs, as every training chain does. It runs only on the queries
 passed as `--query-ids-file`): a query without them would run on silver beliefs, which no training stage uses; the stage prints
 how many it leaves out. Only finished trajectories get beliefs; the stage prints how many
 queries have none yet. The stage resumes, and `--limit N` caps the queries it runs. Settings:
-`uq_stage.uq_workers` (`--workers`), `quiet` (shared with stage evaluate). The stage needs no GPU: the documents are read
+`uq_stage.workers` (`--workers`), `quiet` (shared with stage evaluate). The stage needs no GPU: the documents are read
 from the corpus by id.
 
 Each query's gold beliefs are made inside the uq stage, right before its updates, and banked in

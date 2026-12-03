@@ -82,8 +82,8 @@ class UQStageConfig:
     """Stages teacher and evaluate: dra_inference --stage uq --uq-method
     belief_model over the generated trajectories (teacher: on the sft and
     val splits; evaluate: the belief model evaluated)."""
-    # Queries the uq stage runs at once (dra_inference --uq-workers); null = uq_workers of the inference config.
-    uq_workers: Optional[int] = None
+    # Queries the uq stage runs at once (dra_inference --workers); null = its default (auto).
+    workers: Optional[int] = None
     quiet: bool = False
 
 

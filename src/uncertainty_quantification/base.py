@@ -77,7 +77,7 @@ class UQContext:
         uq_model:       The LLM of the method's calls (its full id), None
                         for a method calling none.
         uq_model_name:  Its short ``--uq-model`` name (the run's folder).
-        workers:        Queries run at once (``--uq-workers``).
+        workers:        Queries run at once (``--workers``).
         verbose:        Print each query's output.
         options:        The method-specific CLI settings (e.g. the belief
                         model's ``belief_source`` and ``max_beliefs``).

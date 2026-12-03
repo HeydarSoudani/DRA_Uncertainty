@@ -20,6 +20,11 @@ from typing import List, Optional
 # GPU.  Used for the GPU-plan log; tune once measured.
 RETRIEVER_VRAM_GB = 14
 
+# The most generate workers on the CPU: each loads its own retriever (one
+# copy in RAM), so a --workers sized for the uq stage's threads must not
+# start that many processes.
+CPU_MAX_WORKERS = 4
+
 
 @dataclass
 class WorkerPlan:
@@ -73,8 +78,8 @@ def plan_generate_workers(args, vllm_manager, n_queries: int) -> WorkerPlan:
     vLLM servers get the leftmost visible GPUs (``vllm_manager``).  The
     workers get the GPUs of ``--gpu-ids`` (which must not be a server's),
     else the GPUs the servers left: one worker per GPU on a GPU machine,
-    CPU workers otherwise (also when the servers took every GPU), never
-    more workers than queries.  Restricts this process to the workers' GPUs
+    CPU workers otherwise (also when the servers took every GPU; at most
+    :data:`CPU_MAX_WORKERS`), never more workers than queries.  Restricts this process to the workers' GPUs
     (``CUDA_VISIBLE_DEVICES``; :func:`release_gpus` restores it).
     """
     from reasoner_component import run_servers
@@ -122,12 +127,17 @@ def plan_generate_workers(args, vllm_manager, n_queries: int) -> WorkerPlan:
     if gpu_ids and workers > len(gpu_ids):
         print(f"[Workers] {workers} workers asked, {len(gpu_ids)} GPUs: running {len(gpu_ids)} (one per GPU)")
         workers = len(gpu_ids)
+    on_cpu = not gpu_ids and (not total_gpus or gpu_ids == [])
+    if on_cpu and workers > CPU_MAX_WORKERS:
+        print(f"[Workers] {workers} workers asked, on the CPU: running {CPU_MAX_WORKERS} "
+              f"(one retriever copy in RAM each)")
+        workers = CPU_MAX_WORKERS
     # Never more workers than queries.
     workers = min(workers, n_queries)
     if gpu_ids:
         gpu_ids = gpu_ids[:workers]
     print(f"[Workers] {workers} query worker(s) on "
-          f"{f'GPUs {gpu_ids}' if gpu_ids else ('the CPU' if not total_gpus or gpu_ids == [] else 'the visible GPUs')}")
+          f"{f'GPUs {gpu_ids}' if gpu_ids else ('the CPU' if on_cpu else 'the visible GPUs')}")
 
     # ── Restrict this process (and the workers it spawns) to their GPUs ───
     # The vLLM servers already run with their own CUDA_VISIBLE_DEVICES.

@@ -217,7 +217,7 @@ class SufficientContextUQ(TrajectoryBaseline):
                 "timestamp": TIMESTAMP_SOURCE}
 
     def new_scorer(self) -> "SufficientContextScorer":
-        return SufficientContextScorer(baseline_llm(self.call_llm(), self.api_base), self.max_passage_tokens(),
+        return SufficientContextScorer(baseline_llm(self.call_llm()), self.max_passage_tokens(),
                                        self.ctx.run_dir)
 
 

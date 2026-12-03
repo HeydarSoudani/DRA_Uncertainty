@@ -26,7 +26,7 @@ writes one, to ``uq/{run}/{qid}.md``.  A query whose file exists with the
 method's schema is done: the stage resumes.  A query whose output failed for
 a reason other than the method's own reply (an API error, an exception) is
 not saved, so the next call runs it again; the stage lists these queries at
-its end.  The queries are split round-robin across parallel threads, each
+its end.  Parallel threads take the queries from one queue, each thread
 with its own scorer (its own client and token meter, so each query's tokens
 are its own) and its own progress bar (``utils.progress.WorkerBars``).
 """
@@ -34,6 +34,7 @@ are its own) and its own progress bar (``utils.progress.WorkerBars``).
 import contextlib
 import io
 import logging
+import queue
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -49,6 +50,10 @@ from .run_config import set_uq_config, uq_config_diffs
 from .run_plan import RunPlan, uq_options
 
 logger = logging.getLogger(__name__)
+
+# Off a terminal, the seconds without a finished query after which each
+# busy worker's query and step are printed (utils.progress.WorkerBars).
+QUIET_REPORT_SECONDS = 900.0
 
 
 def run_uq(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
@@ -156,8 +161,11 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
             return [corpus_doc(i, contents.get(i, ""), retriever_name) for i in doc_ids]
 
     workers = max(1, min(method.ctx.workers, len(qids)))
-    # Round-robin, as the generate stage splits its queries across workers.
-    chunks = [qids[i::workers] for i in range(workers)]
+    # One queue: a worker takes the next query when it is free, so a slow
+    # query holds up only its own worker.
+    todo: "queue.SimpleQueue[str]" = queue.SimpleQueue()
+    for qid in qids:
+        todo.put(qid)
     scorers = [method.new_scorer()]
     with contextlib.redirect_stdout(io.StringIO()):
         scorers += [method.new_scorer() for _ in range(workers - 1)]
@@ -179,11 +187,16 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
 
     # Verbose prints each query's output, which live bars would scramble:
     # one line per finished query instead.
-    bars = WorkerBars([len(c) for c in chunks], run, live=False if method.ctx.verbose else None)
+    bars = WorkerBars([len(qids)], run, live=False if method.ctx.verbose else None,
+                      queue_workers=workers, quiet_report=QUIET_REPORT_SECONDS)
     not_saved: Dict[str, str] = {}
 
-    def run_chunk(worker: int) -> None:
-        for qid in chunks[worker]:
+    def run_worker(worker: int) -> None:
+        while True:
+            try:
+                qid = todo.get_nowait()
+            except queue.Empty:
+                return
             bars.status(worker, f"{qid}, starting")
             try:
                 failed = run_one(scorers[worker], qid, lambda text, q=qid: bars.status(worker, f"{q}, {text}"))
@@ -195,7 +208,7 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
             bars.done(worker, qid, f"not saved: {failed}" if failed else "saved")
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for future in [pool.submit(run_chunk, i) for i in range(workers)]:
+        for future in [pool.submit(run_worker, i) for i in range(workers)]:
             future.result()
     bars.close()
     if not_saved:

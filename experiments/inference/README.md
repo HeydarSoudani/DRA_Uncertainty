@@ -45,8 +45,7 @@ python experiments/inference/dra_inference.py \
 | `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
 | `--uq-model` | the LLM of the methods that call one, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
-| `--workers` | query-level worker processes of the generate stage: one per GPU on a GPU machine, CPU processes otherwise; `0` = auto (GPU count, 1 without GPU) |
-| `--uq-workers` | queries the uq stage runs at once per method (threads; `uq_workers` in the YAML) |
+| `--workers` | queries run at once. generate: worker processes, one per GPU on a GPU machine, CPU processes otherwise (at most 4, one retriever copy in RAM each); uq: threads per method, taking the queries from one queue. `0` = auto (default): generate the GPU count (1 without GPU), uq 8 |
 | `--limit N` | each stage runs at most N queries |
 
 Every other setting (top_k, rerankers, judges, eval k-values, ...) is in
@@ -99,8 +98,11 @@ own entry in the `uq_methods` section of `run_config.json`, so running the uq st
 `--uq-model` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
 differ from that run's saved entry removes that run's files only (`uq/{run}/`), then saves the new settings, and runs
 every query again; copy them first to keep them. The evaluation reports every uq run of the run directory (see
-Evaluation). A method on a `vllm/` LLM (`qwen3.5_4b`) serves it itself: it starts the model's vLLM server after the
-generate stage released its GPUs (so `--stage all` works), and stops it when the method ends.
+Evaluation). The belief model on a `vllm/` LLM (`qwen3.5_4b`) serves it itself: it starts the model's vLLM server after the
+generate stage released its GPUs (so `--stage all` works), and stops it when the method ends. The baselines run on
+OpenRouter only (a `vllm/` `--uq-model` is refused): with the belief model's host pin (`BELIEF_OPENROUTER_PROVIDER`),
+except `p_true`, which reads token logprobs and is pinned to a host that returns them (`LOGPROB_OPENROUTER_PROVIDER`
+in `src/utils/models.py`: qwen3.6-27b on Reka, whose precision is not stated; the fp8 hosts return none).
 
 ## Uncertainty quantification methods
 
@@ -145,7 +147,7 @@ The local model's server (its spec in `src/reasoner_component/vllm_server/regist
 (`$BELIEF_VLLM_API_BASE` is set to it), text only (`--language-model-only`), bf16, prefix caching on, up to 128
 sequences at once; a server already on port 7010 that serves the model is reused and left running (anything else on the port stops the stage). Weights come from
 `$DRA_MODELS_DIR/Qwen--Qwen3.5-4B/` when pre-staged there, else from the Hugging Face cache. The uq stage sends
-`--uq-workers` queries at once (64 in `run_dra_inference.sh` for this model; each query's calls run one
+`--workers` queries at once (64 in `run_dra_inference.sh` for this model; each query's calls run one
 after another), and belief init runs as many queries at once. Each model writes its own `uq/belief_model/{model}/` folder.
 
 ### Beliefs

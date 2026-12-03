@@ -104,23 +104,18 @@ BELIEF_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
 }
 
 
-# The local route of a --uq-model LLM for a uq method that reads token
-# logprobs (P(True)): OpenRouter's hosts of the pinned precision return none
-# (qwen3.6-27b, 2026-11-30), so the method runs the same weights at the same
-# precision on local vLLM (its spec in reasoner_component/vllm_server/registry.py;
-# needs a GPU).  A vllm/ LLM is its own route; an LLM without one cannot run
-# such a method.
-LOGPROB_LLM: Dict[str, str] = {
-    "openrouter/qwen/qwen3.6-27b": "vllm/Qwen/Qwen3.6-27B-FP8",
+# OpenRouter routing of a uq method that reads token logprobs (P(True)), by
+# LLM id.  The hosts of BELIEF_OPENROUTER_PROVIDER's precision return none;
+# of qwen3.6-27b's hosts only Alibaba and Reka do (2026-12-03), and only
+# Reka's are its raw distribution (the same on every call and at any
+# temperature; Alibaba's change between identical calls and with the
+# temperature).  Reka does not state its precision.  require_parameters
+# refuses a host that ignores logprobs; no fallback, so an unavailable host
+# fails instead of rerouting.  Recorded in the run's uq_methods entry; a
+# changed pin makes that run's files again.
+LOGPROB_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
+    "openrouter/qwen/qwen3.6-27b": {"order": ["Reka"], "allow_fallbacks": False, "require_parameters": True},
 }
-
-
-def logprob_llm(uq_model: str) -> Optional[str]:
-    """The LLM that serves *uq_model* with token logprobs (:data:`LOGPROB_LLM`):
-    itself when local (``vllm/``), None when it has no local route."""
-    if uq_model.startswith("vllm/"):
-        return uq_model
-    return LOGPROB_LLM.get(uq_model)
 
 
 # CLI --policy-model value → internal agent name (when they differ).

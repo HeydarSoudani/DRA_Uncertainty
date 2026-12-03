@@ -127,7 +127,7 @@ class DogUQ(TrajectoryBaseline):
                                       "observation": MAX_OBSERVATION_CHARS, "reasoning_trace": MAX_REASONING_CHARS}}
 
     def new_scorer(self) -> "DogScorer":
-        return DogScorer(baseline_llm(self.call_llm(), self.api_base), self.max_passage_tokens())
+        return DogScorer(baseline_llm(self.call_llm()), self.max_passage_tokens())
 
 
 class DogScorer(UQScorer):
