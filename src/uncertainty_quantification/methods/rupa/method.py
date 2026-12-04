@@ -1,5 +1,5 @@
 """RUPA on the agent's trajectory (``--uq-method rupa``; its U_i from
-``--step-u``, default ``p_true``).
+``--step-u``, default ``p_true_local``).
 
 Paper:        "From Sequence to Structure: Relational Uncertainty Propagation
               for LLM Agents" (RUPA), arXiv 2608.16002.
@@ -29,9 +29,22 @@ then AUPRC on correctness labels: the evaluation does it out of fold
 (``evaluation.uq.rupa``).
 
 U_i is computed here, per agent step in order, by the U function
-``--step-u`` (``shared.step_u``; one call per step for ``p_true``, but the
-answer step's, taken from the run's ``p_true`` run when it has the call:
-run first when both are asked, ``reuses``).  A step whose
+``--step-u`` (``shared.step_u``; one call per step: for ``p_true_local``
+and ``verbal_local`` a judge reads the step before with its documents and
+the step, for the ablation ``p_true_prefix`` the final answer given τ up to
+the step, its answer step's call taken from the run's ``p_true`` run when
+it has it: run first when both are asked, ``reuses``).
+
+Observation uncertainty.  The step-local functions' call at a step also
+judges the step before's documents (U_obs, ``shared.step_u.local``): a
+search step's U_obs is its observation quality (``nodes``:
+``observation_uncertainty``), in place of RUPA's keyword check.  A step
+whose searches returned no document keeps RUPA's value for an empty
+observation (1.0, not asked), as does the answer turn (no observation).  A
+search step with documents but no U_obs (its judge reply not read, or no
+later step: a query without an answer turn) gives the query no score, as a
+missing U does.  With ``p_true_prefix`` (no U_obs) the keyword check
+stays.  A step whose
 call fails (an API error, a reply without logprobs) leaves the query
 unsaved, and the next uq stage runs it again; a step whose prompt does not
 fit the model ends the query's U (every later prompt is longer), saved with
@@ -52,14 +65,16 @@ Where it departs from RUPA's code, and why:
   the runs it reports).
 * The formula is the code's (U multiplies the propagation terms); the
   paper writes the risk as a weighted sum of U and the propagated term.
-
-Kept as the code has it, with an effect on our runs: an observation's
-quality is RUPA's keyword check (``_observation_quality``: any of
-``ERROR_HINTS``, e.g. "error", "failed", "exception", as a substring of
-the text marks it as bad as an empty one).  Our observations are passages,
-so the check reads their wording: on 30 BrowseComp-Plus queries (oss_20b,
-944 search steps, none empty) it marked 192 steps (20%), none of them a
-failed search.  RUPA's GAIA runs read web pages through the same check.
+* An observation's quality is the judged U_obs (above), not RUPA's keyword
+  check (``_observation_quality``: any of ``ERROR_HINTS``, e.g. "error",
+  "failed", "exception", as a substring of the text marks it as bad as an
+  empty one).  Our observations are passages, so the check reads their
+  wording: on 30 BrowseComp-Plus queries (oss_20b, 944 search steps, none
+  empty) it marked 192 steps (20%), none of them a failed search.  The
+  paper estimates an environment node's uncertainty "from observable
+  interaction signals, including execution failures, empty tool responses,
+  and conflicting environment feedback"; the judge reads the same signals
+  from the passages.  It stays with ``p_true_prefix``.
 
 The search scores every configuration on the same states, built once
 (``memo.memoized``: the overlaps and lower-cased texts every configuration
@@ -69,13 +84,14 @@ Run: ``uq/rupa/{model}/`` (``{model}`` the short ``--uq-model`` name, the
 U function's LLM).  The U function is recorded in the run's settings:
 another ``--step-u`` runs every query again.
 
-Per-query file ``uq/rupa/{model}/{query_id}.jsonl``, schema_version 1::
+Per-query file ``uq/rupa/{model}/{query_id}.jsonl``, schema_version 2::
 
-    line 1  {"record": "meta", "schema_version": 1, "query_id": "q1", "question": "...",
-             "u_function": "p_true", "agent_steps": 7, "searches": 12,
+    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+             "u_function": "p_true_local", "agent_steps": 7, "searches": 12,
              "tokens": {"input_tokens": .., "output_tokens": .., "total_tokens": .., "num_calls": 7}}
     steps   {"record": "step", "query_id": "q1", "step": 1, "kind": "search", "searches": 2,
-             "u": 0.31, ...the U function's fields (p_true: p_true, parsed, prompt_chars, reply, ..),
+             "u": 0.31, "u_obs": 0.2, ...the U function's fields (p_true_local: p_step, p_documents,
+             asked_documents, prompt_chars, reply, ..),
              "effective_ui": .., "risk": .., "propagation": .., "combined_propagation": ..,
              "graph_uncertainty": .., "graph_edge_count": .., "graph_total_weight": ..,
              "graph_max_edge_weight": .., "interaction_gap": .., "momentum": .., "repetition": ..,
@@ -83,16 +99,21 @@ Per-query file ``uq/rupa/{model}/{query_id}.jsonl``, schema_version 1::
     last    {"record": "final", "query_id": "q1", "confidence": 0.62, "tau_score": 0.61,
              "max_risk": .., "mean_propagation": .., "mean_graph_uncertainty": ..,
              "mean_interaction_gap": .., "search_confidences": [0.58, ...], "u": [0.31, ...],
-             "error": null}
+             "u_obs": [0.2, ...], "error": null}
 
-``u`` of the final line has one value per agent step, None where a step has
-none (RUPA's ``ui`` of a step is its ``u``; its ``mean_risk``, the
+``u`` and ``u_obs`` of the final line have one value per agent step, None
+where a step has none (``u_obs`` null for a U function without it; RUPA's
+``ui`` of a step is its ``u``; its ``mean_risk``, the
 ``tau_score``, is not saved twice).  A query without a score has step lines
 with the U fields only (up to the step that ended it).
 
 Every value is saved to 4 decimals (``utils.run_files.uq.clean_record``),
 but the search's confidences, to 6 (``Precise``: RUPA ranks them
 unrounded, and 4 decimals tie queries).
+
+Schema 2 (2026-12-03): the step-local U functions and the judged
+observation uncertainty (``u_obs``); schema 1's U was ``p_true``'s, now
+``p_true_prefix``.
 """
 
 from typing import Any, Callable, Dict, Optional
@@ -101,7 +122,7 @@ from utils.run_files.uq import Precise
 
 from ...base import DocsOf, Score, UQMethod, UQOutput, UQScorer
 from ...shared.saved_query import SavedQuery
-from ...shared.agent_steps import agent_steps
+from ...shared.agent_steps import SEARCH, agent_steps
 from ...shared.step_u import (STEP_U_FUNCTIONS, StepScorer, StepUncertainty, step_u_class, step_u_function,
                               step_uncertainties)
 from .memo import memoized
@@ -132,11 +153,11 @@ class RupaUQ(UQMethod):
     tasks = ("qa",)
     uses_llm = True
     reads_documents = True
-    schema_version = 1
-    eval_min_schema = 1
+    schema_version = 2
+    eval_min_schema = 2
     scores = (Score("RUPA (default)", "rupa_default", "confidence", headline=True),)
     calibrated_scores = (Score("RUPA (tuned, CV)", "rupa_cv", "confidence", headline=True),)
-    reuses = ("p_true",)      # its answer-step call (shared.step_u.p_true)
+    reuses = ("p_true",)      # p_true_prefix's answer-step call (shared.step_u.p_true_prefix)
 
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
@@ -191,12 +212,20 @@ class RupaScorer(UQScorer):
         if us.tokens is not None:
             meta["tokens"] = us.tokens
         final: Dict[str, Any] = {"confidence": None, **{k: None for k in _SUMMARY}, "search_confidences": None,
-                                 "u": u, "error": us.error}
+                                 "u": u, "u_obs": us.u_obs, "error": us.error}
         if final["error"]:
             return UQOutput(meta=meta, steps=u_lines, final=final)
 
+        messages = rupa_messages(saved, steps, u, docs_of, self.max_passage_tokens, us.u_obs)
+        if us.u_obs is not None:
+            missing = [s.step for s, m, v in zip(steps, messages[1:], us.u_obs)
+                       if s.kind == SEARCH and m.get("observation") and v is None]
+            if missing:
+                final["error"] = f"no observation U at steps {missing}"
+                return UQOutput(meta=meta, steps=u_lines, final=final)
+
         progress(f"RUPA ({len(steps)} steps)")
-        states = memoized(build_states(rupa_messages(saved, steps, u, docs_of, self.max_passage_tokens)))
+        states = memoized(build_states(messages))
         result = score_states(states, saved.question, TrajectoryTAUConfig())
         lines = [{**line, **{k: v for k, v in parts.items() if k not in _NOT_SAVED}}
                  for line, parts in zip(u_lines, result["per_step"])]

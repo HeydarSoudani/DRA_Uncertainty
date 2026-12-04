@@ -12,6 +12,12 @@ run's files there); it gives the settings recorded in
 order: :meth:`StepScorer.start` once per query, then
 :meth:`StepScorer.value` per step (:func:`step_uncertainties` runs that
 loop for a method).
+
+A function may also judge the documents an agent step returned
+(``observes_documents``): its call at step i then gives U_obs of step
+i - 1, the uncertainty that step i - 1's documents hold what its searches
+asked for (``StepValue.u_obs``), which RUPA reads as the step's
+observation uncertainty (``methods.rupa``); SAUP does not read it.
 """
 
 from abc import ABC, abstractmethod
@@ -31,6 +37,8 @@ class StepValue:
     Attributes:
         u:      U_i in [0, 1], None when the step has no value (e.g. a reply
                 without a True/False token).
+        u_obs:  U_obs of the step before (module docstring), in [0, 1];
+                None when not asked or not read.
         fields: What the step line records besides ``u`` (the function's
                 own fields).
         error:  Why the step has no value and no later step can have one,
@@ -40,6 +48,7 @@ class StepValue:
                 saved, and the next uq stage runs it again.
     """
     u: Optional[float] = None
+    u_obs: Optional[float] = None
     fields: Dict[str, Any] = field(default_factory=dict)
     error: Optional[str] = None
     failed: Optional[str] = None
@@ -47,6 +56,9 @@ class StepValue:
 
 class StepScorer(ABC):
     """Scores the steps of one query at a time (one per worker thread)."""
+
+    #: Its values give U_obs of the step before (module docstring).
+    observes_documents: ClassVar[bool] = False
 
     @abstractmethod
     def start(self, saved: SavedQuery, steps: List[AgentStep], docs_of: Optional[DocsOf]) -> None:
@@ -72,6 +84,8 @@ class StepUncertainty(ABC):
     description: ClassVar[str] = ""
     #: It reads the text of the documents the agent was shown.
     reads_documents: ClassVar[bool] = True
+    #: It gives U_obs of each step's documents (module docstring).
+    observes_documents: ClassVar[bool] = False
 
     def __init__(self, uq_model: Optional[str], uq_model_name: Optional[str], max_passage_tokens: Optional[int],
                  run_dir: Path) -> None:
@@ -105,8 +119,12 @@ class StepUs:
 
     Attributes:
         lines:  One step line per step scored, in order: ``step``, ``kind``,
-                ``searches``, ``u`` and the function's own fields.
+                ``searches``, ``u`` (and ``u_obs`` for a function that
+                observes documents) and the function's own fields.
         u:      U per agent step, None where a step has none.
+        u_obs:  U_obs per agent step (None where a step has none: its
+                documents empty, its value unread, or no later call), for
+                a function that observes documents; None otherwise.
         error:  Why the query has no U at some step, saved (``step k: ...``
                 for a step that ended the query's U, ``no U at steps [..]``
                 for steps without a value); None when every step has one.
@@ -116,6 +134,7 @@ class StepUs:
     """
     lines: List[Dict[str, Any]] = field(default_factory=list)
     u: List[Optional[float]] = field(default_factory=list)
+    u_obs: Optional[List[Optional[float]]] = None
     error: Optional[str] = None
     failed: Optional[str] = None
     tokens: Optional[Dict[str, int]] = None
@@ -125,16 +144,23 @@ def step_uncertainties(scorer: StepScorer, function: str, saved: SavedQuery, ste
                        docs_of: Optional[DocsOf], progress: Callable[[str], None]) -> StepUs:
     """U of every agent step of *saved* in order, on *scorer* (of the U
     function named *function*): a step whose value ends the query's U
-    (``StepValue.error``) stops the loop; a failed call returns at once."""
+    (``StepValue.error``) stops the loop; a failed call returns at once.
+    A value's U_obs goes to the step before (its line's ``u_obs``)."""
     scorer.start(saved, steps, docs_of)
-    out = StepUs(u=[None] * len(steps))
+    observes = scorer.observes_documents
+    out = StepUs(u=[None] * len(steps), u_obs=[None] * len(steps) if observes else None)
     for step in steps:
         progress(f"U ({function}) step {step.step}/{len(steps)}")
         value = scorer.value(step)
         if value.failed:
             return StepUs(failed=value.failed)
-        out.lines.append({"step": step.step, "kind": step.kind, "searches": step.searches, "u": value.u,
-                          **value.fields})
+        line = {"step": step.step, "kind": step.kind, "searches": step.searches, "u": value.u}
+        if observes:
+            line["u_obs"] = None
+            if value.u_obs is not None and step.step > 1:
+                out.u_obs[step.step - 2] = value.u_obs
+                out.lines[step.step - 2]["u_obs"] = value.u_obs
+        out.lines.append({**line, **value.fields})
         if value.error:
             out.error = f"step {step.step}: {value.error}"
             break

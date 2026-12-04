@@ -1,5 +1,12 @@
 """U_i = 1 - P(True) of the agent's answer given the trajectory up to step i
-(``--step-u p_true``).
+(``--step-u p_true_prefix``; the ablation of the step-local functions,
+``p_true_local`` and ``verbal_local``).
+
+Not the papers' U_i: SAUP's and RUPA's is the uncertainty of the step's own
+output (its token entropy), with the history left to the propagation; this
+one judges the final answer, so it is not causal, holds the history itself
+and its prompt grows with every step (one call per step, prompts up to the
+whole τ).
 
 P(True) is the ``p_true`` baseline (Kadavath et al. 2022 as adapted in DoG
 App. K.1): its prompt files, its answer and ideas, its call (OpenRouter,
@@ -82,12 +89,13 @@ def prefix_text(given: BaselineInput, step: AgentStep, header: str) -> str:
     return "\n\n".join(t for t in (before, own) if t)
 
 
-class PTrueStep(StepUncertainty):
+class PTruePrefixStep(StepUncertainty):
     """1 - P(True) of the answer given τ up to the step (module docstring)."""
 
-    name = "p_true"
-    description = ("1 - P(True) of the agent's answer given the trajectory up to step i (the p_true baseline's "
-                   "prompt and call, τ cut before step i's documents)")
+    name = "p_true_prefix"
+    description = ("ablation: 1 - P(True) of the agent's final answer given the trajectory up to step i (the "
+                   "p_true baseline's prompt and call, τ cut before step i's documents; the prompt grows "
+                   "with every step)")
     reads_documents = True
 
     @classmethod
@@ -131,13 +139,13 @@ class PTrueStep(StepUncertainty):
     def note(self) -> Optional[str]:
         return self.p_true_note
 
-    def new_scorer(self) -> "PTrueStepScorer":
+    def new_scorer(self) -> "PTruePrefixStepScorer":
         from uncertainty_quantification.methods.p_true.method import PTrueScorer
-        return PTrueStepScorer(PTrueScorer(self.uq_model or "", self.provider(), self.max_passage_tokens),
-                                 self.max_passage_tokens, self.p_true_dir)
+        return PTruePrefixStepScorer(PTrueScorer(self.uq_model or "", self.provider(), self.max_passage_tokens),
+                                       self.max_passage_tokens, self.p_true_dir)
 
 
-class PTrueStepScorer(StepScorer):
+class PTruePrefixStepScorer(StepScorer):
     """One P(True) call per step on the ``p_true`` scorer's client."""
 
     def __init__(self, client, max_passage_tokens: Optional[int], p_true_dir: Optional[Path]) -> None:

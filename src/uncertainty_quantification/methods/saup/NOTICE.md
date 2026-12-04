@@ -23,4 +23,5 @@ model is `deepset/roberta-base-squad2` (CC-BY-4.0).
 
 What the paper leaves out and is chosen here (stated in `method.py`): SAUP-P's weights, the
 "extra logical term", Dis's checkpoint and score, the argument order of D_a, the confidence maps,
-and the step uncertainty U_i (RUPA's, `shared/step_u/`, in place of token log-likelihoods).
+and the step uncertainty U_i (RUPA's, `shared/step_u/`: a judge LLM's step-local P(True) or stated
+probability, in place of token log-likelihoods).

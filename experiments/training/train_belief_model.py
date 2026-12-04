@@ -208,15 +208,15 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
 
-# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 12 --workers 1 --quiet
+# python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset sft --limit 5 --workers 1 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset webshaper --subset sft --limit 30 --workers 2 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset frames --subset sft --limit 30 --workers 2 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset trqa_wiki12_val --subset sft --limit 10 --workers 2 --quiet
 # python experiments/training/train_belief_model.py --stage generate --dataset infoseek_hard --subset rl
 
-# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset sft --limit 4 --workers 4 --quiet
-# python experiments/training/train_belief_model.py --stage teacher --dataset webshaper --subset sft --limit 4 --workers 4 --quiet
-# python experiments/training/train_belief_model.py --stage teacher --dataset frames --subset sft --limit 4 --workers 4 --quiet
+# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset sft --limit 15 --workers 4 --quiet
+# python experiments/training/train_belief_model.py --stage teacher --dataset webshaper --subset sft --limit 16 --workers 4 --quiet
+# python experiments/training/train_belief_model.py --stage teacher --dataset frames --subset sft --limit 16 --workers 4 --quiet
 
 # python experiments/training/train_belief_model.py --stage filter
 

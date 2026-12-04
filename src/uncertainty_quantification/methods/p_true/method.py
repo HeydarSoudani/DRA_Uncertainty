@@ -35,7 +35,8 @@ Our setting (``shared.baseline``, as every trajectory baseline):
   Stage-1 DAG prompt's); the question whole;
 * a_i is the agent's committed answer, the ``Exact Answer`` of its
   generation (``shared.committed_answer``; "" when it gave none: the call is
-  made all the same, as DoG's code makes it); the ideas are "up to five
+  made all the same; DoG states no rule for it and its playground has no
+  P(True) code); the ideas are "up to five
   unique final_answer candidates" of τ, here the one answer the agent
   commits to (``shared.answer_candidates``), one per line as in Kadavath
   et al.
@@ -52,8 +53,11 @@ Where it departs from DoG, and why:
   cannot run the method.
 * The model's own reasoning is off (``enable_thinking`` false) and decoding
   greedy (temperature 0), as for every belief model call
-  (``shared.baseline``): the first content token is the verdict; the
-  logprobs do not depend on the temperature.
+  (``shared.baseline``): the first content token is the verdict.  The
+  logprobs do not depend on the temperature on a host that returns the
+  model's raw logprobs (vLLM's default); Reka does not state which it
+  returns.  The temperature only picks the reply's tokens, which matters
+  when the first position has no True or False candidate.
 * A prompt past the host's context window is saved with ``error`` and no
   score; a reply without logprobs (a host fault) and any other error are
   not saved, and the next uq stage runs the query again.
@@ -157,6 +161,8 @@ class PTrueCall:
         result:        P(True) of the reply, None when it has no True/False token.
         reply:         The reply's text.
         finish_reason: The reply's finish reason.
+        logprobs:      The reply's content token logprobs (for a caller
+                       that reads them at other positions).
         error:         Why there is no reply, saved (the prompt does not fit
                        the model: ``context_window_error``).
         failed:        What failed otherwise (an API error, a reply without
@@ -166,6 +172,7 @@ class PTrueCall:
     result: Optional[PTrue] = None
     reply: Optional[str] = None
     finish_reason: Optional[str] = None
+    logprobs: Optional[List[Any]] = None
     error: Optional[str] = None
     failed: Optional[str] = None
 
@@ -210,13 +217,14 @@ class PTrueScorer(UQScorer):
                          true_mass=call.result.true_mass, false_mass=call.result.false_mass)
         return UQOutput(meta=meta, final=final)
 
-    def call(self, prompt: str, meter) -> PTrueCall:
-        """One call with the user message *prompt* (the system prompt before
-        it), its tokens recorded in *meter* (``utils.token_meter.TokenMeter``)."""
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+    def call(self, prompt: str, meter, system: str = SYSTEM_PROMPT, max_tokens: int = MAX_TOKENS) -> PTrueCall:
+        """One call with the user message *prompt* (the system prompt *system*
+        before it; p_true's by default), its tokens recorded in *meter*
+        (``utils.token_meter.TokenMeter``)."""
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         try:
             response = self.client.chat.completions.create(
-                model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_TOKENS,
+                model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=max_tokens,
                 logprobs=True, top_logprobs=TOP_LOGPROBS, extra_body=self.extra_body,
             )
         except Exception as exc:  # noqa: BLE001
@@ -232,4 +240,5 @@ class PTrueScorer(UQScorer):
         content = choice.logprobs.content if choice.logprobs is not None else None
         if not content:  # a host fault, not the model's reply: run again
             return PTrueCall(failed="the reply has no token logprobs")
-        return PTrueCall(result=p_true(content), reply=choice.message.content, finish_reason=choice.finish_reason)
+        return PTrueCall(result=p_true(content), reply=choice.message.content, finish_reason=choice.finish_reason,
+                         logprobs=list(content))

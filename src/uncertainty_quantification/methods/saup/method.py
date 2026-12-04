@@ -1,5 +1,5 @@
 """SAUP on the agent's trajectory, its training-free variants SAUP-P and
-SAUP-D (``--uq-method saup``; its U_i from ``--step-u``, default ``p_true``).
+SAUP-D (``--uq-method saup``; its U_i from ``--step-u``, default ``p_true_local``).
 
 Paper:  "SAUP: Situation Awareness Uncertainty Propagation on LLM Agent"
         (Zhao et al., ACL 2025), arXiv 2412.01033.
@@ -33,9 +33,10 @@ with ``--uq-model``): a query whose ``uq/rupa/{model}/`` file exists, of
 RUPA's schema, made with the same U settings as this stage's (its
 ``run_config.json`` entry's ``step_u``) and the same agent steps, takes its
 U values and U error from that file (``u_source`` "rupa"; no LLM call);
-any other query computes them here, one call per step for ``p_true`` (the
-answer step's taken from the ``p_true`` run when it has it, as RUPA does)
-(``u_source`` "computed").  ``rupa`` and ``p_true`` run first when asked in the
+any other query computes them here, one call per step (for the ablation
+``p_true_prefix``, the answer step's taken from the ``p_true`` run when it
+has it, as RUPA does) (``u_source`` "computed").  The step-local functions'
+observation uncertainty (``u_obs``) is RUPA's: SAUP's D_o is its own.  ``rupa`` and ``p_true`` run first when asked in the
 same stage (``reuses``).  The values are the same either way: U is
 rounded to 4 decimals before the propagation, as RUPA's file holds it.
 A query's ``tokens`` are its U calls' usage in both cases (taken from
@@ -48,8 +49,9 @@ without a True/False token) is saved with ``error`` and no score, as RUPA.
 A query without agent steps has no score either.
 
 Where it departs from the paper, and why:
-* U_i is the U function's value (``p_true``: 1 - P(True) of the answer
-  given τ up to the step), not the normalized log-likelihood of the step's
+* U_i is the U function's value (``p_true_local``: 1 - P(True) that the
+  step is sound, judged on the step before and the step; ``p_true_prefix``:
+  1 - P(True) of the answer given τ up to the step), not the normalized log-likelihood of the step's
   thought and action tokens (Eq. 3): the agents' token logprobs are not
   saved.
 * Steps: one per search iteration (the paper's ReAct step has one action);
@@ -69,11 +71,11 @@ the run's settings: other ones run every query again.
 Per-query file ``uq/saup/{model}/{query_id}.jsonl``, schema_version 1::
 
     line 1  {"record": "meta", "schema_version": 1, "query_id": "q1", "question": "...",
-             "u_function": "p_true", "u_source": "rupa", "agent_steps": 7, "searches": 12,
+             "u_function": "p_true_local", "u_source": "rupa", "agent_steps": 7, "searches": 12,
              "distance_windows": 85,
              "tokens": {"input_tokens": .., "output_tokens": .., "total_tokens": .., "num_calls": 7}}
     steps   {"record": "step", "query_id": "q1", "step": 1, "kind": "search", "searches": 2, "u": 0.31,
-             ...the U function's fields when computed here (p_true: p_true, parsed, prompt_chars, reply, ..),
+             ...the U function's fields when computed here (p_true_local: u_obs, p_step, p_documents, prompt_chars, reply, ..),
              "w_position": 0.14, "d_a": 3.2, "d_o": 1.4, "observed_searches": 2, "w_distance": 4.6}
     last    {"record": "final", "query_id": "q1", "confidence_p": 0.71, "confidence_d": 0.45,
              "confidence_rms": 0.66, "u_agent_p": 0.29, "u_agent_d": 1.22, "u_agent_rms": 0.34,
@@ -139,7 +141,7 @@ class SaupUQ(UQMethod):
     scores = (Score("SAUP-P", "saup_p", "confidence_p"),
               Score("SAUP-D", "saup_d", "confidence_d", headline=True),
               Score("RMS (uniform)", "saup_rms", "confidence_rms"))
-    reuses = ("p_true", "rupa")      # the answer-step call; rupa's U
+    reuses = ("p_true", "rupa")      # p_true_prefix's answer-step call; rupa's U
 
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],

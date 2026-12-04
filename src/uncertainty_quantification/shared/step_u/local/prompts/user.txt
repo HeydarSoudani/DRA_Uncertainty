@@ -1,0 +1,9 @@
+Question: {question}
+
+{steps}
+
+{instruction}
+{claims}
+
+Reply with exactly these lines and nothing else:
+{reply_lines}

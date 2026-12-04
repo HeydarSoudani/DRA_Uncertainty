@@ -13,12 +13,15 @@ mean propagated uncertainty of the typed dependency edges into node i;
 Gap_i the goal coverage gap.  The trajectory's ``tau_score`` is the mean
 risk, its ``tau_confidence`` ``1 / (1 + tau)``.
 
-The original file, verbatim, except one split: ``calculate_trajectory_tau_score``
+The original file, verbatim, except one split and one input (below): ``calculate_trajectory_tau_score``
 builds each message's state in its loop; here :func:`build_states` builds
 them and :func:`score_states` is the original loop over them, so one
 query's states are scored under many configurations
 (``methods.rupa.method``: RUPA's search).  ``calculate_trajectory_tau_score``
-is both, as before.
+is both, as before.  The input: a message's ``observation_uncertainty``,
+when set, is its observation quality in place of the keyword check
+(``_judged_or_keyword_quality``; ``methods.rupa`` sets it from the step U
+function's judged U_obs).
 
 The original module docstring:
 
@@ -334,6 +337,15 @@ def _observation_quality(observation_text: str) -> float:
     return 0.0
 
 
+def _judged_or_keyword_quality(msg: Any, observation_text: str) -> float:
+    """Not RUPA's: the message's ``observation_uncertainty`` (in [0, 1]) when
+    it has one, else :func:`_observation_quality`."""
+    judged = _safe_get_attr(msg, "observation_uncertainty")
+    if judged is not None:
+        return float(judged)
+    return _observation_quality(observation_text)
+
+
 def _build_state(msg: Any) -> TrajectoryStepState:
     role = _normalize_role(_safe_get_attr(msg, "role") or _safe_get_attr(msg, "source"))
     text = _extract_text(msg)
@@ -349,7 +361,9 @@ def _build_state(msg: Any) -> TrajectoryStepState:
         ui=_extract_uncertainty(msg),
         tool_signatures=tool_signatures,
         observation_text=observation_text,
-        observation_quality=_observation_quality(observation_text),
+        # Not RUPA's: a judged observation uncertainty when the message has one
+        # (methods.rupa: the step U function's U_obs); else RUPA's keyword check.
+        observation_quality=_judged_or_keyword_quality(msg, observation_text),
         action_tokens=action_tokens,
     )
 

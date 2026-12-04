@@ -19,7 +19,10 @@ observation):
   agent message without observation as an empty one, quality 1.0, as on
   its GAIA runs);
 * each assistant message's ``uncertainty.normalized_entropy`` is the step's
-  U_i (``shared.step_u``), which RUPA reads as the message's ``ui``.
+  U_i (``shared.step_u``), which RUPA reads as the message's ``ui``;
+* a search message's ``observation_uncertainty`` is its U_obs when the U
+  function gives one (``u_obs``; not RUPA's field: the port reads it as the
+  observation quality in place of its keyword check), absent otherwise.
 """
 
 from typing import Any, Dict, List, Optional, Sequence
@@ -31,12 +34,14 @@ from ...shared.agent_steps import SEARCH, AgentStep, answer_turn_text
 
 
 def rupa_messages(saved: SavedQuery, steps: Sequence[AgentStep], u: Sequence[float], docs_of: DocsOf,
-                  max_passage_tokens: Optional[int]) -> List[Dict[str, Any]]:
-    """RUPA's messages of *saved* (module docstring); *u* holds U per agent step."""
+                  max_passage_tokens: Optional[int],
+                  u_obs: Optional[Sequence[Optional[float]]] = None) -> List[Dict[str, Any]]:
+    """RUPA's messages of *saved* (module docstring); *u* holds U per agent
+    step, *u_obs* U_obs per agent step (None: the keyword check)."""
     from deep_research_agents.shared.formatting import format_as_json
 
     messages: List[Dict[str, Any]] = [{"role": "user", "content": saved.question}]
-    for step, ui in zip(steps, u):
+    for index, (step, ui) in enumerate(zip(steps, u)):
         if step.kind == SEARCH:
             iteration = saved.iterations[step.iteration]
             observations = []
@@ -44,12 +49,15 @@ def rupa_messages(saved: SavedQuery, steps: Sequence[AgentStep], u: Sequence[flo
                 docs = docs_of(call.doc_ids) if call.doc_ids else []
                 if docs:
                     observations.append(format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens))
-            messages.append({
+            message = {
                 "role": "assistant", "content": iteration.reasoning,
                 "tool_calls": [{"function_name": SEARCH_TOOL, "arguments": {"query": c.query}} for c in iteration.calls],
                 "observation": "\n\n".join(observations),
                 "uncertainty": {"normalized_entropy": ui},
-            })
+            }
+            if u_obs is not None and u_obs[index] is not None:
+                message["observation_uncertainty"] = u_obs[index]
+            messages.append(message)
         else:
             messages.append({"role": "assistant", "content": answer_turn_text(saved),
                              "uncertainty": {"normalized_entropy": ui}})
