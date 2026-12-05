@@ -14,7 +14,7 @@
 # ──────────────────────────────────────────────────────────────────────────────
 
 # ── Project venv location (on /projects: big-file friendly, shared with batch) ─
-export DRA_VENV="${DRA_VENV:-/projects/0/prjs0834/heydars/DRA_training/venvs/dra313}"
+export DRA_VENV="${DRA_VENV:-/projects/0/prjs0834/heydars/DRA_training/venvs/dra313_vllm034}"
 
 # ── Make `module` available in non-interactive (sbatch) shells ────────────────
 if ! type module >/dev/null 2>&1; then

@@ -175,7 +175,9 @@ def run_environment(agent_model: str, llm_model: str, backend: str) -> Dict[str,
     if backend == "vllm":
         names.append("vllm")
         if agent == "oss":
-            names.append("openai-harmony")
+            # The Harmony parser (module openai_harmony); its package is
+            # oss-harmony since vLLM 0.34 (openai-harmony before).
+            names.append("oss-harmony")
         # The oss agent's server serves "openai/<llm_model>" (reasoner_component.run_servers).
         spec = server_spec(f"openai/{llm_model}" if agent == "oss" else llm_model)
         if spec is not None:

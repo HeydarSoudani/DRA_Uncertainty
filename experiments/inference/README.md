@@ -94,7 +94,7 @@ differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_researc
   weights (gpt-oss: the same fp4 weights; GLM on Cloudflare: precision not stated, bf16 on vLLM), and the date in the
   gpt-oss prompt (the run's first day on vLLM, the host's own date on the API).
 
-`run_config.json` records what can change a result: the `environment` section (versions of vllm, openai-harmony,
+`run_config.json` records what can change a result: the `environment` section (versions of vllm, oss-harmony (the Harmony parser),
 torch, transformers, openai, faiss; the agent server's registry settings; the weights' revision) is checked on
 resume like the agent section, and `generate_sessions` lists each session's GPUs, server layout, retriever and
 threads.
