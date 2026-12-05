@@ -8,7 +8,8 @@
 #
 # Precedence (lowest -> highest):
 #   dataclass defaults  <  this file  <  the flags --belief-teacher (shared.belief_teacher),
-#   --belief-student (shared.belief_student), --init-model (rl.init_model), --beliefs (rl.beliefs)
+#   --teacher-backend (shared.teacher_backend), --belief-student (shared.belief_student),
+#   --init-model (rl.init_model), --beliefs (rl.beliefs), --uq-backend (uq_stage.eval_backend)
 #
 # Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: OUTPUT_ROOT/belief_training):
@@ -25,7 +26,7 @@ shared:
   retriever: qwen3_emb_4b
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
   belief_teacher: qwen3.6_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
-  uq_backend: api                     # vllm | api: where the teacher runs (dra_inference --uq-backend; vllm: its server on the job's GPUs); its runs and filter files are labelled {teacher}_{backend}; evaluate: the evaluated model's backend (a trained model: vllm); --uq-backend overrides
+  teacher_backend: api                # vllm | api: where the teacher runs (dra_inference --uq-backend; vllm: its server on the job's GPUs); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl; --teacher-backend overrides
   belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
   inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
   seed: 0
@@ -107,6 +108,7 @@ generate:
 uq_stage:
   workers: null                       # queries the uq stage runs at once (dra_inference's workers override; null = auto: 64 with a local vLLM uq model, 16 with an OpenRouter one)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
+  eval_backend: vllm                  # vllm | api: where stage evaluate runs the evaluated belief model (dra_inference --uq-backend; a trained model: vllm only); --uq-backend overrides
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─
 # First it banks the teacher's beliefs no uq run made (LLM calls, banked ones read): the gold beliefs

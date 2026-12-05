@@ -68,7 +68,6 @@ class TracerUQ(UQMethod):
     tasks = ("qa",)
     uses_llm = False
     reads_documents = True
-    local_gpu = True    # its embedder
     schema_version = 1
     eval_min_schema = 1
     scores = (Score("TRACER (default)", "tracer_default", "confidence", headline=True),)
@@ -81,8 +80,10 @@ class TracerUQ(UQMethod):
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
                      options: Dict[str, Any]) -> None:
-        import torch
-        if not torch.cuda.is_available():
+        # Not torch's view: CUDA started now would keep every GPU before the
+        # stage's plan restricts them.
+        from pipeline.resources import count_gpus
+        if not count_gpus():
             raise SystemExit("tracer embeds with Qwen3-Embedding-4B on a GPU: none is visible")
 
     def settings(self) -> Dict[str, Any]:
@@ -91,6 +92,11 @@ class TracerUQ(UQMethod):
                 "embed_truncation": "left", "max_passage_tokens": self.max_passage_tokens(),
                 "default_config": vars(TracerConfig()), "history": {"text": TEXT_HISTORY, "tool": TOOL_HISTORY},
                 "message_content": "turn reasoning", "user_steps": False, "code": "sinatayebati/agent-tracer@dba3de2"}
+
+    def local_gpu_gb(self) -> float:
+        """Its embedder's (``pipeline.resources.encoder_gpu_gb``)."""
+        from pipeline.resources import encoder_gpu_gb
+        return encoder_gpu_gb(EMBEDDER_NAME)
 
     def serve(self):
         import contextlib

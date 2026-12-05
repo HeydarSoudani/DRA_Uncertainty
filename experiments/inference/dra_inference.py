@@ -178,16 +178,16 @@ def main():
     vllm_manager = VLLMServerManager()
 
     # Threads and GPUs of the generate stage, set below when there are
-    # queries to generate: the uq and eval stages use no GPU (they run on a
-    # CPU machine), so nothing here touches torch or CUDA for them (the
-    # sampling uq methods load the run's retriever themselves, on a GPU
-    # when one is visible: shared.resampling).
+    # queries to generate; nothing here touches torch or CUDA for the uq and
+    # eval stages (the uq stage plans its own GPUs: the uq model's server
+    # with --uq-backend vllm, the sampling methods' retriever and agent
+    # server, pipeline.resources).
     workers = 1
     stage_gpus = []
     visible_before = None
 
-    def _pipeline_kwargs(llm_client_factory=None, retriever=None) -> dict:
-        kwargs = assemble_pipeline_kwargs(args, llm_client_factory, retriever, workers, verbose)
+    def _pipeline_kwargs(llm_client_factory=None) -> dict:
+        kwargs = assemble_pipeline_kwargs(args, llm_client_factory, workers, verbose)
         # ── Deep-research-pipeline-specific kwargs ────────────────────────
         kwargs.update({
             "stage": args.stage,
@@ -226,23 +226,22 @@ def main():
         if not plan.queries and args.gpu_ids is not None:
             print("[Workers] Nothing to generate: --gpu-ids is ignored")
         if plan.queries:
-            gen_plan = plan_generate(args, vllm_manager, len(plan.queries), plan.prompt_date)
+            # The retriever and the optional post-retrieval and post-fusion
+            # rerankers, loaded once on the retriever's GPU (or the CPU) while
+            # the vLLM servers start, shared by the query threads.  Held only
+            # by the generate stage's holder, which it empties when it frees
+            # them (no reference here keeps them through --stage all).
+            gen_plan = plan_generate(args, vllm_manager, len(plan.queries), plan.prompt_date,
+                                     load_models=lambda: _load_search_models(args))
             workers, stage_gpus, visible_before = gen_plan.workers, gen_plan.gpu_ids, gen_plan.visible_before
             # The GPUs, the agent server and the threads of this session, in run_config.json.
             add_generate_session(plan.run_dir, gen_plan.session)
-            # The retriever and rerankers once, on the retriever's GPU (or the
-            # CPU), shared by the query threads; one LLM client per thread.
-            pipeline_kwargs = _pipeline_kwargs(lambda: setup_llm(args), setup_retriever_from_args(args))
+            # One LLM client per thread.
+            pipeline_kwargs = _pipeline_kwargs(lambda: setup_llm(args))
+            pipeline_kwargs["generate_models"] = gen_plan.models
+            gen_plan.models = None
             # Each query thread pinned to one copy of a data-parallel agent server.
             pipeline_kwargs["agent_copies"] = gen_plan.agent_copies
-            # ── Optional post-retrieval & post-fusion rerankers ─────────────────
-            post_retrieval, post_fusion = build_rerankers(
-                args.post_retrieval_reranker, args.post_fusion_reranker, args.rerank_top_k,
-            )
-            if post_retrieval is not None:
-                pipeline_kwargs["post_retrieval_reranker"] = post_retrieval
-            if post_fusion is not None:
-                pipeline_kwargs["post_fusion_reranker"] = post_fusion
 
         run_pipeline(
             plan,
@@ -259,6 +258,16 @@ def main():
         time.sleep(0.5)
         cleanup_event_loop()
         vllm_manager.shutdown()
+
+
+def _load_search_models(args) -> dict:
+    """The generate stage's retriever and rerankers (``generate_models``:
+    ``pipeline.generate_stage.run_generate_stage``)."""
+    retriever = setup_retriever_from_args(args)
+    post_retrieval, post_fusion = build_rerankers(args.post_retrieval_reranker, args.post_fusion_reranker,
+                                                  args.rerank_top_k)
+    return {"retriever": retriever, "post_retrieval_reranker": post_retrieval, "post_fusion_reranker": post_fusion}
+
 
 # ============================================================================
 # CLI arguments

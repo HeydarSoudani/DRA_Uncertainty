@@ -10,21 +10,28 @@ dense index searched in batches: ``searcher_component.shared.batched_search``).
 The threads mostly wait for the agent's LLM (a vLLM server or an API), which
 serves their requests at once.  One worker runs the queries one after the
 other (:func:`_run_sequential`); verbose, it prints the agent's trace.
+
+Ctrl-C or SIGTERM stops the stage: no new query starts, the queries in
+flight end, then the stage stops.  After Ctrl-C they are saved; a second
+Ctrl-C stops the stage at once.  A query that ends once the run's vLLM
+servers are stopping (SIGTERM stops them first: ``reasoner_component.
+vllm_server``), or after the stage stopped waiting, is not saved: it may
+have failed by the stop (the agents answer even when their LLM fails); it
+runs again on resume.
 """
 
 import contextlib
 import io
 import queue
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Tuple
 
 from utils.progress import WorkerBars
 from utils.run_files import QUERY_OUTPUT_DIRS, setup_output_dirs
 
 from .factories import build_agent, build_search_tool
-from .resources import offload_retriever, release_gpus
+from .resources import offload_reranker, offload_retriever, release_gpus
 from .run_plan import RunPlan
-from .workers import run_query
+from .workers import StopFlags, run_query, run_query_threads
 
 #: Off a terminal, a line per busy thread when no query finished for this
 #: long (``utils.progress.WorkerBars``).
@@ -38,16 +45,21 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
 
     ``kwargs["llm_client_factory"]`` makes each agent's LLM client
     (``reasoner_component.setup_llm``; None for the agents that make their
-    own connection)."""
+    own connection).  ``kwargs["generate_models"]`` holds the retriever and
+    the rerankers (``retriever``, ``post_retrieval_reranker``,
+    ``post_fusion_reranker``); the stage empties it when it frees them, so
+    no caller keeps them alive (``--stage all``: the uq stage loads its own).
+    *workers*: at most the queries (``pipeline.resources.plan_generate``)."""
     run_dir = plan.run_dir
-    workers = max(1, min(workers, len(plan.queries)))
+    models = kwargs.get("generate_models") or {}
 
     # ==================== Build search tool ====================
-    retriever = kwargs.get("retriever")
+    retriever = models.get("retriever")
+    post_retrieval, post_fusion = models.get("post_retrieval_reranker"), models.get("post_fusion_reranker")
     search_tool = build_search_tool(
         retriever,
-        post_retrieval_reranker=kwargs.get("post_retrieval_reranker"),
-        post_fusion_reranker=kwargs.get("post_fusion_reranker"),
+        post_retrieval_reranker=post_retrieval,
+        post_fusion_reranker=post_fusion,
         rerank_top_k=kwargs["rerank_top_k"],
         retrieval_input=kwargs["retrieval_input"],
         post_fusion_reranker_input=kwargs["post_fusion_reranker_input"],
@@ -83,6 +95,7 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
             hard_mode=kwargs["hard_mode"],
             max_passage_tokens=kwargs["max_passage_tokens"],
             dp_rank=i % copies if copies > 1 else None,
+            request_timeout=kwargs["request_timeout"],
         )
 
     agents = [new_agent(0)]
@@ -110,17 +123,17 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
     # ==================== Release the GPUs ====================
     # Break every reference chain to GPU-resident objects so gc can
     # collect them before the GPUs are reclaimed.  Reference chains that
-    # keep the encoder model alive:
-    #   1. agent.search_tool.retriever → retriever.encoder
+    # keep the encoder and reranker models alive:
+    #   1. agent.search_tool → retriever, rerankers
     #   2. agent.retriever → retriever.encoder
-    #   3. kwargs["retriever"] → retriever.encoder
-    # 1) Move the encoder model off GPU *before* dropping references.
+    #   3. kwargs["generate_models"] (shared with the caller) → retriever, rerankers
+    # 1) Move the models off the GPU *before* dropping references.
     offload_retriever(retriever)
-    # 2) Drop all local + kwargs references
-    del agents, search_tool, retriever
-    kwargs.pop("retriever", None)
-    kwargs.pop("post_retrieval_reranker", None)
-    kwargs.pop("post_fusion_reranker", None)
+    offload_reranker(post_retrieval)
+    offload_reranker(post_fusion)
+    # 2) Drop all local references and empty the shared holder.
+    del agents, search_tool, retriever, post_retrieval, post_fusion
+    models.clear()
     # 3) Collect, return GPU memory to CUDA, stop the vLLM servers.
     release_gpus(kwargs.get("vllm_manager"), kwargs["stage_gpus"], kwargs.get("cuda_visible_devices_before"))
 
@@ -179,10 +192,14 @@ def _run_threads(agents: list, query_items: List[Tuple[str, str]], plan: RunPlan
     bars = WorkerBars([len(query_items)], "Worker", live=False if verbose else None,
                       queue_workers=len(agents), quiet_report=QUIET_REPORT_SECONDS)
     finished: Dict[str, bool] = {}
+    # A query ending after an interrupt's second one, or once the servers
+    # are stopping, is not saved (it may have failed by the stop).
+    manager = kwargs.get("vllm_manager")
+    flags = StopFlags(manager.stopping if manager is not None else None)
 
     def run_worker(worker: int) -> None:
         agent = agents[worker]
-        while True:
+        while not flags.stop.is_set():
             try:
                 query_id, query_text = todo.get_nowait()
             except queue.Empty:
@@ -197,15 +214,16 @@ def _run_threads(agents: list, query_items: List[Tuple[str, str]], plan: RunPlan
                 agent, run_dir, query_id, query_text,
                 agent_model=agent_model, llm_model=llm_model,
                 answer=answers.get(query_id), temperature=kwargs["temperature"],
-                status_callback=status_cb,
+                status_callback=status_cb, keep=flags.keep,
             )
             finished[query_id] = result is not None
             bars.done(worker, query_id,
                       f"turns {result.get('num_iterations', '?')}/{max_iteration}" if result is not None
                       else "skipped")
 
-    with ThreadPoolExecutor(max_workers=len(agents), thread_name_prefix="generate") as pool:
-        for future in [pool.submit(run_worker, i) for i in range(len(agents))]:
-            future.result()
-    bars.close()
+    try:
+        run_query_threads(len(agents), run_worker, todo, flags, name="generate")
+    finally:
+        bars.close()
     return sum(finished.values())
+

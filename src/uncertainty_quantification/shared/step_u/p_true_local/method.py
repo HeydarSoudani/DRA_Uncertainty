@@ -38,21 +38,18 @@ class PTrueLocalStep(LocalStep):
         from uncertainty_quantification.methods.p_true.method import PTrueUQ
         PTrueUQ.check_inputs("", "", None, uq_model, {})
 
-    def provider(self) -> Optional[Dict[str, Any]]:
-        """The host that returns logprobs (``p_true``'s)."""
-        from utils.models import LOGPROB_OPENROUTER_PROVIDER
-        pin = LOGPROB_OPENROUTER_PROVIDER.get(self.uq_model or "")
-        return dict(pin) if pin else None
-
     def settings(self) -> Dict[str, Any]:
         from uncertainty_quantification.methods.p_true.parse import TOP_LOGPROBS
         from uncertainty_quantification.shared.baseline import TEMPERATURE
-        return {**super().settings(), "call_llm": self.uq_model, "openrouter_provider": self.provider(),
-                "temperature": TEMPERATURE, "thinking": False, "top_logprobs": TOP_LOGPROBS}
+        from uncertainty_quantification.shared.uq_llm import logprob_pin
+        return {**super().settings(), "call_llm": self.uq_model,
+                "openrouter_provider": logprob_pin(self.uq_model or ""), "temperature": TEMPERATURE,
+                "thinking": False, "top_logprobs": TOP_LOGPROBS}
 
     def new_scorer(self) -> "PTrueLocalScorer":
         from uncertainty_quantification.methods.p_true.method import PTrueScorer
-        client = PTrueScorer(self.uq_model or "", self.provider(), self.max_passage_tokens)
+        from uncertainty_quantification.shared.uq_llm import logprob_pin
+        client = PTrueScorer(self.uq_model or "", logprob_pin(self.uq_model or ""), self.max_passage_tokens)
         return PTrueLocalScorer(client, self.prompts(), self.max_passage_tokens, self.max_tokens)
 
 

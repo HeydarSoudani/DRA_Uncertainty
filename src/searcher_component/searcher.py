@@ -20,7 +20,8 @@ Configurable inputs (retrieval_input / post_fusion_reranker_input):
 
 Thread-safe: the generate stage's threads share one tool.  The retriever
 handles its own concurrency (``BaseRetriever.concurrent_search``); the
-rerankers run one call at a time.
+rerankers run one call at a time.  A retriever error is raised to the caller;
+a reranker error keeps the order before that reranker.
 """
 
 import logging
@@ -184,17 +185,14 @@ class RetrievalSearchTool:
         if not query_list:
             return []
 
-        # 2. Retrieve per query (compose retrieval query based on config)
+        # 2. Retrieve per query (compose retrieval query based on config).
+        # A retriever error propagates: an empty result would read as "no
+        # documents found" and the run would go on with every later search
+        # failing the same way.
         per_query_docs: List[List[Dict[str, Any]]] = []
         for q in query_list:
             retrieval_q = self._compose_retrieval_query(q, original_query, reasoning)
-            try:
-                raw = self.retriever.retrieve(retrieval_q)
-                docs = normalize_retrieval_response(raw)
-                per_query_docs.append(docs)
-            except Exception as e:
-                logger.warning(f"Retrieval failed for '{retrieval_q[:60]}': {e}")
-                per_query_docs.append([])
+            per_query_docs.append(normalize_retrieval_response(self.retriever.retrieve(retrieval_q)))
 
         # 3. Optional post-retrieval reranking (per sub-query)
         if self.post_retrieval_reranker is not None:

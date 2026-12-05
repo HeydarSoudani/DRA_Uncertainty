@@ -20,9 +20,10 @@ class InferenceConfig:
     # Generation limits
     max_output_tokens: int = 20000
 
-    # The reasoning effort the agent asks for (ChatToolAgent: sent through
-    # its endpoint; None: none)
-    reasoning_effort: Optional[str] = None
+    # The OpenAI client's seconds per request and retries (None: the SDK's
+    # defaults; ChatToolAgent: its endpoint's)
+    request_timeout: Optional[float] = None
+    max_retries: Optional[int] = None
 
     # Prompt scaffolding
     system_prompt: Optional[str] = None

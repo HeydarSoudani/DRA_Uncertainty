@@ -35,8 +35,9 @@ COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEV
 
 # The uq model runs on OpenRouter here (--uq-backend api); a model without an
 # OpenRouter route (qwen3.5_4b, the trained belief models) stops in dra_inference.
-# tracer (its embedder) and the sampling methods (the run's retriever) need a GPU
-# and stop on a CPU node in their own checks: scripts/run_dra_inference.sh.
+# tracer (its embedder), saup (its distance model) and the sampling methods (the
+# run's retriever) need a GPU and stop on a CPU node in their own checks:
+# scripts/run_dra_inference.sh.
 
 case "$STAGE" in
     uq)

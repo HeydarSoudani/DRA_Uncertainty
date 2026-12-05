@@ -151,8 +151,10 @@ class SaupUQ(UQMethod):
         except KeyError as exc:
             raise SystemExit(str(exc)) from None
         function.check_inputs(uq_model)
-        import torch
-        if not torch.cuda.is_available():
+        # Not torch's view: CUDA started now would keep every GPU before the
+        # stage's plan restricts them.
+        from pipeline.resources import count_gpus
+        if not count_gpus():
             raise SystemExit("saup scores its distances with RoBERTa (SQuAD v2) on a GPU: none is visible")
 
     def __init__(self, ctx) -> None:
@@ -160,14 +162,8 @@ class SaupUQ(UQMethod):
         self.function: StepUncertainty = step_u_class(step_u_function(ctx.options))(
             ctx.uq_model, ctx.uq_model_name, self.max_passage_tokens(), ctx.run_dir)
         self.model: Optional[SquadModel] = None
-        # RUPA's run of the same model, when made with the same U settings
-        # (read now: a rupa run earlier in this stage has saved its entry).
-        rupa_run = RupaUQ.run_name(ctx.uq_model_name)
-        entry = uq_config_of(read_run_config(ctx.run_dir), rupa_run) or {}
-        same = _plain(entry.get("step_u")) == _plain(self.function.settings())
-        self.rupa_dir: Optional[Path] = uq_dir(ctx.run_dir, rupa_run) if same else None
-        self.rupa_note = (f"U from {rupa_run} where a query has a file" if same else
-                          f"no {rupa_run} run with this stage's U settings: U computed here")
+        # RUPA's run whose U is reused: found by prepare.
+        self.rupa_dir: Optional[Path] = None
 
     def settings(self) -> Dict[str, Any]:
         """The paper, the weights and confidences, the distance model, and
@@ -181,12 +177,16 @@ class SaupUQ(UQMethod):
                                "distance": "1 / (1 + U_agent)"},
                 "distance": distance.settings(), "step_u": self.function.settings()}
 
+    def local_gpu_gb(self) -> float:
+        """Its distance model's (``distance.GPU_GB``)."""
+        return distance.GPU_GB
+
     def serve(self):
         import contextlib
 
         @contextlib.contextmanager
         def loaded():
-            self.model = SquadModel().load()
+            self.model = SquadModel().load(self.ctx.gpu_ids[0] if self.ctx.gpu_ids else None)
             try:
                 yield
             finally:
@@ -195,7 +195,16 @@ class SaupUQ(UQMethod):
         return loaded()
 
     def prepare(self) -> None:
-        print(f"[UQ] saup: {self.rupa_note}")
+        """RUPA's run of the same model when made with the same U settings
+        (read now: a rupa run earlier in this stage has saved its entry),
+        and the U function's own setup."""
+        rupa_run = RupaUQ.run_name(self.ctx.uq_model_name)
+        entry = uq_config_of(read_run_config(self.ctx.run_dir), rupa_run) or {}
+        same = _plain(entry.get("step_u")) == _plain(self.function.settings())
+        self.rupa_dir = uq_dir(self.ctx.run_dir, rupa_run) if same else None
+        print("[UQ] saup: " + (f"U from {rupa_run} where a query has a file" if same else
+                              f"no {rupa_run} run with this stage's U settings: U computed here"))
+        self.function.prepare()
         note = self.function.note()
         if note:
             print(f"[UQ] saup: {note} (where U is not {RupaUQ.name}'s)")

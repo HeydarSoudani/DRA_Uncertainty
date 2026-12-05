@@ -181,6 +181,7 @@ class RupaUQ(UQMethod):
                 "max_passage_tokens": self.max_passage_tokens(), "step_u": self.function.settings()}
 
     def prepare(self) -> None:
+        self.function.prepare()
         note = self.function.note()
         if note:
             print(f"[UQ] rupa: {note}")

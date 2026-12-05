@@ -94,9 +94,13 @@ class StepUncertainty(ABC):
         self.max_passage_tokens = max_passage_tokens
         self.run_dir = run_dir
 
+    def prepare(self) -> None:
+        """A setup step before the queries, after the stage's earlier methods
+        ran (e.g. find another uq run's files it reuses); none by default."""
+
     def note(self) -> Optional[str]:
-        """A line for the stage's log once before the queries (e.g. what it
-        reuses); None by default."""
+        """A line for the stage's log once before the queries, after
+        :meth:`prepare` (e.g. what it reuses); None by default."""
         return None
 
     @classmethod

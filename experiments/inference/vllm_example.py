@@ -5,6 +5,11 @@
   client    reasoner_component/providers/vllm.py         VLLMGenerator
 
 Run on a GPU node:  python experiments/inference/vllm_example.py
+
+The server listens on its registry port (in a SLURM job a port of the job's
+own block, else a fixed one: ``python -m reasoner_component.vllm_server
+list``).  A server already on that port stops the example, unless
+``DRA_REUSE_VLLM=1``: then it is used as it is and left running.
 """
 
 import asyncio

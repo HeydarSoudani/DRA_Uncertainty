@@ -166,7 +166,7 @@ def run_environment(agent_model: str, llm_model: str, backend: str) -> Dict[str,
     agent server's settings (a vLLM run: its registry spec and the weights'
     revision)."""
     from reasoner_component.vllm_server.registry import server_spec, weights_revision
-    from utils.models import AGENT_MODEL_ALIAS
+    from utils.models import AGENT_MODEL_ALIAS, agent_server_model
 
     agent = AGENT_MODEL_ALIAS.get(agent_model, agent_model)
     names = list(RECORDED_PACKAGES)
@@ -178,8 +178,7 @@ def run_environment(agent_model: str, llm_model: str, backend: str) -> Dict[str,
             # The Harmony parser (module openai_harmony); its package is
             # oss-harmony since vLLM 0.34 (openai-harmony before).
             names.append("oss-harmony")
-        # The oss agent's server serves "openai/<llm_model>" (reasoner_component.run_servers).
-        spec = server_spec(f"openai/{llm_model}" if agent == "oss" else llm_model)
+        spec = server_spec(agent_server_model(agent, llm_model))
         if spec is not None:
             server = {"model": spec.model, "max_model_len": spec.max_model_len, "max_num_seqs": spec.max_num_seqs,
                       "enable_prefix_caching": spec.enable_prefix_caching, "enforce_eager": spec.enforce_eager,

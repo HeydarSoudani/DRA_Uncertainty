@@ -7,16 +7,14 @@ Retrieval  : the run's shared search tool
 """
 
 import json
-import os
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .chat_tool_agent import ChatToolAgent
 from deep_research_agents.prompts.glm.user import QUERY_TEMPLATE, REPORT_QUERY_TEMPLATE
 from deep_research_agents.shared.endpoint import AgentEndpoint
-from reasoner_component.vllm_server.registry import AGENT_API_BASE
 from utils.models import AGENT_MAX_TOKENS_PER_CALL, AGENT_SAMPLING
 
 _PROMPT_DIR = Path(__file__).parent.parent / "prompts" / "glm"
@@ -83,30 +81,23 @@ class GLM_Agent(ChatToolAgent):
 
     AGENT_NAME = "GLM"
 
-    def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5,
-                 endpoint: Optional[AgentEndpoint] = None, max_output_tokens: int = 20000, verbose: bool = True,
+    def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5, *,
+                 endpoint: AgentEndpoint, max_output_tokens: int = 20000, verbose: bool = True,
                  task: str = "qa") -> None:
-        endpoint = endpoint or AgentEndpoint(
-            backend="vllm", base_url=os.getenv("GLM_API_BASE", AGENT_API_BASE), model="zai-org/GLM-4.7-Flash")
         super().__init__(
             llm_client, retriever, max_iteration, seen_top_k,
             endpoint=endpoint, system_prompt=GLM_SYSTEM_PROMPT,
             query_template=QUERY_TEMPLATE, report_template=REPORT_QUERY_TEMPLATE,
-            max_output_tokens=max_output_tokens, max_tokens_per_call=AGENT_MAX_TOKENS_PER_CALL["glm"],
+            max_tokens_per_call=AGENT_MAX_TOKENS_PER_CALL["glm"],
             output_budget=max_output_tokens, sampling=AGENT_SAMPLING["glm"], verbose=verbose, task=task,
         )
 
-    def _turn_calls(self, message: Any, reasoning: Optional[str], text: Optional[str],
-                    calls: List[Dict[str, Any]], tools: List[Dict[str, Any]]
-                    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    def _turn_calls(self, reasoning: Optional[str], calls: List[Dict[str, Any]],
+                    tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """GLM quirk: a reply without tool calls may write them in its
         reasoning (``<tool_call>`` tags); they are run, and the history keeps
-        an assistant message with those calls (and the reply's text)."""
+        them in the reply's assistant message (with its text and reasoning)."""
         if calls or not reasoning:
-            return calls, None
-        parsed = _parse_tool_calls_from_text(reasoning, tools)
-        if not parsed:
-            return calls, None
-        calls = [{"id": p["id"], "name": p["function"]["name"], "arguments": p["function"]["arguments"]}
-                 for p in parsed]
-        return calls, {"role": "assistant", "content": text or "", "tool_calls": parsed}
+            return calls
+        return [{"id": p["id"], "name": p["function"]["name"], "arguments": p["function"]["arguments"]}
+                for p in _parse_tool_calls_from_text(reasoning, tools)]

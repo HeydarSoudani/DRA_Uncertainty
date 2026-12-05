@@ -155,12 +155,18 @@ def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]
 @contextlib.contextmanager
 def teacher_server(cfg: TrainingConfig) -> Iterator[None]:
     """The teacher's vLLM server on the job's GPUs for the block
-    (``shared.uq_backend`` vllm: ``pipeline.resources.serve_uq_model``);
-    nothing for an OpenRouter teacher."""
+    (``shared.teacher_backend`` vllm: ``pipeline.resources.serve_uq_model``);
+    nothing for an OpenRouter teacher or one at ``$UQ_VLLM_API_BASE``."""
+    from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, local_api_base
     from utils.models import resolve_uq_model
 
-    model = resolve_uq_model(cfg.shared.belief_teacher, cfg.shared.uq_backend)
+    model = resolve_uq_model(cfg.shared.belief_teacher, cfg.shared.teacher_backend)
     if not model.startswith("vllm/"):
+        yield
+        return
+    if external_server():
+        print(f"[stage filter] the teacher {cfg.teacher} at ${UQ_API_BASE_ENV} ({local_api_base(model)}): "
+              "no server started")
         yield
         return
     from pipeline.resources import serve_uq_model

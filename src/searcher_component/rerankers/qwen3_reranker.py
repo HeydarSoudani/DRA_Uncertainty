@@ -25,6 +25,7 @@ import time
 from typing import Any, Dict, List, Optional, Union
 
 from reasoner_component import get_openai_client
+from reasoner_component.vllm_server.registry import require_spec
 from rank_llm.data import Request, Result
 
 logger = logging.getLogger(__name__)
@@ -73,8 +74,9 @@ class Qwen3Reranker:
     ----------
     model_name : str
         Model identifier sent to the API.
-    api_url : str
-        Base URL of the vLLM OpenAI-compatible server.
+    api_url : str, optional
+        Base URL of the vLLM OpenAI-compatible server (None: its model's
+        registry address, ``reasoner_component.vllm_server.registry``).
     api_key : str
         API key (``"EMPTY"`` for a local vLLM server).
     instruction : str
@@ -98,7 +100,7 @@ class Qwen3Reranker:
     def __init__(
         self,
         model_name: str,
-        api_url: str = "http://localhost:8000/v1",
+        api_url: Optional[str] = None,
         api_key: str = "EMPTY",
         instruction: str = _DEFAULT_INSTRUCTION,
         batch_size: int = 32,
@@ -119,6 +121,7 @@ class Qwen3Reranker:
         self.max_retries = max_retries
         self.retry_delay = retry_delay
 
+        api_url = api_url or require_spec(model_name).api_base
         self._client = get_openai_client(api_url, api_key)
         logger.info(
             "Qwen3Reranker initialised: model=%s, api_url=%s",
@@ -301,7 +304,7 @@ class Qwen3Reranker:
 def setup_qwen3_reranker(
     model_name: Optional[str] = None,
     size: str = "4B",
-    api_url: str = "http://localhost:8000/v1",
+    api_url: Optional[str] = None,
     api_key: str = "EMPTY",
     batch_size: int = 32,
     top_k: int = 100,

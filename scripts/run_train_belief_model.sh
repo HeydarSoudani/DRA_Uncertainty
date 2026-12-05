@@ -28,12 +28,12 @@
 #     sbatch --export=ALL,STAGE=generate,AGENT_BACKEND=api,DATASET=infoseek_hard,SUBSET=sft scripts/run_train_belief_model.sh
 #   AGENT_BACKEND also picks the runs the stages teacher, filter, rl and evaluate read (default: shared.agent_backend).
 #   teacher (dra_inference --stage uq --uq-method belief_model,verbalized_confidence; documents read from the corpus by id;
-#   UQ_BACKEND=api, the YAML's default: teacher on OpenRouter, CPU; UQ_BACKEND=vllm: its server on the job's GPUs,
-#   a copy per GPU; the teacher's runs and filter files are labelled {teacher}_{backend}):
+#   TEACHER_BACKEND=api, the YAML's default: teacher on OpenRouter, CPU; TEACHER_BACKEND=vllm: its server on the job's
+#   GPUs, a copy per GPU; the teacher's runs and filter files are labelled {teacher}_{backend}):
 #     sbatch --partition=rome --gpus=0 --export=ALL,STAGE=teacher,DATASET=infoseek_hard,SUBSET=sft scripts/run_train_belief_model.sh
-#     sbatch --gpus=2 --cpus-per-task=32 --mem=360GB --export=ALL,STAGE=teacher,UQ_BACKEND=vllm,DATASET=infoseek_hard,SUBSET=sft scripts/run_train_belief_model.sh
-#   UQ_BACKEND also picks the teacher whose files the stages filter, sft and rl read (default: shared.uq_backend).
-#   filter (CPU; the teacher on OpenRouter for the beliefs no uq run made; with UQ_BACKEND=vllm the teacher's
+#     sbatch --gpus=2 --cpus-per-task=32 --mem=360GB --export=ALL,STAGE=teacher,TEACHER_BACKEND=vllm,DATASET=infoseek_hard,SUBSET=sft scripts/run_train_belief_model.sh
+#   TEACHER_BACKEND also picks the teacher whose files the stages filter, sft and rl read (default: shared.teacher_backend).
+#   filter (CPU; the teacher on OpenRouter for the beliefs no uq run made; with TEACHER_BACKEND=vllm the teacher's
 #   server must run: ask for a GPU and start it, or bank those beliefs with stage teacher first):
 #     sbatch --partition=rome --gpus=0 --time=02:00:00 --mem=32GB --export=ALL,STAGE=filter scripts/run_train_belief_model.sh
 #   sft (data parallel over the job's GPUs):
@@ -41,8 +41,8 @@
 #   rl:
 #     sbatch --export=ALL,STAGE=rl scripts/run_train_belief_model.sh
 #     sbatch --export=ALL,STAGE=rl,BELIEFS=own scripts/run_train_belief_model.sh
-#   evaluate (dra_inference --stage uq --uq-method belief_model,verbalized_confidence; a trained model runs on local vLLM:
-#   UQ_BACKEND=vllm, 1 GPU or more, a copy per GPU):
+#   evaluate (dra_inference --stage uq --uq-method belief_model,verbalized_confidence; UQ_BACKEND: the evaluated model's
+#   backend, default uq_stage.eval_backend = vllm (a trained model: vllm only), 1 GPU or more, a copy per GPU):
 #     sbatch --time=04:00:00 --export=ALL,STAGE=evaluate,UQ_BACKEND=vllm,BELIEF_MODEL=qwen3.5_4b_rl,DATASET=infoseek_hard,SUBSET=val scripts/run_train_belief_model.sh
 
 source scripts/_activate.sh
@@ -55,8 +55,9 @@ ARGS=(--stage "${STAGE:?set STAGE=data_prepare|data_relevance|generate|teacher|f
 case "$STAGE" in generate|teacher|filter|rl|evaluate)
     [ -n "$AGENT_BACKEND" ] && ARGS+=(--agent-backend "$AGENT_BACKEND") ;;
 esac
-case "$STAGE" in teacher|filter|sft|rl|evaluate)
-    [ -n "$UQ_BACKEND" ] && ARGS+=(--uq-backend "$UQ_BACKEND") ;;
+case "$STAGE" in
+    teacher|filter|sft|rl) [ -n "$TEACHER_BACKEND" ] && ARGS+=(--teacher-backend "$TEACHER_BACKEND") ;;
+    evaluate)              [ -n "$UQ_BACKEND" ] && ARGS+=(--uq-backend "$UQ_BACKEND") ;;
 esac
 [ -n "$LIMIT" ] && ARGS+=(--limit "$LIMIT")
 [ -n "$BELIEF_TEACHER" ] && ARGS+=(--belief-teacher "$BELIEF_TEACHER")

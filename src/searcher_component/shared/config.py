@@ -23,7 +23,11 @@ class RetrieverConfig:
 
 
 def get_reranker_configs(rerank_top_k: int = 100) -> dict:
-    """Return the canonical reranker configuration dict."""
+    """Return the canonical reranker configuration dict.
+
+    The vLLM rerankers (rank1, qwen3, listwise, rank_r1) reach the server of
+    their model at its registry address (``reasoner_component.vllm_server.
+    registry``: per SLURM job ports), the one ``run_servers`` starts."""
     return {
         "batched_reranker_config": {
             "reranker_model": "claude-sonnet-4-5",
@@ -43,7 +47,6 @@ def get_reranker_configs(rerank_top_k: int = 100) -> dict:
         "rank1_reranker_config": {
             "model_name": "jhu-clsp/rank1-7b",
             "backend": "api",
-            "api_url": "http://localhost:8000/v1",
             "api_model_name": "jhu-clsp/rank1-7b",
             "top_k": rerank_top_k,
             "batch_size": 100,
@@ -53,7 +56,6 @@ def get_reranker_configs(rerank_top_k: int = 100) -> dict:
         "qwen3_reranker_config": {
             "model_name": None,
             "size": "4B",
-            "api_url": "http://localhost:8000/v1",
             "api_key": "EMPTY",
             "batch_size": 32,
             "top_k": rerank_top_k,
@@ -61,7 +63,6 @@ def get_reranker_configs(rerank_top_k: int = 100) -> dict:
         },
         "listwise_reranker_config": {
             "model_name": "castorini/rank_zephyr_7b_v1_full",
-            "api_url": "http://localhost:8000/v1",
             "api_key": "EMPTY",
             "template": "rankzephyr",
             "top_k": rerank_top_k,
@@ -74,7 +75,6 @@ def get_reranker_configs(rerank_top_k: int = 100) -> dict:
             "enable_thinking": False,
         },
         "rank_r1_reranker_config": {
-            "api_url": "http://localhost:8001/v1",
             "api_model_name": "rank-r1",
             "api_key": "EMPTY",
             "num_child": 19,

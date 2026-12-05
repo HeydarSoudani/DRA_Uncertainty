@@ -16,7 +16,7 @@
               then the statistics
     teacher   dra_inference --stage uq --uq-method belief_model,verbalized_confidence
               --uq-model {--belief-teacher, default shared.belief_teacher} --uq-backend
-              {--uq-backend, default shared.uq_backend} --belief-source
+              {--teacher-backend, default shared.teacher_backend} --belief-source
               gold on --dataset / --subset (sft | val) for each agent, over the
               generated trajectories (uq/belief_model/{teacher}/ of each run,
               teacher = {model}_{backend}, e.g. qwen3.6_27b_api);
@@ -33,7 +33,8 @@
               --init-model (default the student's sft/final); --beliefs gold
               (run rl) or own (run rl_own_init)
     evaluate  dra_inference --stage uq --uq-method belief_model,verbalized_confidence
-              --uq-model {--belief-model} --uq-backend {--uq-backend} on --dataset / --subset
+              --uq-model {--belief-model} --uq-backend {--uq-backend, default
+              uq_stage.eval_backend} on --dataset / --subset
               (a training dataset: default val) for each agent (a trained model, vllm
               only, or a baseline)
 
@@ -53,8 +54,9 @@ data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
 keys; --agent-backend overwrites shared.agent_backend (stages generate, teacher, filter, rl, evaluate);
---uq-backend overwrites shared.uq_backend (stages teacher, filter, sft, rl, evaluate: the teacher's
-backend labels its runs and filter files; evaluate: the evaluated model's backend);
+--teacher-backend overwrites shared.teacher_backend (stages teacher, filter, sft, rl: the teacher's
+backend labels its runs and filter files); --uq-backend overwrites uq_stage.eval_backend (stage
+evaluate: the evaluated model's backend);
 --quiet overwrites generate.quiet and uq_stage.quiet.  The queries dra_inference runs at once
 are its auto value (by backend and GPUs); generate.workers and uq_stage.workers of the YAML
 override it (null = auto).  The trained models are served by dra_inference as {student}_sft,
@@ -82,11 +84,11 @@ STAGE_FLAGS = {
     "data_prepare":   {"dataset"},
     "data_relevance": {"dataset", "limit", "judge_model", "fact_model"},
     "generate": {"dataset", "subset", "agent_model", "agent_backend", "limit", "quiet"},
-    "teacher":  {"dataset", "subset", "agent_model", "agent_backend", "uq_backend", "limit", "quiet",
+    "teacher":  {"dataset", "subset", "agent_model", "agent_backend", "teacher_backend", "limit", "quiet",
                  "belief_teacher"},
-    "filter":   {"agent_backend", "uq_backend", "belief_teacher"},
-    "sft":      {"uq_backend", "belief_student"},
-    "rl":       {"agent_backend", "uq_backend", "belief_student", "init_model", "beliefs"},
+    "filter":   {"agent_backend", "teacher_backend", "belief_teacher"},
+    "sft":      {"teacher_backend", "belief_student"},
+    "rl":       {"agent_backend", "teacher_backend", "belief_student", "init_model", "beliefs"},
     "evaluate": {"dataset", "subset", "agent_model", "agent_backend", "uq_backend", "limit", "quiet",
                  "belief_model"},
 }
@@ -100,7 +102,8 @@ REQUIRED = {
 #: The flags that overwrite a key of the YAML.
 CONFIG_KEYS = {
     "agent_backend": "shared.agent_backend",
-    "uq_backend": "shared.uq_backend",
+    "teacher_backend": "shared.teacher_backend",
+    "uq_backend": "uq_stage.eval_backend",
     "belief_teacher": "shared.belief_teacher",
     "belief_student": "shared.belief_student",
     "init_model": "rl.init_model",
@@ -128,7 +131,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset (a training dataset: default val).")
     parser.add_argument("--agent-model", type=str, default="oss_20b", help="generate, teacher, evaluate: the agent (default: oss_20b).")
     parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
-    parser.add_argument("--uq-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl, evaluate: where the belief model runs, as dra_inference --uq-backend: vllm (its server on the job's GPUs) or api (OpenRouter, no GPU); the teacher's backend labels its runs and filter files ({model}_{backend}), so sft and rl read the filter files of that teacher; evaluate: the evaluated model's (a trained model: vllm only) (default: shared.uq_backend).")
+    parser.add_argument("--teacher-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl: where the teacher runs, as dra_inference --uq-backend: vllm (its server on the job's GPUs) or api (OpenRouter, no GPU); it labels the teacher's runs and filter files ({model}_{backend}), so filter, sft and rl read the files of that teacher (default: shared.teacher_backend).")
     parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
     parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
     # ── Stage data_relevance ────────────────────────────────────────────────
@@ -142,6 +145,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
     # ── Stage evaluate ──────────────────────────────────────────────────────
     parser.add_argument("--belief-model", type=str, default=None, help="evaluate (required): a trained or baseline belief model, a --uq-model of dra_inference (run as --uq-method belief_model).")
+    parser.add_argument("--uq-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="evaluate: where the evaluated belief model runs, as dra_inference --uq-backend: vllm (its server on the job's GPUs; a trained model: vllm only) or api (OpenRouter, no GPU) (default: uq_stage.eval_backend).")
     return parser.parse_args(), parser
 
 

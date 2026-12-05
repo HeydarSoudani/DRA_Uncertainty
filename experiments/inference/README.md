@@ -19,14 +19,17 @@ covers how to run it, the uncertainty methods (the belief model in detail), how 
 ## Running
 
 On Slurm, edit `DATASET` / `SUBSET` / `RETRIEVER` / `AGENT_MODEL` / `STAGE` at the top of the wrapper and run it:
-outside a job it submits itself with the resources of `AGENT_BACKEND` (inside a job, e.g. an interactive node, it
+outside a job it submits itself with the resources of `AGENT_BACKEND` (generate) or `UQ_BACKEND` and `UQ_METHOD`
+(uq) (inside a job, e.g. an interactive node, it
 runs in place on that job's resources):
 
 ```bash
 AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS H100s (default 4): agent server + retriever
 AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm and oss_120b want 2 or more
 AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 H100 (the retriever's) and its 16 CPUs
-STAGE=uq scripts/run_dra_inference.sh                    # 1 H100 (a local uq model, the sampling methods)
+STAGE=uq scripts/run_dra_inference.sh                    # no GPU (rome): UQ_BACKEND=api, UQ_METHOD=verbalized_confidence
+STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: a sampling method, tracer or saup on the API
+STAGE=uq UQ_BACKEND=vllm scripts/run_dra_inference.sh    # GPUS H100s (default 4): the uq model's server
 STAGE=eval scripts/run_dra_inference.sh                  # no GPU (rome)
 ```
 
@@ -58,14 +61,17 @@ python experiments/inference/dra_inference.py \
 
 The resources are set from the job, not from flags: the job's GPUs decide the agent server's layout and the
 retriever's place, and the threads are automatic. Queries at once (threads taking them from one queue):
-generate 32 per copy of the local agent server, 16 for an API agent (one agent per thread, all sharing one retriever,
-see [Generate stage: threads and GPUs](#generate-stage-threads-and-gpus)); uq, per method, 64 per copy of the uq
-model's vLLM server and 16 with an OpenRouter one (`resolve_uq_workers`, `src/pipeline/uq_stage.py`).
+generate 32 per copy of the local agent server at 48 GB or more of planned KV cache per copy, fewer in proportion
+below (at least 8), 16 for an API agent or an agent server this run did not start (one agent per thread, all sharing
+one retriever, see [Generate stage: threads and GPUs](#generate-stage-threads-and-gpus)); uq, per method, 64 per copy
+of the uq model's vLLM server and 16 with an OpenRouter one (`resolve_uq_workers`, `src/pipeline/uq_stage.py`); a
+sampling method runs the generate stage's auto threads of its own layout (scaled by KV cache per agent copy it
+started, 16 for an API agent or a reused server) divided by its 5 samples per query, at least 1.
 
 Every other setting (top_k, rerankers, judges, eval k-values, ...) is in
 `experiments/configs/dra_inference.yaml` and can be overridden with the matching `--flag`. Overrides kept for
 experiments and debugging, not needed in normal runs: `--workers N` (queries at once, both stages; `0` = auto),
-`--gpu-ids` (the generate stage's GPUs; default every visible one), `--agent-tp`, `--agent-dp` (the agent server's
+`--gpu-ids` (the generate stage's GPUs; default every visible one; an id not among the visible GPUs stops the run), `--agent-tp`, `--agent-dp` (the agent server's
 GPUs per copy and copies), `--faiss-device cpu` (the dense index off the GPU). `agent_backend` in the YAML stops the
 run: it is the `--agent-backend` flag.
 
@@ -84,10 +90,23 @@ differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_researc
   reaches the model on both. The GLM server needs `--reasoning-parser glm47` (registry `reasoning_parser`): without
   it vLLM returns the thinking inside the text, where OpenRouter returns it apart.
 - `api` (OpenRouter) is pinned to hosts serving the same weights (`AGENT_OPENROUTER_PROVIDER`, no fallback): gpt-oss
-  on Parasail, AkashML, PrimeIntellect (fp4, as vLLM); GLM on Cloudflare (its only host). The host of each call is
-  in the trajectory's meta line (`served_by`). The GLM vLLM server has the same 131072-token context as that host.
+  on Parasail, AkashML, PrimeIntellect (fp4, as vLLM); GLM on Cloudflare (its only host). With `require_parameters`
+  a host that would drop a parameter of the request (top_p, the reasoning effort, tools) is refused. The trajectory's
+  meta line counts the calls per host of the query (`served_by`: `{host: count}`). The GLM vLLM server has the same
+  131072-token context as that host.
+- Each call's `max_tokens` is capped to what the context window leaves (the agent server's `max_model_len` in the
+  registry, 131072, on both backends; the prompt estimated as the last reply's `prompt_tokens`, plus the messages
+  after it at 3 characters per token, plus 512 tokens of margin). With less than 1024 tokens left, or a host's
+  context-length error, the agent gives its forced answer. Only a full context forces the answer: any other API
+  error (a server error after 3 retries of the same turn), 4 empty replies in a row (no reasoning, text or tool call)
+  or a failed retrieval fails the query, which is not saved and runs again on resume. `cpm_explore` does the same:
+  only a context-length error forces its final answer, any other API error leaves the query unfinished.
+- The run's `request_timeout` (default 300 s) is each request's timeout in the oss and glm agents' client, which
+  retries a timeout, a lost connection, a rate limit or a server error twice before the agent sees it. The
+  sampling uq methods' agents use the default 300 s (`run_config.json` does not record the setting).
 - `vllm` also returns the logprobs of every generated token, reasoning included, with the 20 most likely tokens'
-  (`AGENT_TOP_LOGPROBS`), saved per query in `logprobs/{qid}.npz` (`src/utils/run_files/logprobs.py`). The gpt-oss
+  (`AGENT_TOP_LOGPROBS`), saved per query in `logprobs/{qid}.npz` (`src/utils/run_files/logprobs.py`);
+  `build_agent(logprobs=False)` asks for none and writes no file (the sampling uq methods). The gpt-oss
   prompt states a date (`VLLM_SYSTEM_START_DATE`): the run's first day, kept on resume (`agent.prompt_date`).
 - An agent without an OpenRouter route stops with `--agent-backend api` (no silent switch to vLLM).
 - What the code cannot make equal, so compare backends knowing it: the API host's chat template, tool-call parser and
@@ -96,8 +115,10 @@ differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_researc
 
 `run_config.json` records what can change a result: the `environment` section (versions of vllm, oss-harmony (the Harmony parser),
 torch, transformers, openai, faiss; the agent server's registry settings; the weights' revision) is checked on
-resume like the agent section, and `generate_sessions` lists each session's GPUs, server layout, retriever and
-threads.
+resume like the agent section, and `generate_sessions` lists each session's GPUs (`gpu_ids`), server layout
+(`agent_server`, `reranker_servers`, `agent_api_base` for a server of yours), retriever and its GPU
+(`retriever_gpu`), the `faiss_device` asked for and where FAISS ran (`faiss`), and threads (`workers_requested` and
+the threads run).
 
 ### Generate stage: threads and GPUs
 
@@ -111,10 +132,13 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
 - A local agent's vLLM server (`--agent-backend vllm`) takes every GPU of the stage: copies of `--agent-tp` GPUs each
   (default: the smallest TP that holds the weights), as many as fit (`--agent-dp`, default), all behind one port (vLLM
   data parallel). Each copy accepts up to 64 sequences and caches prefixes (each step extends the previous context).
-- The retriever's encoder (about 10 GB measured with qwen3_emb_4b) goes, in this order of preference:
+- The retriever's encoder and the rerankers that run in this process go on one GPU, with the GPU memory kept for
+  them: per encoder `ENCODER_GPU_GB` (qwen3_emb_4b 12 GB, about 10 GB measured; qwen3_emb_8b 20; BERT-size encoders
+  2 to 4; bm25 none) plus `RERANKER_GPU_GB` per in-process reranker (rankllama 16, monot5 2). In this order of
+  preference:
   1. on the agent's last GPU, shared, when the weights still fit with their usual headroom (1.2x the weights, for
-     an agent at least 24 GB of KV cache): every copy then runs with `gpu_memory_utilization` 0.95 minus 12 GB
-     (`RETRIEVER_GPU_GB`) of the GPU, 0.82 on a 94 GB H100, 0.65 on a 40 GB A100;
+     an agent at least 24 GB of KV cache): every copy then runs with `gpu_memory_utilization` 0.95 minus that
+     memory of the GPU (qwen3_emb_4b alone: 0.82 on a 94 GB H100, 0.65 on a 40 GB A100);
   2. on a GPU of its own when there are several and the weights fit on the others (also when the GPU size is
      unknown);
   3. on the agent's last GPU, shared, with at least 8 GB of KV cache per copy (e.g. a 60 GB model on one H100);
@@ -122,8 +146,13 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
 
   A model that does not fit the GPUs even with 8 GB of KV cache stops the run before its server starts (e.g.
   `oss_120b` or `glm` on one or two 40 GB A100s). Step 3 prints a warning: its small KV cache may preempt the
-  threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's (more
-  stay idle; a warning says so): `AGENT_BACKEND=api scripts/run_dra_inference.sh` asks for one.
+  threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's:
+  `AGENT_BACKEND=api scripts/run_dra_inference.sh` asks for one. A GPU that no server or retriever of the run uses
+  gets a warning (it stays idle).
+- The retriever and rerankers load while the vLLM servers start, unless they share a GPU with a starting server
+  (then once it runs). `OSS_API_BASE` / `GLM_API_BASE` (`<AGENT>_API_BASE`) point the agent at a server of yours
+  and start no agent server, as `VLLM_API_BASE` does for the other agents. The agent servers run with
+  `--generation-config vllm` (none of the model's own sampling defaults added, as on OpenRouter).
 - Thread i sends every request to copy i mod copies of a data-parallel agent server this run started (header
   `X-data-parallel-rank`), so a query's turns reuse that copy's prefix cache.
 - A flat dense index goes on the retriever's GPU when its vectors fit (`faiss_device: auto`; `cpu` keeps it off;
@@ -131,19 +160,28 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
   server uses (an API run, or a retriever GPU of its own), or on the GPU shared with the agent when the plan can keep
   room for them beside the agent's usual KV cache and the same agent copies (TP x DP) as without them (layout
   step 1: e.g. the 1 GB BrowseComp-Plus index beside `oss_20b`; not the 41 to 115 GB indexes of ragtime, TRQA and
-  the training datasets); both checked against the GPU's free memory once the servers run. Searched exactly in fp32,
-  ties ordered by document id. Otherwise it stays on the CPU (memory-mapped), searched with every CPU of the job but
+  the training datasets); both checked against the GPU's free memory once the servers run. Searched exactly in fp32.
+  Otherwise it stays on the CPU (memory-mapped), searched with every CPU of the job but
   2 in an API run (every CPU on a job of 8 or fewer) and half of them beside a vLLM server (`faiss_threads`,
-  `src/pipeline/resources.py`; recorded in the session's `faiss_threads`), set in the thread that runs each FAISS
-  call (OpenMP keeps the setting per thread). The process's BLAS and torch CPU threads are capped at the same number.
-- At the end of the stage the GPUs are released: the retriever's encoder and GPU index are dropped, the servers this
-  run started are stopped (also their engine processes left on their port); a server it reused, or one of yours on
-  another port, keeps running. Queries of different threads are searched together, at most 8 per
-  FAISS call (`src/searcher_component/shared/batched_search.py`): a flat index is scanned whole per call, and 8 queries
-  cost about one (measured on the BrowseComp-Plus and the 60 GB TRQA wiki index; 16 per call is several times slower).
-  A query's scores in a batch can differ from its scores alone in the last float bits, so documents with almost equal
-  scores can swap ranks (top 5 never changed: 256 BrowseComp-Plus queries, 32 TRQA queries).
-  The encoder and the rerankers run one query at a time.
+  `src/pipeline/resources.py`; recorded in the session's `faiss_threads`), set once on the one thread that runs
+  every FAISS call. The process's BLAS and torch CPU threads are capped at the same number.
+- Queries of different threads are searched together (`src/searcher_component/shared/batched_search.py`): the
+  encoder encodes the queries waiting together in one batch, then one search call takes them, at most 8 per FAISS
+  call on the CPU (a flat index is scanned whole per call, and 8 queries cost about one: measured on the
+  BrowseComp-Plus and the 60 GB TRQA wiki index; 16 per call is several times slower) and 64 on the GPU index. A
+  query's scores in a batch can differ from its scores alone in the last float bits, so documents with almost equal
+  scores can swap ranks (top 5 never changed: 256 BrowseComp-Plus queries, 32 TRQA queries). Equal scores are
+  ordered by document id on both paths (k + 16 rows searched, then cut to k); k is capped at the index size. The
+  rerankers run one query at a time. A retrieval error fails the query (not saved, run again on resume) instead of
+  returning no documents.
+- At the end of the stage the GPUs are released: the retriever's encoder, the in-process rerankers and the GPU index
+  are dropped, and the servers this run started are stopped, with what is left of their process groups (only
+  those); a server it reused, or one of yours, keeps running.
+- Stopping: Ctrl-C starts no new query, lets the queries in flight end and saves them; a second Ctrl-C stops at
+  once and saves none of them. SIGTERM (a job's end) stops the run's vLLM servers at once: the queries in flight are
+  not saved. Unsaved queries run again on resume.
+- `--stage all` stops at the uq stage when torch already runs in the process on a GPU other than the one the uq
+  stage's plan gives the retriever (torch cannot leave it): run `--stage generate`, then `--stage uq`.
 
 The layouts on Snellius (`plan_layout`, retriever `qwen3_emb_4b`):
 
@@ -154,7 +192,9 @@ The layouts on Snellius (`plan_layout`, retriever `qwen3_emb_4b`):
 | 4 H100 | 4 copies (TP 1), shared | 2 copies (TP 2), shared | 2 copies (TP 2), shared |
 | 4 A100 (40 GB) | 4 copies (TP 1), shared (~13 GB KV) | 1 copy (TP 4), shared | 1 copy (TP 4), shared |
 
-Auto threads: 32 per copy (16 for an API agent, not measured yet). On 1 H100 with `oss_20b`, 64 queries took 8.2 min with 32 threads and 6.8 min with 64 (2026-12-05); more threads add little, and the tail queries set the end.
+Auto threads: 32 per copy at 48 GB or more of KV cache per copy as planned, scaled down below it (at least 8; e.g.
+`oss_120b` or `glm` on one H100 at about 14 to 17 GB), 16 for an API agent (not measured yet) or an agent server
+this run did not start. On 1 H100 with `oss_20b`, 64 queries took 8.2 min with 32 threads and 6.8 min with 64 (2026-12-05); more threads add little, and the tail queries set the end.
 
 The stages:
 
@@ -183,9 +223,11 @@ need what the generate stage needs for its agent and searcher: an agent that con
 `--index-dir`), laid out as in the generate stage (`plan_gpus`, `src/pipeline/resources.py`). An `api` run calls
 OpenRouter (the API key; a GPU, when visible, serves the retriever); a `vllm` run needs a GPU job: the method starts
 the agent's vLLM server (the run's prompt date) beside the retriever and stops it when it ends. The 5 samples of a
-query go to one copy of a data-parallel server (they share the saved turns, so its prefix cache). For a `vllm` run
-the method's settings record this call's vLLM environment (versions, server settings, weights), so a change runs it
-again; one that differs from the generation's is printed.
+query go to one copy of a data-parallel server (they share the saved turns, so its prefix cache). The agent asks for
+no logprobs. The flat index stays on the CPU when every generate session asked `faiss_device: cpu` (a session of an older run:
+when FAISS ran on the CPU), else `auto`. For a `vllm` run the method's settings record this call's vLLM environment (versions, server
+settings; the weights' revision is not compared), so a change runs it again; one that differs from the generation's
+is printed. For an `api` run they record the agent's OpenRouter host pin as it is sent now.
 
 ```bash
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage generate --limit 3
@@ -196,7 +238,9 @@ python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2
 Every stage resumes: the generate stage skips the queries with a finished trajectory, the uq stage, per method,
 those with a file of the method's current schema (an older one is made again). A query whose method failed for a
 reason other than its own reply (an API or server error before any reply, an exception; not a reply that did not
-parse) is not saved, so the next uq stage runs it again; the stage lists these queries at its end. With
+parse) is not saved, so the next uq stage runs it again; the stage lists these queries at its end. Ctrl-C and
+SIGTERM stop a uq method as they stop the generate stage (no new query; the queries in flight saved after one Ctrl-C,
+none after a second one or SIGTERM). With
 `--stage all --limit N`, each method takes the queries this call generated first. A generate stage whose `dataset`,
 `agent` or `searcher` settings differ from the run's `run_config.json` is refused, so every trajectory of a directory
 ran with the same settings; the uq and eval stages are refused when the `dataset` settings (split, query key,
@@ -204,12 +248,24 @@ relevance threshold) differ. The corpus path is recorded but not compared (a dat
 
 One generation, many uq runs: a run is one method, with its LLM on its backend for a method calling one
 (`{method}/{model}_{backend}`, e.g. `belief_model/qwen3.6_27b_api`; `{method}` otherwise, e.g. `verbalized_confidence`;
-runs before 2026-12-05 are `{method}/{model}`, all on the API, and still evaluated). Each run has its own folder
+the runs made before 2026-12-05 as `{method}/{model}`, all on the API, were renamed `{method}/{model}_api`). Each run has its own folder
 `uq/{run}/` and its own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another
 method, `--uq-model` or `--uq-backend` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
 differ from that run's saved entry removes that run's files only (`uq/{run}/`), then saves the new settings, and runs
 every query again; copy them first to keep them. The evaluation reports every uq run of the run directory (see
 Evaluation). Every method calling the LLM runs on either backend (see [uq model backends](#uq-model-backends-vllm-and-api)).
+
+### vLLM server ports
+
+Each server has its own port (`src/reasoner_component/vllm_server/registry.py`, `job_port`): in a SLURM job a block of
+16 ports of the job's own, 20000 + (`SLURM_JOB_ID` mod 798) x 16 + the server's offset (agent 0, judge 1, uq 2, the
+reranker servers 3 and up), the same in every process of the job; without SLURM the fixed ports (agent 6008, judge
+6009, uq 7010, rerankers 8000 and up). So two jobs on one node never share a server or its log
+(`vllm_{port}_job{id}.log`). A taken port stops the run, unless `DRA_REUSE_VLLM=1` and the server there serves the
+model: it is then used as it is and left running. `python -m reasoner_component.vllm_server list` shows the
+registered servers with this job's ports. The vLLM rerankers (`rank1`, `qwen3_reranker`, `listwise`, `rank_r1`)
+reach their server at its registry port; no reranker port is set anywhere else, so a reranker served by hand on
+another port is not reachable.
 
 ## uq model backends (vllm and api)
 
@@ -230,24 +286,27 @@ token logprobs (`p_true` and its step-U variants read them there); on OpenRouter
 `LOGPROB_OPENROUTER_PROVIDER` returns them (qwen3.6-27b on Reka, whose precision is not stated; `p_true` is pinned to
 it, every other call to the precision pin `BELIEF_OPENROUTER_PROVIDER`). A method's settings record the backend
 (`uq_backend`) and, on vLLM, the server (`uq_server`: vLLM version, context length, server arguments); another server
-runs the method again. The context window is 131072 tokens on vLLM (65536 for the 4B models); a longer prompt is saved
+runs the method again; a server this run did not start is recorded as `{"reused": true}` (one already on the port,
+`DRA_REUSE_VLLM=1`) or `{"external": true}` (`$UQ_VLLM_API_BASE`), its settings unknown. The context window is 131072 tokens on vLLM (65536 for the 4B models); a longer prompt is saved
 with a context-window error and no score, as on OpenRouter.
 
 GPUs (`plan_uq_gpus` in `src/pipeline/resources.py`). `api`: none, except for what a method loads itself (the sampling
-methods' retriever, tracer's embedder: 1 GPU). `vllm`: one server for the whole uq stage (port 7010; started before
-the first method with queries to run, stopped after the last, so `--stage all` starts it once the generate stage
-released its GPUs), one copy per GPU (TP group) of the job:
+methods' retriever, tracer's embedder, saup's distance model: 1 GPU). `vllm`: one server (the uq port, see
+[Ports](#vllm-server-ports)), laid out only for the methods with queries to run: started before the first of them,
+stopped after the last, so `--stage all` starts it once the generate stage released its GPUs; one copy per GPU (TP
+group) of the job. On a `vllm` run the sampling methods run after the other methods, under a second server of one
+copy beside the run's agent server:
 
 | methods | layout |
 |---|---|
 | no method loading a model itself | the uq model on every GPU |
-| a sampling method on an `api` run, or tracer | the uq model on every GPU, each copy keeping 12 GB free; the retriever / embedder on the last GPU |
+| a sampling method on an `api` run, tracer or saup | the uq model on every GPU, each copy keeping free the largest memory a method of the group loads itself (a sampling method: the retriever's encoder and in-process rerankers, e.g. 20 GB for qwen3_emb_8b; tracer's embedder 12 GB; saup's distance model 2 GB); those models on the last GPU |
 | a sampling method on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
 
-`scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_BACKEND`, `UQ_METHOD`, `GPUS`); a server
-already on port 7010 that serves the model is reused and left running. Weights come from `$DRA_MODELS_DIR/<org>--<model>/`
-when pre-staged there, else from the Hugging Face cache; `$UQ_VLLM_API_BASE` points the clients at a server of your
-own. A vLLM model's belief bank key names the weights its server loads (`{model}@{path}`), so a bank is read without
+`scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_BACKEND`, `UQ_METHOD`, `GPUS`). Weights
+come from `$DRA_MODELS_DIR/<org>--<model>/` when pre-staged there, else from the Hugging Face cache.
+`$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server, and the script requests
+GPUs as for `api`. A vLLM model's belief bank key names the weights its server loads (`{model}@{path}`), so a bank is read without
 the server.
 
 ## Uncertainty quantification methods
@@ -274,7 +333,7 @@ the observation of a search iteration is its documents and the agent's turn, and
 belief of the query its candidates (possible answers), each with a status of Agent-BRACE's verbal belief scale, for
 how likely it is an answer, and its support (the passage observations on it), and the names the agent proposed that no
 passage supports yet. All beliefs and belief
-calls are LLM calls on one backbone, the LLM of `--uq-model` (`uq_methods["belief_model/{model}"].uq_model` in `run_config.json`, the full id): the belief init, the belief update
+calls are LLM calls on one backbone, the LLM of `--uq-model` (`uq_methods["belief_model/{model}_{backend}"].uq_model` in `run_config.json`, the full id): the belief init, the belief update
 (`src/uncertainty_quantification/methods/belief_model/update/updater.py`) and the final score.
 
 The backbone is chosen by `--uq-model` on `--uq-backend` (see [uq model backends](#uq-model-backends-vllm-and-api));
@@ -541,7 +600,7 @@ files per schema, and the next uq stage makes them again.
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
 the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
 group) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
-`metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.6_27b`; "-" on the generation's rows), with their per-query
+`metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.6_27b_api`; "-" on the generation's rows), with their per-query
 columns of `per_query.csv` prefixed `{run}/` and their section (update issues) titled `({run})`.
 
 | Group | Measures | Datasets |
@@ -599,11 +658,11 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
 The terminal log prints one block: one line per group of the generation, then per uq run its lines:
 
 ```
-EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.6_27b, verbalized_confidence  (n=200; scored now: generation, belief_model/qwen3.6_27b, verbalized_confidence)
+EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.6_27b_api, verbalized_confidence  (n=200; scored now: generation, belief_model/qwen3.6_27b_api, verbalized_confidence)
 retrieval    Recall@N 0.232 | Precision@N 0.063 (N 60.9)
 generation   accuracy 0.185 (37/200)
 trajectory   searches 26.6 | agent tok 551912 | forced 0
-[belief_model/qwen3.6_27b]
+[belief_model/qwen3.6_27b_api]
 uncertainty  Belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | Belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
 cost         tokens 101751 | calls 24.0 (n 100)
 belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009

@@ -292,7 +292,7 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
         if agent_tp is not None:
             tp = agent_tp if agent_tp <= budget else None
         elif gpu_gb and agent.model_gb is not None:
-            tp = fit_tp(agent, gpu_gb, max_tp=budget) if fitting_tp(agent, gpu_gb, max_tp=budget) else None
+            tp = fitting_tp(agent, gpu_gb, max_tp=budget)
         else:
             tp = fit_tp(agent, gpu_gb, max_tp=budget)
         if tp is not None:
@@ -305,9 +305,11 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
     if small is not None:
         return chosen(small)
 
-    # 4. The weights need every GPU left: the retriever on the CPU.
+    # 4. The agent on every GPU left: the retriever on the CPU.
     if retriever_gb > 0:
-        print(f"[vLLM] {agent.label}: the weights need every GPU: the retriever on the CPU")
+        cause = ("--agent-tp takes every GPU" if agent_tp is not None
+                 else "the weights need every GPU" if gpu_gb else "the GPU memory is unknown")
+        print(f"[vLLM] {agent.label}: {cause}: the retriever on the CPU")
     tp = agent_tp or fit_tp(agent, gpu_gb, max_tp=max(1, left))
     dp = agent_dp or max(1, left // tp)
     return layout((agent, tp, dp), shared=False)
@@ -367,30 +369,16 @@ def server_env(gpus: Sequence[str], extra: Optional[Dict[str, str]] = None) -> D
     env.update(extra or {})
     env["CUDA_VISIBLE_DEVICES"] = ",".join(gpus)
     env["HF_HOME"] = HF_HOME
-    # The V1 engine needs /dev/shm for multiprocessing; containers with a few
-    # GB of it crash silently.  vLLM 0.11 dropped the V0 engine, so there is
-    # nothing to fall back to: only warn.
+    # The engine needs /dev/shm for multiprocessing; containers with a few
+    # GB of it crash silently.
     try:
         shm = os.statvfs("/dev/shm")
         small_shm = shm.f_frsize * shm.f_blocks / 1024 ** 3 < 8
     except OSError:
         small_shm = False
     if small_shm:
-        if _has_v0_engine():
-            env.setdefault("VLLM_USE_V1", "0")
-            print("[vLLM] /dev/shm is under 8 GB: V1 engine off")
-        else:
-            print("[vLLM] WARNING: /dev/shm is under 8 GB; the vLLM engine may crash (enlarge it)")
+        print("[vLLM] WARNING: /dev/shm is under 8 GB; the vLLM engine may crash (enlarge it)")
     return env
-
-
-def _has_v0_engine() -> bool:
-    """True when the installed vLLM still has the V0 engine (before 0.11)."""
-    try:
-        from packaging.version import InvalidVersion, Version
-        return Version(vllm_version()) < Version("0.11")
-    except (ImportError, InvalidVersion):
-        return False
 
 
 def port_in_use(port: int) -> bool:
@@ -408,14 +396,26 @@ def served_models(api_base: str) -> List[Dict[str, Any]]:
         return []
 
 
+#: Set to 1 to use a server of the model already on its port (one you
+#: started, ``python -m reasoner_component.vllm_server serve``) instead of
+#: stopping at a taken port (:meth:`VLLMServer.start`).
+REUSE_ENV = "DRA_REUSE_VLLM"
+
+
+def reuse_allowed() -> bool:
+    """Whether ``$DRA_REUSE_VLLM`` asks to use a server already running."""
+    return os.environ.get(REUSE_ENV, "").strip() == "1"
+
+
 class VLLMServer:
     """One vLLM server process: *spec* on *gpus*, TP *tp_size* (default:
     their number), one copy per TP group of them (data parallel).
 
-    ``start`` reuses a server already on the spec's port when it serves the
-    model (with a warning: its GPUs and settings are not this run's), and
-    raises when the port is taken by anything else or when its GPUs lack the
-    free memory the server asks for.  ``stop`` leaves a reused server running.
+    ``start`` raises when the spec's port is taken (another job on the node,
+    a server left running) or when its GPUs lack the free memory the server
+    asks for.  With ``DRA_REUSE_VLLM=1`` a server of the model already on the
+    port is used instead (with a warning: its GPUs and settings are not this
+    run's).  ``stop`` leaves a reused server running.
     """
 
     def __init__(self, spec: ServerSpec, gpus: Sequence[int | str], tp_size: Optional[int] = None,
@@ -431,21 +431,27 @@ class VLLMServer:
         self.dp = max(1, len(self.gpus) // self.tp)
         self._proc: Optional[subprocess.Popen] = None
         self._log = None
+        # The process group of the server this object started (its own
+        # session: the server's PID), kept after stop; None: it started none.
+        self.group: Optional[int] = None
 
     @property
     def log_path(self) -> Path:
-        return LOG_DIR / f"vllm_{self.spec.port}.log"
+        job = os.environ.get("SLURM_JOB_ID")
+        return LOG_DIR / (f"vllm_{self.spec.port}_job{job}.log" if job else f"vllm_{self.spec.port}.log")
 
     def start(self) -> None:
         spec = self.spec
         if port_in_use(spec.port):
             names = [m.get("id") for m in served_models(spec.api_base)]
-            if spec.name not in names:
-                raise VLLMServerError(f"port {spec.port} for {spec.label} is taken by another process "
-                                      f"(serving {names or 'no vLLM model'}); free it first")
+            if not reuse_allowed() or spec.name not in names:
+                raise VLLMServerError(
+                    f"port {spec.port} for {spec.label} is taken by a process this run did not start "
+                    f"(serving {names or 'no vLLM model'}): another job on this node, or a server left running. "
+                    f"Stop it" + (f", or set {REUSE_ENV}=1 to use it" if spec.name in names else "") + ".")
             print(f"[vLLM] WARNING: {spec.label} is already served on port {spec.port} by a process this run "
-                  f"did not start (a server you started, or one left by an earlier run): using it as it is, "
-                  f"on its own GPUs and settings, and leaving it running. Stop it to get this run's layout.")
+                  f"did not start ({REUSE_ENV}=1): using it as it is, on its own GPUs and settings, and leaving "
+                  f"it running.")
             self.reused = True
             return
         if not self.gpus:
@@ -459,6 +465,7 @@ class VLLMServer:
             env=server_env(self.gpus, self.env),
             start_new_session=True,  # own process group: stop() kills vLLM's workers too
         )
+        self.group = self._proc.pid
 
     def wait_healthy(self, timeout: float = 900) -> None:
         """Wait for ``/health``; raises when the process dies or *timeout* passes."""
@@ -525,14 +532,18 @@ class VLLMServerManager:
     def __init__(self) -> None:
         self._servers: List[VLLMServer] = []
         self._hooked = False
+        # Set when a server this manager started is being stopped: a request
+        # to it may fail from then on.
+        self.stopping = threading.Event()
 
     def start(self, specs: Iterable[ServerSpec], total_gpus: int, *, agent_tp: Optional[int] = None,
               agent_dp: Optional[int] = None, retriever_gb: float = 0.0, index_gb: float = 0.0,
-              env: Optional[Dict[str, str]] = None, health_timeout: float = 900) -> Optional[GPULayout]:
+              env: Optional[Dict[str, str]] = None, wait: bool = True,
+              health_timeout: float = 900) -> Optional[GPULayout]:
         """Lay out the servers and the retriever (:func:`plan_layout`), start
-        the servers (*env*: more variables of the agent's server), wait for
-        them; return the layout (None when *specs* is empty: no server, every
-        GPU free)."""
+        the servers (*env*: more variables of the agent's server) and, with
+        *wait*, wait for them (else :meth:`wait_healthy` does); return the
+        layout (None when *specs* is empty: no server, every GPU free)."""
         specs = list(specs)
         if not specs:
             print("[vLLM] No vLLM servers needed for this configuration.")
@@ -545,16 +556,21 @@ class VLLMServerManager:
             servers.append(VLLMServer(spec, gpu_ids(range(offset, offset + tp * dp)), tp_size=tp,
                                       env=env if spec.role == "agent" else None))
             offset += tp * dp
-        self._print_plan(servers, plan, total_gpus)
+        self._print_plan(servers, plan, total_gpus, retriever_gb)
 
         self._hook_cleanup()
         for server in servers:
             server.start()
             self._servers.append(server)
-        for server in servers:
-            server.wait_healthy(health_timeout)
         plan.agent_reused = any(server.reused for server in servers if server.spec.role == "agent")
+        if wait:
+            self.wait_healthy(health_timeout)
         return plan
+
+    def wait_healthy(self, timeout: float = 900) -> None:
+        """Wait for every server of the manager (:meth:`VLLMServer.wait_healthy`)."""
+        for server in self._servers:
+            server.wait_healthy(timeout)
 
     def start_on(self, spec: ServerSpec, gpus: Sequence[str], tp: int, *,
                  health_timeout: float = 900) -> VLLMServer:
@@ -573,21 +589,23 @@ class VLLMServerManager:
     def shutdown(self) -> None:
         """Stop every server this manager started."""
         servers, self._servers = self._servers, []
+        if any(server.group is not None for server in servers):
+            self.stopping.set()
         for server in reversed(servers):
             server.stop()
 
     def release_gpus(self, ids: Sequence[str], *, timeout: float = 120) -> None:
-        """Stop the servers, kill whatever still holds the port of a server
-        this manager started (its engine processes, which can outlive it),
-        and wait until the GPUs *ids* (real ids) are free for the next stage.
-        A server it reused, or one on such a port it never started (yours,
-        another run's), is left running."""
-        ports = {s.spec.port for s in self._servers if not s.reused}
+        """Stop the servers, kill what is left of the process group of each
+        server this manager started (its engine processes, which can outlive
+        it), and wait until the GPUs *ids* (real ids) are free for the next
+        stage.  Nothing this manager did not start is killed: a server it
+        reused is left running."""
+        started = [s.group for s in self._servers if s.group is not None]
         self.shutdown()
-        for port in sorted(ports):
-            _kill_port_holders(port)
+        for group in started:
+            _kill_group_id(group)
         _free_torch_memory()
-        if ports:
+        if started:
             # Only after servers of its own: GPUs it started nothing on may
             # hold another server on purpose (the uq stage's uq model).
             _wait_for_free_gpus(list(ids), timeout=timeout)
@@ -598,21 +616,31 @@ class VLLMServerManager:
         self._hooked = True
         atexit.register(self.shutdown)
         if threading.current_thread() is threading.main_thread():
+            # SIGTERM (SLURM's end of a job: little time left) stops the
+            # servers at once, then ends the process as Ctrl-C does (the
+            # caller's stop path: ``stopping`` is set, so the generate stage
+            # saves no query its servers' stop made fail).
             def on_sigterm(signum, _frame):
                 self.shutdown()
                 raise SystemExit(128 + signum)
             signal.signal(signal.SIGTERM, on_sigterm)
 
     @staticmethod
-    def _print_plan(servers: List[VLLMServer], plan: GPULayout, total_gpus: int) -> None:
+    def _print_plan(servers: List[VLLMServer], plan: GPULayout, total_gpus: int, retriever_gb: float) -> None:
         print(f"\n{'=' * 70}\n[vLLM] GPU allocation ({total_gpus} GPUs) — vLLM {vllm_version()}\n{'=' * 70}")
         for server in servers:
             spec = server.spec
             print(f"  {spec.label}\n    model {spec.model}, port {spec.port}, GPUs {server.gpus} "
                   f"(TP={server.tp} x DP={server.dp}, gpu_memory_utilization {spec.gpu_memory_utilization})")
         gpu = plan.retriever_gpu
-        where = "the CPU" if gpu is None else f"GPU {gpu_ids([gpu])[0]}" + (
-            " (shared with the agent" + (", with its index)" if plan.index_gpu else ")") if gpu == plan.shared else "")
+        if retriever_gb <= 0:
+            where = "no GPU (no encoder)"
+        elif gpu is None:
+            where = "the CPU"
+        else:
+            where = f"GPU {gpu_ids([gpu])[0]}" + (
+                " (shared with the agent" + (", with its index)" if plan.index_gpu else ")")
+                if gpu == plan.shared else "")
         print(f"  Retriever: {where}\n{'=' * 70}\n")
 
 
@@ -620,9 +648,10 @@ class VLLMServerManager:
 def serve(spec: ServerSpec, *, health_timeout: float = 900) -> Iterator[str]:
     """Serve *spec* for the ``with`` block and yield its API base.
 
-    A server already on the spec's port that serves the model is used and left
-    running.  Otherwise one starts on the first visible GPUs (TP fitted to
-    them) and stops when the block ends, also on an error.
+    One starts on the first visible GPUs (TP fitted to them) and stops when
+    the block ends, also on an error.  A taken port stops it, unless
+    ``DRA_REUSE_VLLM=1`` asks to use the server of the model found there (left
+    running; :meth:`VLLMServer.start`).
     """
     gpus: List[str] = []
     if not port_in_use(spec.port):
@@ -639,28 +668,18 @@ def serve(spec: ServerSpec, *, health_timeout: float = 900) -> Iterator[str]:
         server.stop()
 
 
-def _kill_port_holders(port: int) -> None:
-    """SIGKILL the process group of every process on *port*: a vLLM server's
-    engine and workers are children in its group and hold the GPU memory, so
-    killing only the API process leaves them running.  This process's own
-    group is spared (only its PID is not on a server port)."""
-    try:
-        out = subprocess.run(["fuser", "-n", "tcp", str(port)], capture_output=True, text=True, timeout=5).stdout
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+def _kill_group_id(group: int) -> None:
+    """SIGKILL what is left of the process group *group* of a server this
+    process started (its own session): a vLLM server's engine and workers
+    are in its group and hold the GPU memory, and can outlive the API
+    process.  This process's own group is never *group* (start_new_session)."""
+    if group == os.getpgrp():
         return
-    own_group = os.getpgrp()
-    for pid in out.split():
-        try:
-            pid = int(pid)
-            group = os.getpgid(pid)
-            if group != own_group:
-                os.killpg(group, signal.SIGKILL)
-                print(f"[vLLM] Killed process group {group} (PID {pid} still on port {port})")
-            elif pid != os.getpid():
-                os.kill(pid, signal.SIGKILL)
-                print(f"[vLLM] Killed PID {pid} still on port {port}")
-        except (ProcessLookupError, PermissionError, ValueError):
-            pass
+    try:
+        os.killpg(group, signal.SIGKILL)
+        print(f"[vLLM] Killed the rest of process group {group}")
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def gpu_memory(ids: Sequence[str]) -> List[Tuple[int, int]]:

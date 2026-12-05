@@ -25,8 +25,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import openai
 
-from .base_agent import BasicAgent
+from .base_agent import BasicAgent, RetrievalFailed
+from .chat_tool_agent import is_context_length_error
 from deep_research_agents.prompts.answer_prompts import (
     CPM_EXPLORE_FORMAT,
     FINAL_ANSWER_INSTRUCTION,
@@ -187,7 +189,6 @@ class CPMExplore(BasicAgent):
             api_base=self.model_url,
             api_key=self._api_key,
             max_output_tokens=max_output_tokens,
-            reasoning_effort=None,
             system_prompt=self._build_system_prompt(),
             format_instructions=CPM_EXPLORE_FORMAT,
         )
@@ -419,8 +420,12 @@ class CPMExplore(BasicAgent):
 
             try:
                 completion = client.chat.completions.create(**create_kwargs)
-            except Exception as e:
-                logger.warning(f"Iteration {iteration} API error: {e}")
+            except openai.APIStatusError as e:
+                # Only a full context forces the answer; any other error
+                # propagates, so the query stays unfinished (run again on resume).
+                if not is_context_length_error(e):
+                    raise
+                logger.warning(f"Iteration {iteration}: the context is full: {e}")
                 self._print("Context limit hit, forcing final answer in conversation")
                 self._swap_system_prompt_no_tools(messages)
                 forced_text = self._force_answer_chat_in_conversation(messages)
@@ -595,16 +600,19 @@ class CPMExplore(BasicAgent):
                         self._notify_progress("search", iteration)
                         self._vprint(iteration, "search", search_query, sub_iter=sub_iter)
 
-                        if self.search_tool is not None:
-                            docs = self.search_tool.execute(
-                                search_query,
-                                original_query=query,
-                                reasoning=current_thinking,
-                            )
-                        else:
-                            docs = self.retrieve_documents(
-                                search_query, original_query=query,
-                            )
+                        try:
+                            if self.search_tool is not None:
+                                docs = self.search_tool.execute(
+                                    search_query,
+                                    original_query=query,
+                                    reasoning=current_thinking,
+                                )
+                            else:
+                                docs = self.retrieve_documents(
+                                    search_query, original_query=query,
+                                )
+                        except Exception as e:  # noqa: BLE001 - the query fails, below
+                            raise RetrievalFailed(f"search {search_query!r} failed: {e}") from e
                         result_text = self._format_search_results(docs)
                         self._vprint_docs(iteration, docs[:self.seen_top_k], sub_iter=sub_iter)
 
@@ -638,6 +646,8 @@ class CPMExplore(BasicAgent):
                         _iter_subqueries.append(search_query)
                         _iter_seen_docs.extend(docs[:self.seen_top_k])
 
+                except RetrievalFailed:
+                    raise
                 except Exception as e:
                     error_msg = f"Error executing {tname}: {e}"
                     logger.warning(error_msg)

@@ -39,20 +39,30 @@ class AgentEndpoint:
         backend: ``vllm`` or ``api`` (``--agent-backend``).
         base_url: The OpenAI-compatible API.
         model: The model id the host serves.
+        timeout: Seconds per request (the run's ``request_timeout``).
         api_key: The key (``EMPTY`` for a local server).
         provider: OpenRouter's host pin (``api`` only).
         top_logprobs: Logprobs of this many most likely tokens per generated
             token (``vllm`` only; 0: none).
         dp_rank: The copy of a data-parallel vLLM server that serves every
             request of this endpoint (None: the server picks).
+        max_model_len: The model's context window (prompt and output
+            tokens), the agent server's ``max_model_len`` in the registry,
+            the same on both backends; None: not known (no cap per call).
+        max_retries: Retries of the OpenAI client on a timeout, a lost
+            connection, a rate limit or a server error, before the error
+            reaches the agent.
     """
     backend: str
     base_url: str
     model: str
+    timeout: float
     api_key: str = "EMPTY"
     provider: Optional[Dict[str, Any]] = None
     top_logprobs: int = 0
     dp_rank: Optional[int] = None
+    max_model_len: Optional[int] = None
+    max_retries: int = 2
 
     def __post_init__(self) -> None:
         if self.backend not in BACKENDS:
@@ -136,8 +146,8 @@ class CallLogprobs:
     ``token_ids``: (n,) int32; ``logprobs``: (n,) float32, of the generated
     token; ``top_logprobs``: (n, k) float16, the k most likely tokens'
     (padded with -inf); ``kind``: ``turn`` (an iteration of the loop) or
-    ``force`` (a forced final answer); ``iteration``: the loop iteration
-    (None for a forced answer after the loop)."""
+    ``force`` (a forced final answer); ``iteration``: the loop iteration of
+    a turn (None for every forced answer)."""
     token_ids: np.ndarray
     logprobs: np.ndarray
     top_logprobs: np.ndarray

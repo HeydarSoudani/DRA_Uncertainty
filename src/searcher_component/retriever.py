@@ -33,7 +33,7 @@ from sentence_transformers import CrossEncoder
 
 from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
 from indexing_corpus_dataset.shared.layout import index_path
-from searcher_component.shared.batched_search import BatchedIndexSearch
+from searcher_component.shared.batched_search import MAX_BATCH, BatchedIndexSearch, BatchThread
 from searcher_component.shared.pooling import pooling
 
 # pyserini boots the JVM at import time, so this import is the single point
@@ -506,7 +506,7 @@ class _SPLADEQueryEncoderForImpact:
         self.model = AutoModelForMaskedLM.from_pretrained(model_path)
         self.model.eval()
         self.model = self.model.to(device)
-        if use_fp16:
+        if use_fp16 and torch.device(device).type == "cuda":
             self.model = self.model.half()
 
     @torch.no_grad()
@@ -542,7 +542,7 @@ class SPLADERetriever(BaseRetriever):
     """SPLADE retriever using Pyserini impact index with LuceneImpactSearcher."""
     def __init__(self, config):
         super().__init__(config)
-        device = getattr(config, 'device', torch.device('cuda' if torch.cuda.is_available() else 'cpu'))
+        device = config.device or get_device()
         splade_max_length = getattr(config, 'splade_max_length', 256)
         use_fp16 = getattr(config, 'retrieval_use_fp16', False)
         query_encoder = _SPLADEQueryEncoderForImpact(
@@ -555,7 +555,6 @@ class SPLADERetriever(BaseRetriever):
         # SPLADE impact index stores docs with empty 'contents'; LuceneImpactSearcher returns
         # external docids (strings). Pyserini's doc() expects internal Lucene docid, so we
         # always resolve hits via corpus + id2idx instead of reading from index.
-        self.contain_doc = False
         self._corpus_id2idx = None
         self.corpus = load_corpus(self.corpus_path)
         self._build_corpus_id2idx()
@@ -568,13 +567,7 @@ class SPLADERetriever(BaseRetriever):
             self.corpus, self.corpus_path, desc="Corpus id mapping (SPLADE retriever)"
         )
 
-    def _check_contain_doc(self):
-        try:
-            return self.searcher.doc(0).raw() is not None
-        except Exception:
-            return False
-
-    def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None):
+    def _search(self, query: str, num: int = None, return_score: bool = False):
         if num is None:
             num = self.topk
         hits = self.searcher.search(query, k=num)
@@ -585,29 +578,8 @@ class SPLADERetriever(BaseRetriever):
             warnings.warn('Not enough documents retrieved!')
         else:
             hits = hits[:num]
-        if self.contain_doc:
-            raw_docs = [
-                json.loads(self.searcher.doc(hit.docid).raw())
-                for hit in hits
-            ]
-            results = []
-            for raw_doc in raw_docs:
-                content = raw_doc.get('contents', '')
-                result = {
-                    'title': content.split("\n")[0].strip("\"") if content else '',
-                    'text': "\n".join(content.split("\n")[1:]) if content else '',
-                    'contents': content
-                }
-                if 'id' in raw_doc:
-                    result['id'] = raw_doc['id']
-                elif 'doc_id' in raw_doc:
-                    result['doc_id'] = raw_doc['doc_id']
-                elif 'passage_id' in raw_doc:
-                    result['passage_id'] = raw_doc['passage_id']
-                results.append(result)
-        else:
-            # LuceneImpactSearcher returns external docids (strings); need id2idx for lookup
-            results = load_docs(self.corpus, [hit.docid for hit in hits], id2idx=self._corpus_id2idx)
+        # LuceneImpactSearcher returns external docids (strings); need id2idx for lookup
+        results = load_docs(self.corpus, [hit.docid for hit in hits], id2idx=self._corpus_id2idx)
         # Attach retriever score and rank to each doc
         for rank, (doc, score) in enumerate(zip(results, scores), 1):
             if isinstance(doc, dict):
@@ -707,28 +679,26 @@ class RerankRetriever(BaseRetriever):
 
         return (results, scores) if return_score else results
 
-def _attach_embeddings(index, idxs: list, results: list) -> None:
-    """Reconstruct doc embeddings from a FAISS Flat index and attach to result dicts.
+class _BatchedQueryEncoder(BatchThread):
+    """``Encoder.encode`` for one query at a time, safe in several threads;
+    the queries waiting together are encoded in one forward pass, on one
+    thread (``batched_search``).  A query's embedding in a padded batch is
+    its embedding alone (qwen3_emb_4b, left padding, fp32 on the CPU: cosine
+    1.0, at most 2.5e-7 apart, measured 2026-12-05)."""
 
-    Each result dict gets an ``'_emb'`` key with shape ``(1, dim)`` so it can be
-    passed directly to sklearn's ``cosine_similarity``.  Silently skipped for GPU
-    indices or non-Flat index types that don't support ``reconstruct_batch``.
-    """
-    if not results:
-        return
-    try:
-        doc_embs = index.reconstruct_batch(np.array(idxs, dtype=np.int64))
-        for doc, emb in zip(results, doc_embs):
-            if isinstance(doc, dict):
-                doc["_emb"] = emb.reshape(1, -1)
-    except Exception:
-        pass  # GPU index or compressed index: reconstruct not available
+    def __init__(self, encoder: Encoder, max_batch: int) -> None:
+        super().__init__("query-encode", max_batch)
+        self.encoder = encoder
+
+    def _run(self, queries: List[str]) -> List[np.ndarray]:
+        embs = self.encoder.encode(queries)
+        return [embs[i:i + 1] for i in range(len(queries))]
 
 
 class DenseRetriever(BaseRetriever):
-    # Thread-safe: the encoder under a lock (one query at a time, as alone),
-    # the index searched in batches (BatchedIndexSearch), by FAISS on the CPU
-    # or on the GPU (GpuFlatIndex, config.faiss_gpu).
+    # Thread-safe: the queries encoded in batches (_BatchedQueryEncoder),
+    # then the index searched in batches (BatchedIndexSearch), by FAISS on
+    # the CPU or on the GPU (GpuFlatIndex, config.faiss_gpu).
     concurrent_search = True
 
     def __init__(self, config):
@@ -747,22 +717,21 @@ class DenseRetriever(BaseRetriever):
         if self.index.ntotal != n_rows:
             raise SystemExit(f"{self.index_path}: {self.index.ntotal:,} rows, its corpus {self.corpus_path} "
                              f"{n_rows:,}; build the index again")
-        # The index's vectors on the GPU when the run gives it room
+        # The index's vectors on the encoder's GPU when the run gives it room
         # (config.faiss_gpu: pipeline.resources.plan_generate), searched
-        # exactly in fp32 (GpuFlatIndex); else FAISS on the CPU.  self.index
-        # stays the CPU index (embeddings are reconstructed from it).
-        searched = self.index
+        # exactly in fp32 (GpuFlatIndex); else FAISS on the CPU.
+        self.device = get_device()
+        searched, max_batch = self.index, MAX_BATCH
         threads = None if config.faiss_gpu else getattr(config, "faiss_threads", None)
         if threads:
             print(f"  FAISS on the CPU, {threads} OpenMP threads")
         if config.faiss_gpu:
-            if not torch.cuda.is_available():
+            if self.device.type != "cuda":
                 raise SystemExit("faiss_gpu is set but no CUDA GPU is visible")
-            from searcher_component.shared.gpu_flat_index import GpuFlatIndex
-            searched = GpuFlatIndex(self.index, device="cuda")
+            from searcher_component.shared import gpu_flat_index
+            searched = gpu_flat_index.GpuFlatIndex(self.index, device=self.device)
+            max_batch = gpu_flat_index.MAX_BATCH
 
-        # Get device for encoder
-        self.device = get_device()
         self.encoder = Encoder(
             model_name = config.retriever_name,
             model_path = self.retrieval_model_path,
@@ -772,20 +741,18 @@ class DenseRetriever(BaseRetriever):
             device = self.device
         )
         self.topk = config.retrieval_topk
-        self._encode_lock = threading.Lock()
-        self._index_search = BatchedIndexSearch(searched, threads=int(threads) if threads else None)
+        self._query_encode = _BatchedQueryEncoder(self.encoder, max_batch)
+        self._index_search = BatchedIndexSearch(searched, max_batch=max_batch,
+                                                threads=int(threads) if threads else None)
 
     def _search(self, query: str, num: int = None, return_score: bool = False):
         if num is None:
             num = self.topk
-        with self._encode_lock:
-            query_emb = self.encoder.encode(query)
-        scores, idxs = self._index_search.search(query_emb, num)
+        scores, idxs = self._index_search.search(self._query_encode.submit(query), num)
         idxs = idxs[0].tolist()
         scores = scores[0].tolist()
 
         results = self.corpus.rows(idxs)
-        _attach_embeddings(self.index, idxs, results)
         # Attach retriever score and rank to each doc
         for rank, (doc, score) in enumerate(zip(results, scores), 1):
             if isinstance(doc, dict):

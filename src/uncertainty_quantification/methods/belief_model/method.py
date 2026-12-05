@@ -152,7 +152,8 @@ class BeliefModelUQ(UQMethod):
         check version are made again."""
         from indexing_corpus_dataset.shared.layout import effective_belief_source
 
-        from . import belief_provider_pin, gold_producer
+        from ...shared.uq_llm import precision_pin
+        from . import gold_producer
         options = self.ctx.options
         return {
             **super().settings(),
@@ -160,7 +161,7 @@ class BeliefModelUQ(UQMethod):
             "belief_source": options["belief_source"],
             "belief_source_effective": effective_belief_source(options["belief_source"], self.ctx.dataset),
             "max_passage_tokens": self.max_passage_tokens(),
-            "openrouter_provider": belief_provider_pin(self.ctx.uq_model or ""),
+            "openrouter_provider": precision_pin(self.ctx.uq_model or ""),
             "gold_producer": gold_producer(self.ctx.dataset, options["belief_source"]),
         }
 

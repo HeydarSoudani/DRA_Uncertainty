@@ -38,9 +38,10 @@ class VerbalLocalStep(LocalStep):
         check_api_key(uq_model, f"--step-u {cls.name}")
 
     def settings(self) -> Dict[str, Any]:
-        from uncertainty_quantification.shared.baseline import TEMPERATURE, provider_pin
+        from uncertainty_quantification.shared.baseline import TEMPERATURE
+        from uncertainty_quantification.shared.uq_llm import precision_pin
         return {**super().settings(), "call_llm": self.uq_model,
-                "openrouter_provider": provider_pin(self.uq_model or ""), "temperature": TEMPERATURE,
+                "openrouter_provider": precision_pin(self.uq_model or ""), "temperature": TEMPERATURE,
                 "thinking": False}
 
     def new_scorer(self) -> "VerbalLocalScorer":

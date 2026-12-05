@@ -16,6 +16,7 @@ import time
 from typing import Any, Dict, List, Optional, Union
 
 from reasoner_component import get_openai_client
+from reasoner_component.vllm_server.registry import require_spec
 from rank_llm.data import Candidate, Query, Request, Result
 
 from .prompts import get_template
@@ -35,8 +36,9 @@ class ListwiseVLLMReranker:
     model_name : str
         Model identifier sent to the API
         (e.g. ``"castorini/rank_zephyr_7b_v1_full"``).
-    api_url : str
-        Base URL of the vLLM OpenAI-compatible server.
+    api_url : str, optional
+        Base URL of the vLLM OpenAI-compatible server (None: its model's
+        registry address, ``reasoner_component.vllm_server.registry``).
     api_key : str
         API key (``"EMPTY"`` for a local vLLM server).
     template : str or PromptTemplate
@@ -65,7 +67,7 @@ class ListwiseVLLMReranker:
         Seconds to wait between retries.
     """
 
-    def __init__( self, model_name: str, api_url: str = "http://localhost:8000/v1", api_key: str = "EMPTY", template: Union[str, PromptTemplate] = "rankzephyr", window_size: int = 20, stride: int = 10, use_sliding_window: bool = True, max_passage_words: int = 300, top_k: int = 100, max_tokens: int = 200, temperature: float = 0.0, enable_thinking: bool = False, max_retries: int = 3, retry_delay: float = 1.0, api_version: Optional[str] = None, ) -> None:
+    def __init__( self, model_name: str, api_url: Optional[str] = None, api_key: str = "EMPTY", template: Union[str, PromptTemplate] = "rankzephyr", window_size: int = 20, stride: int = 10, use_sliding_window: bool = True, max_passage_words: int = 300, top_k: int = 100, max_tokens: int = 200, temperature: float = 0.0, enable_thinking: bool = False, max_retries: int = 3, retry_delay: float = 1.0, api_version: Optional[str] = None, ) -> None:
         self.model_name = model_name
         self.window_size = window_size
         self.stride = stride
@@ -86,6 +88,7 @@ class ListwiseVLLMReranker:
 
         # get_openai_client returns an AzureOpenAI client for Azure endpoints,
         # else a plain OpenAI client pointed at the vLLM server.
+        api_url = api_url or require_spec(model_name).api_base
         is_azure = ".openai.azure.com" in api_url
         if is_azure:
             # Azure deployments use the model name without the "azure/" prefix
@@ -273,7 +276,7 @@ class ListwiseVLLMReranker:
 # ----------------------------------------------------------------------
 
 
-def setup_listwise_vllm_reranker( model_name: str, api_url: str = "http://localhost:8000/v1", api_key: str = "EMPTY", template: str = "rankzephyr", top_k: int = 100, window_size: int = 20, stride: int = 10, use_sliding_window: bool = True, max_passage_words: int = 300, max_tokens: int = 200, temperature: float = 0.0, enable_thinking: bool = False, max_retries: int = 3, api_version: Optional[str] = None, ) -> ListwiseVLLMReranker:
+def setup_listwise_vllm_reranker( model_name: str, api_url: Optional[str] = None, api_key: str = "EMPTY", template: str = "rankzephyr", top_k: int = 100, window_size: int = 20, stride: int = 10, use_sliding_window: bool = True, max_passage_words: int = 300, max_tokens: int = 200, temperature: float = 0.0, enable_thinking: bool = False, max_retries: int = 3, api_version: Optional[str] = None, ) -> ListwiseVLLMReranker:
     """Create a :class:`ListwiseVLLMReranker` with sensible defaults."""
     return ListwiseVLLMReranker(
         model_name=model_name,

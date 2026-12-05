@@ -120,6 +120,7 @@ ENV/
 /data/
 /data_raw/
 archive/
+run_outputs_api_archive/
 run_outputs/
 script_logging/
 papers/

@@ -30,7 +30,13 @@ index, rerankers, ``top_k`` and ``seen_top_k``).
   random draws come from a generator seeded per query (:data:`SEED`, R2C's
   ``--seed`` default, and the query id), so a rerun draws the same.
 * The samples of a query run in parallel (one agent each); the queries in
-  ``--workers`` threads, as every uq method's.
+  ``--workers`` threads, as every uq method's.  With ``--workers`` 0 (auto)
+  the threads are the generate stage's auto threads of this layout
+  (``pipeline.resources.auto_workers``: scaled by the KV cache of each copy
+  of the agent's vLLM server this method started; 16 for an API agent or a
+  reused server) divided by N, at least 1
+  (:meth:`ResamplingMethod.auto_workers`), so as many agents run at once
+  as in the generate stage.
 * The agent's runs, the R2C helper calls and the equivalence judge all
   count in ``meta["tokens"]`` (the cost group), with the agent's and the
   uq model's apart (``agent_tokens``, ``uq_tokens``).
@@ -69,7 +75,8 @@ agents answer in a forced call otherwise) or a judge reply that is neither
 past the uq model's window (R2C's ``av`` summarizes every document of the
 trajectory) is saved with ``error`` and no confidence, as the baselines
 save theirs.  Before anything is saved, the method stops when the run's
-agent cannot be run again here: not one of :data:`AGENTS`; an ``api`` run
+agent cannot be run again here (checked when the method has queries to
+run, as its server starts): not one of :data:`AGENTS`; an ``api`` run
 resolved now to another model than the run's (the OpenRouter registry) or
 without ``OPENROUTER_API_KEY``; a ``vllm`` run without the agent's server
 spec or without a GPU.
@@ -197,8 +204,6 @@ class ResamplingMethod(TrajectoryBaseline):
 
     tasks = ("qa",)
     reads_documents = True
-    # The run's retriever on a GPU of the job, and on a vllm run its agent's server.
-    local_gpu = True
     runs_agent = True
     n_samples: int = N_SAMPLES
 
@@ -209,10 +214,14 @@ class ResamplingMethod(TrajectoryBaseline):
         #: The copies of the agent's data-parallel vLLM server ``serve``
         #: started (0: none, an API run); the agents are spread over them.
         self.agent_copies = 0
+        #: The generate stage's auto threads of ``serve``'s layout, and how
+        #: they were chosen (``pipeline.resources.auto_workers``).
+        self._agent_auto: Tuple[int, str] = (0, "")
+        #: Set once ``serve``'s vLLM servers are being stopped (SIGTERM): a
+        #: query ending then is not saved (``pipeline.uq_stage``).
+        self.servers_stopping: Optional[threading.Event] = None
         self._agent_count = itertools.count()
         self._agent_count_lock = threading.Lock()
-        # Before the uq stage saves the method's settings or removes its files.
-        self._check_agent()
         if not self.ctx.index_dir:
             raise SystemExit(f"{self.name} searches again: the run's index directory is not known (--index-dir)")
 
@@ -246,7 +255,9 @@ class ResamplingMethod(TrajectoryBaseline):
             if count_gpus() == 0:
                 raise SystemExit(f"{self.name} runs the run's agent again on its vLLM server: no GPU is visible "
                                  "(run the uq stage of a vllm run in a GPU job: scripts/run_dra_inference.sh)")
-            then, now = self.ctx.run_config.get("environment") or {}, self._environment_now()
+            from pipeline.run_config import run_environment
+            then = self.ctx.run_config.get("environment") or {}
+            now = run_environment(agent["model"], agent["llm_model"], "vllm")
             changed = sorted(k for k in ("packages", "agent_server", "weights_revision")
                              if then.get(k) != now.get(k))
             if changed:
@@ -267,9 +278,9 @@ class ResamplingMethod(TrajectoryBaseline):
 
     def _server_model(self) -> str:
         """The model id of the agent's vLLM server (the oss agent serves
-        ``openai/<llm_model>``: ``reasoner_component.run_servers``)."""
-        llm_model = self._agent_section().get("llm_model", "")
-        return f"openai/{llm_model}" if self._internal_agent() == "oss" else llm_model
+        ``openai/<llm_model>``: ``utils.models.agent_server_model``)."""
+        from utils.models import agent_server_model
+        return agent_server_model(self._internal_agent(), self._agent_section().get("llm_model", ""))
 
     def next_rank(self) -> Optional[int]:
         """The copy of the agent's data-parallel vLLM server for the next
@@ -293,7 +304,7 @@ class ResamplingMethod(TrajectoryBaseline):
             max_output_tokens_total=agent["max_output_tokens_total"], temperature=agent["temperature"],
             max_extend_steps=agent.get("max_extend_steps", 5), max_retries=agent.get("max_retries", 3),
             hard_mode=agent.get("hard_mode", True), max_passage_tokens=agent["max_passage_tokens"],
-            dp_rank=dp_rank,
+            dp_rank=dp_rank, logprobs=False,
         )
 
     def search(self, query: str, question: str, reasoning: Optional[str]) -> List[Dict[str, Any]]:
@@ -302,18 +313,52 @@ class ResamplingMethod(TrajectoryBaseline):
         docs = self.search_tool.execute(query, original_query=question, reasoning=reasoning or None)
         return list(docs[: self._searcher_section()["seen_top_k"]])
 
+    def faiss_device(self) -> str:
+        """Where the resampled searches put a flat index: ``cpu`` when every
+        generate session of the run asked for it (``run_config.json``'s
+        ``generate_sessions``: their ``faiss_device``; a session of an older
+        run without it, where it searched: ``faiss``), else ``auto``."""
+        from pipeline.run_config import GENERATE_SESSIONS_KEY
+        sessions = self.ctx.run_config.get(GENERATE_SESSIONS_KEY) or []
+        asked = [s.get("faiss_device") or ("cpu" if s.get("faiss") == "cpu" else "auto") for s in sessions]
+        return "cpu" if asked and all(a == "cpu" for a in asked) else "auto"
+
+    def local_gpu_gb(self) -> float:
+        """The run's retriever's encoder and the rerankers that run in this
+        process (``pipeline.resources.in_process_models``), on a GPU of the
+        job beside the uq model's server (an API run; a vllm run's agent
+        server and retriever get GPUs of their own)."""
+        from pipeline.resources import in_process_models
+        searcher = self._searcher_section()
+        args = SimpleNamespace(retriever=searcher.get("retriever_name"),
+                               post_retrieval_reranker=searcher.get("post_retrieval_reranker_name", "null"),
+                               post_fusion_reranker=searcher.get("post_fusion_reranker_name", "null"))
+        return float(sum(gb for _name, gb in in_process_models(args)))
+
+    def auto_workers(self) -> Tuple[int, str]:
+        """The queries run at once with ``--workers`` 0 (inside ``serve``)
+        and how they were chosen: each runs :attr:`n_samples` agents at
+        once, so the generate stage's auto threads of ``serve``'s layout
+        (``pipeline.resources.auto_workers``: KV-scaled per copy of the
+        agent's server this method started; ``API_AUTO_WORKERS`` for an API
+        agent or a reused server) divided by them, at least 1."""
+        agents, note = self._agent_auto
+        return max(1, agents // self.n_samples), f"{agents} agents at once ({note}) / {self.n_samples} per query"
+
     @contextlib.contextmanager
     def serve(self) -> Iterator[None]:
         """The run's search tool (its retriever loaded once, shared by every
         thread) and, for a ``vllm`` run, the agent's server: the GPUs laid
         out as in the generate stage (``pipeline.resources.plan_gpus``) on
         those the uq model's server left (``UQContext.gpu_ids``), released
-        at the end."""
+        at the end.  Stops first when the run's agent cannot run here
+        (module docstring)."""
         from pipeline.factories import build_rerankers, build_search_tool, setup_retriever_from_args
-        from pipeline.resources import offload_retriever, plan_gpus, release_gpus
+        from pipeline.resources import offload_reranker, offload_retriever, plan_gpus, release_gpus
         from pipeline.run_plan import check_search_inputs
         from reasoner_component.vllm_server import VLLMServerManager
 
+        self._check_agent()
         agent, searcher = self._agent_section(), self._searcher_section()
         retriever_name = searcher["retriever_name"]
         check_search_inputs(self.ctx.dataset, self.ctx.split, self.ctx.corpus_path, self.ctx.index_dir, retriever_name)
@@ -322,19 +367,26 @@ class ResamplingMethod(TrajectoryBaseline):
             gpu_ids=self.ctx.gpu_ids, agent_model=self._internal_agent(), agent_model_cli=agent["model"],
             agent_backend=agent["backend"], llm_model=agent["llm_model"], agent_tp=None, agent_dp=None,
             retriever=retriever_name, index_dir=self.ctx.index_dir, corpus_path=self.ctx.corpus_path,
-            top_k=searcher["top_k"], dataset=self.ctx.dataset, faiss_device="auto",
+            top_k=searcher["top_k"], dataset=self.ctx.dataset, faiss_device=self.faiss_device(),
             post_retrieval_reranker=searcher["post_retrieval_reranker_name"],
             post_fusion_reranker=searcher["post_fusion_reranker_name"])
         manager = VLLMServerManager()
+
+        def load_models():
+            # While the agent's server starts (plan_gpus), on the GPU it planned.
+            return (setup_retriever_from_args(args),
+                    *build_rerankers(searcher["post_retrieval_reranker_name"],
+                                     searcher["post_fusion_reranker_name"], searcher["rerank_top_k"]))
+
         # The gpt-oss prompt states the run's date on vLLM (run_config's agent section).
-        gpus = plan_gpus(args, manager, agent.get("prompt_date"))
+        gpus = plan_gpus(args, manager, agent.get("prompt_date"), load_models)
+        retriever, post_retrieval, post_fusion = gpus.models
+        gpus.models = None
         self.agent_copies = gpus.agent_copies
-        retriever = tool = None
+        self._agent_auto = (gpus.auto_workers, gpus.auto_note)
+        self.servers_stopping = manager.stopping
+        tool = None
         try:
-            retriever = setup_retriever_from_args(args)
-            post_retrieval, post_fusion = build_rerankers(searcher["post_retrieval_reranker_name"],
-                                                          searcher["post_fusion_reranker_name"],
-                                                          searcher["rerank_top_k"])
             tool = build_search_tool(retriever, post_retrieval_reranker=post_retrieval,
                                      post_fusion_reranker=post_fusion, rerank_top_k=searcher["rerank_top_k"],
                                      retrieval_input=searcher["retrieval_input"],
@@ -347,36 +399,46 @@ class ResamplingMethod(TrajectoryBaseline):
         finally:
             self.search_tool = None
             offload_retriever(retriever)
-            del tool, retriever
+            offload_reranker(post_retrieval)
+            offload_reranker(post_fusion)
+            del tool, retriever, post_retrieval, post_fusion
             release_gpus(manager, gpus.gpu_ids, gpus.visible_before)
-            manager.shutdown()
             self.agent_copies = 0
+            self._agent_auto = (0, "")
+            self.servers_stopping = None
 
     def settings(self) -> Dict[str, Any]:
         """The baseline settings, N, the seed, the equivalence prompt's
         hash, and the run's agent and searcher the samples are drawn with
-        (with the index searched, by its file name: its folder may move)."""
+        (with the index searched, by its file name: its folder may move;
+        the agent's OpenRouter hosts as ``build_agent`` pins them now)."""
         from indexing_corpus_dataset.shared.layout import index_path
+        from utils.models import AGENT_OPENROUTER_PROVIDER
         agent, searcher = self._agent_section(), self._searcher_section()
+        pin = AGENT_OPENROUTER_PROVIDER.get(self._internal_agent())
         keys = ("model", "backend", "openrouter_slug", "llm_model", "temperature", "max_iteration",
                 "max_passage_tokens", "max_output_tokens_total")
         return {**super().settings(), "n_samples": self.n_samples, "seed": SEED,
                 "equivalence_prompt_hash": prompt_hash(EQUIVALENCE_PROMPT_DIR),
                 "agent": {k: agent.get(k) for k in keys}, "searcher": dict(searcher),
                 "index": index_path(searcher["retriever_name"], self.ctx.index_dir, self.ctx.corpus_path).name,
-                "agent_openrouter_provider": self.ctx.run_config.get("openrouter_provider"),
+                "agent_openrouter_provider": dict(pin) if agent.get("backend") == "api" and pin else None,
                 # A vllm run's samples come from this call's server: its
                 # software and settings (a change runs the method again).
                 "agent_environment": self._environment_now()}
 
     def _environment_now(self) -> Optional[Dict[str, Any]]:
         """The environment the samples of a ``vllm`` run are drawn in
-        (``pipeline.run_config.run_environment``); None for an API run."""
+        (``pipeline.run_config.run_environment``), without the weights'
+        revision (None before their download, a local path on another
+        machine: not a change of the samples); None for an API run."""
         agent = self._agent_section()
         if agent.get("backend") != "vllm":
             return None
         from pipeline.run_config import run_environment
-        return run_environment(agent["model"], agent["llm_model"], "vllm")
+        environment = run_environment(agent["model"], agent["llm_model"], "vllm")
+        environment.pop("weights_revision", None)
+        return environment
 
     @abstractmethod
     def plan_samples(self, given: SampleInput) -> Tuple[List[SamplePlan], Optional[str]]:

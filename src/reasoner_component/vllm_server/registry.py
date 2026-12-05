@@ -23,15 +23,52 @@ LOG_DIR = Path(os.environ.get("DRA_VLLM_LOG_DIR", "/tmp/vllm_server_logs"))
 # Pre-staged weights (for offline nodes): ``<DRA_MODELS_DIR>/<org>--<model>/``.
 MODELS_DIR = Path(os.environ.get("DRA_MODELS_DIR", "/projects/0/prjs0834/heydars/DRA_training/models"))
 
-# One port per role.  The uq port stays outside sshd's X11 forwarding range
-# (6000 + display number, taken on login nodes) and apart from the agent's:
-# the uq stage starts its own server (the uq model, one per stage), also
-# beside an agent server (the sampling methods run the agent again).
-AGENT_PORT = 6008
-JUDGE_PORT = 6009
-UQ_PORT = 7010
-RERANKER_PORT = 8000
-RANK_R1_PORT = 8001
+# One port per server: per role (agent, judge, uq: the uq stage starts its
+# own server, also beside an agent server for the sampling methods) and per
+# reranker model (two rerankers of a run each get their own).
+#
+# In a SLURM job the ports are a block of the job's own (:func:`job_port`),
+# the same in every process of the job (both stages of ``--stage all``, a
+# server started by hand with ``python -m reasoner_component.vllm_server
+# serve``): two jobs on one node never share a server, nor its log.  The
+# block lies in 20000-32767, above sshd's X11 forwarding range (6000-6063)
+# and below Linux's ephemeral ports (32768 and up).  Without SLURM, the fixed
+# ports (``_FIXED_PORTS``).  A port already taken is an error
+# (``process.VLLMServer.start``), unless ``DRA_REUSE_VLLM=1`` asks to use the
+# server of this model found there.
+_JOB_PORT_FIRST = 20000
+_JOB_PORT_END = 32768
+PORT_BLOCK = 16
+
+#: Each server's offset in the job's block and its fixed port without SLURM.
+_FIXED_PORTS: Dict[str, Tuple[int, int]] = {
+    "agent": (0, 6008),
+    "judge": (1, 6009),
+    "uq": (2, 7010),
+    "jhu-clsp/rank1-7b": (3, 8000),
+    "rank-r1": (4, 8001),
+    "castorini/rank_zephyr_7b_v1_full": (5, 8002),
+    "Qwen/Qwen3-8B": (6, 8003),
+    "Qwen/Qwen3-Reranker-0.6B": (7, 8004),
+    "Qwen/Qwen3-Reranker-4B": (8, 8005),
+    "Qwen/Qwen3-Reranker-8B": (9, 8006),
+}
+
+
+def job_port(key: str) -> int:
+    """The port of the server *key* (a role, or a reranker's model name):
+    in its SLURM job's block (``$SLURM_JOB_ID``), else its fixed port."""
+    offset, fixed = _FIXED_PORTS[key]
+    job = os.environ.get("SLURM_JOB_ID", "")
+    if not job.isdigit():
+        return fixed
+    blocks = (_JOB_PORT_END - _JOB_PORT_FIRST) // PORT_BLOCK
+    return _JOB_PORT_FIRST + (int(job) % blocks) * PORT_BLOCK + offset
+
+
+AGENT_PORT = job_port("agent")
+JUDGE_PORT = job_port("judge")
+UQ_PORT = job_port("uq")
 
 
 def local_api_base(port: int) -> str:
@@ -85,11 +122,18 @@ class ServerSpec:
 
 
 def _agent(model: str, label: str, **kw) -> ServerSpec:
-    return ServerSpec(model=model, port=AGENT_PORT, role="agent", label=label, **kw)
+    """An agent's server.  ``--generation-config vllm``: no sampling default
+    of the model's generation_config.json (its top_k, penalties) is added to
+    a request, as OpenRouter adds none (the agents send their own sampling
+    settings: ``utils.models.AGENT_SAMPLING``)."""
+    return ServerSpec(model=model, port=AGENT_PORT, role="agent", label=label,
+                      extra_args=("--generation-config", "vllm"), **kw)
 
 
-def _reranker(model: str, label: str, port: int = RERANKER_PORT, **kw) -> ServerSpec:
-    return ServerSpec(model=model, port=port, role="reranker", label=label, **kw)
+def _reranker(model: str, label: str, **kw) -> ServerSpec:
+    # Its own port: the alias of a LoRA server (the name a client sends), else the model.
+    name = kw["lora"][0] if "lora" in kw else model
+    return ServerSpec(model=model, port=job_port(name), role="reranker", label=label, **kw)
 
 
 def _qwen7b_agent(model: str, label: str) -> ServerSpec:
@@ -168,7 +212,7 @@ _SPECS: Tuple[ServerSpec, ...] = (
               enable_prefix_caching=True, model_gb=16.0, allowed_tp=(1, 2)),
     _reranker("castorini/rank_zephyr_7b_v1_full", "RankZephyr-7B listwise reranker", max_model_len=8192,
               enable_prefix_caching=True, model_gb=15.0, allowed_tp=(1, 2)),
-    _reranker("Qwen/Qwen2.5-7B-Instruct", "Rank-R1-7B setwise reranker (LoRA)", port=RANK_R1_PORT,
+    _reranker("Qwen/Qwen2.5-7B-Instruct", "Rank-R1-7B setwise reranker (LoRA)",
               max_model_len=8192, model_gb=16.0, allowed_tp=(1, 2),
               lora=("rank-r1", "ielabgroup/Rank-R1-7B-v0.1"), max_lora_rank=32),
     # ── Judge (the pipeline's judge runs on OpenRouter; served by hand) ──────

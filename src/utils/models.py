@@ -251,14 +251,26 @@ AGENT_MAX_TOKENS_PER_CALL: Dict[str, Optional[int]] = {"oss": None, "glm": 4096}
 #: search call (2026-11-10 replay) and serve the same MXFP4 weights as vLLM;
 #: GLM-4.7-Flash: Cloudflare, its only host (2026-12-05; precision not stated,
 #: context 131072, the vLLM server's max_model_len matches it).
+#: ``require_parameters``: a host that does not take every parameter of the
+#: request (top_p, the reasoning effort, tools) is refused, so a setting is
+#: never dropped silently.
 AGENT_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
-    "oss": {"order": ["Parasail", "AkashML", "PrimeIntellect"], "allow_fallbacks": False},
-    "glm": {"order": ["Cloudflare"], "allow_fallbacks": False},
+    "oss": {"order": ["Parasail", "AkashML", "PrimeIntellect"], "allow_fallbacks": False,
+            "require_parameters": True},
+    "glm": {"order": ["Cloudflare"], "allow_fallbacks": False, "require_parameters": True},
 }
 
 #: The most likely tokens whose logprobs a vLLM-served agent saves per
 #: generated token (vLLM's default --max-logprobs is 20).
 AGENT_TOP_LOGPROBS = 20
+
+
+def agent_server_model(agent_model: str, llm_model: str) -> str:
+    """The model id the vLLM server of *agent_model* (CLI or internal name)
+    serves, its spec's name in ``reasoner_component.vllm_server.registry``:
+    the oss agent's server serves ``openai/<llm_model>``, every other agent's
+    *llm_model*."""
+    return f"openai/{llm_model}" if AGENT_MODEL_ALIAS.get(agent_model, agent_model) == "oss" else llm_model
 
 
 def agent_sampling(agent_model: str) -> Optional[Dict[str, Any]]:

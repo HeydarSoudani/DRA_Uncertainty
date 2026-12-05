@@ -9,15 +9,12 @@ Retrieval  : the run's shared search tool
 
 import json
 import logging
-import os
-import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from .chat_tool_agent import ChatToolAgent
 from deep_research_agents.prompts.oss.user import QUERY_TEMPLATE, REPORT_QUERY_TEMPLATE
 from deep_research_agents.shared.endpoint import AgentEndpoint
-from reasoner_component.vllm_server.registry import AGENT_API_BASE
 from utils.models import AGENT_SAMPLING
 
 logger = logging.getLogger(__name__)
@@ -25,13 +22,8 @@ logger = logging.getLogger(__name__)
 _PROMPT_DIR = Path(__file__).parent.parent / "prompts" / "oss"
 OSS_SYSTEM_PROMPT = (_PROMPT_DIR / "system.txt").read_text()
 
-# The tool a server's validation error names, e.g. Groq's "attempted to call
-# tool 'open_file' which was not in request.tools".
-_UNKNOWN_TOOL_RE = re.compile(r"attempted to call tool '([^']+)'")
-
-
-# Harmony format text that leaks into a tool call's name or arguments: vLLM
-# 0.24 sometimes parses gpt-oss's call header wrongly when the model writes the
+# Harmony format text that leaks into a tool call's name or arguments: the
+# vLLM server parsed gpt-oss's call header wrongly when the model wrote the
 # recipient twice, giving names like "search<|channel|>commentary",
 # "searchcommentary" or "functions.search json" and arguments like
 # 'json<|message|>{"query": ...}<|call|>' (2026-12-05: 5 calls in 2 queries;
@@ -75,15 +67,10 @@ def clean_tool_arguments(arguments: str) -> str:
     return text[start:end + 1]
 
 
-def invalid_tool_call_message(error: Optional[str]) -> str:
-    """The fixed reply to a tool call the server did not pass on, as the
-    Tongyi agent words it: the tool's name when the server's error gives it."""
-    m = _UNKNOWN_TOOL_RE.search(error or "")
-    if m:
-        return (f"Error: Tool {m.group(1)} not found. "
-                "The only available tool is search. Please use the search tool instead.")
-    return ("Error: Tool call not valid. The only available tool is search, with one argument query. "
-            "Please use the search tool instead.")
+#: The reply to a tool call the server did not pass on, as the Tongyi agent
+#: words it.
+INVALID_TOOL_CALL_MESSAGE = ("Error: Tool call not valid. The only available tool is search, with one argument "
+                             "query. Please use the search tool instead.")
 
 
 class OSS_Agent(ChatToolAgent):
@@ -95,22 +82,19 @@ class OSS_Agent(ChatToolAgent):
     AGENT_NAME = "OSS"
     REASONING_ONLY_ENDS_ANSWER_ONLY = True
 
-    def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5,
-                 endpoint: Optional[AgentEndpoint] = None, max_output_tokens: int = 20000, verbose: bool = True,
+    def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5, *,
+                 endpoint: AgentEndpoint, max_output_tokens: int = 20000, verbose: bool = True,
                  task: str = "qa") -> None:
-        endpoint = endpoint or AgentEndpoint(
-            backend="vllm", base_url=os.getenv("OSS_API_BASE", AGENT_API_BASE), model="openai/gpt-oss-20b")
         super().__init__(
             llm_client, retriever, max_iteration, seen_top_k,
             endpoint=endpoint, system_prompt=OSS_SYSTEM_PROMPT,
             query_template=QUERY_TEMPLATE, report_template=REPORT_QUERY_TEMPLATE,
-            max_output_tokens=max_output_tokens, max_tokens_per_call=max_output_tokens, output_budget=None,
+            max_tokens_per_call=max_output_tokens, output_budget=None,
             sampling=AGENT_SAMPLING["oss"], verbose=verbose, task=task,
         )
 
-    def _turn_calls(self, message: Any, reasoning: Optional[str], text: Optional[str],
-                    calls: List[Dict[str, Any]], tools: List[Dict[str, Any]]
-                    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    def _turn_calls(self, reasoning: Optional[str], calls: List[Dict[str, Any]],
+                    tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The calls with leaked Harmony text removed from their names and
         arguments (the history keeps the cleaned calls)."""
         known = [t["function"]["name"] for t in tools]
@@ -120,14 +104,19 @@ class OSS_Agent(ChatToolAgent):
             if (name, arguments) != (call["name"], call["arguments"]):
                 logger.warning("Cleaned tool call %r %r -> %r %r", call["name"], call["arguments"], name, arguments)
             cleaned.append({**call, "name": name, "arguments": arguments})
-        return cleaned, None
+        return cleaned
 
-    def _on_reasoning_only(self, messages: List[Any], assistant: Dict[str, Any]) -> None:
+    def _on_reasoning_only(self, messages: List[Any], assistant: Dict[str, Any],
+                           finish_reason: Optional[str]) -> None:
         """A reply with reasoning only: the model called a tool the server
         did not pass on (e.g. gpt-oss's trained browser tool).  As the Tongyi
-        agent does, it is told the tool is not available and goes on."""
+        agent does, it is told the tool is not available and goes on.  A
+        reply cut at ``max_tokens`` (*finish_reason* ``length``) called no
+        tool: nothing is kept and the model writes again."""
+        if finish_reason == "length":
+            return
         messages.append(assistant)
-        messages.append({"role": "user", "content": invalid_tool_call_message(None)})
+        messages.append({"role": "user", "content": INVALID_TOOL_CALL_MESSAGE})
 
     def _unknown_tool_reply(self, name: str) -> str:
         return (f"Error: Tool {name} not found. "

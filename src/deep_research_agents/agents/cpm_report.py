@@ -95,7 +95,6 @@ class CPMReport(BasicAgent):
                 api_base=self.model_url,
                 api_key=self._api_key,
                 max_output_tokens=16384,
-                reasoning_effort=None,
             )
         else:
             self.inference_config = InferenceConfig(

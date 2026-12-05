@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional, Union
 
 from rank_llm.data import Request, Result
 
+from reasoner_component.vllm_server.registry import require_spec
+
 from .prompts import RANK_R1_ANSWER_PATTERN, RANK_R1_SYSTEM_PROMPT, RANK_R1_USER_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -43,7 +45,9 @@ class RankR1SetwiseReranker:
     Parameters
     ----------
     api_url:
-        Base URL for the vLLM-compatible chat completions API.
+        Base URL for the vLLM-compatible chat completions API (None: the
+        registry address of *api_model_name*'s server,
+        ``reasoner_component.vllm_server.registry``).
     api_model_name:
         Model name sent to the API.  When serving LoRA adapters via vLLM's
         ``--lora-modules`` flag, this should be the adapter alias
@@ -71,7 +75,7 @@ class RankR1SetwiseReranker:
 
     def __init__(
         self,
-        api_url: str = "http://localhost:8001/v1",
+        api_url: Optional[str] = None,
         api_model_name: str = "rank-r1",
         api_key: str = "EMPTY",
         num_child: int = 19,
@@ -80,6 +84,7 @@ class RankR1SetwiseReranker:
         top_k: int = 100,
         context_size: int = 450,
     ) -> None:
+        api_url = api_url or require_spec(api_model_name).api_base
         self.api_url = api_url
         self.api_model_name = api_model_name
         self.num_child = num_child
@@ -311,7 +316,7 @@ class RankR1SetwiseReranker:
 # ---------------------------------------------------------------------------
 
 def setup_rank_r1_reranker(
-    api_url: str = "http://localhost:8001/v1",
+    api_url: Optional[str] = None,
     api_model_name: str = "rank-r1",
     api_key: str = "EMPTY",
     num_child: int = 19,
@@ -325,7 +330,8 @@ def setup_rank_r1_reranker(
     Parameters
     ----------
     api_url:
-        Base URL for the vLLM-compatible API (default: ``http://localhost:8001/v1``).
+        Base URL for the vLLM-compatible API (None: the registry address of
+        *api_model_name*'s server).
     api_model_name:
         Model name or LoRA alias sent to the API.
     num_child:

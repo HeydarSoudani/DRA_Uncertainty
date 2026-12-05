@@ -1,6 +1,5 @@
 """Base class for retrieval agents."""
 
-import json
 import logging
 import traceback
 from typing import Callable, Dict, Iterable, List, Any, Optional, Union
@@ -20,6 +19,11 @@ from deep_research_agents.shared.config import InferenceConfig
 from deep_research_agents.shared.parsing import get_think as _get_think, get_query as _get_query, get_answer as _get_answer
 
 logger = logging.getLogger(__name__)
+
+
+class RetrievalFailed(RuntimeError):
+    """A search of the agent's retriever failed: the query fails (not saved,
+    run again on resume), never shown to the model as a tool result."""
 
 
 class AgentVerboseMixin:
@@ -202,15 +206,21 @@ class BasicAgent(AgentVerboseMixin):
         return meter.since_last_step() if meter is not None else None
 
     def _openai_client(self):
-        """An ``openai.OpenAI`` client for ``inference_config``'s endpoint,
-        built on first use and reused while the endpoint stays the same."""
+        """An ``openai.OpenAI`` client for ``inference_config``'s endpoint
+        (its timeout and retries when set, else the SDK's), built on first
+        use and reused while the endpoint stays the same."""
         import openai as _openai
 
         cfg = self.inference_config
-        key = (cfg.api_base, cfg.api_key)
+        key = (cfg.api_base, cfg.api_key, cfg.request_timeout, cfg.max_retries)
         cached = getattr(self, "_openai_client_cache", None)
         if cached is None or cached[0] != key:
-            cached = (key, _openai.OpenAI(base_url=cfg.api_base, api_key=cfg.api_key))
+            options: Dict[str, Any] = {}
+            if cfg.request_timeout is not None:
+                options["timeout"] = cfg.request_timeout
+            if cfg.max_retries is not None:
+                options["max_retries"] = cfg.max_retries
+            cached = (key, _openai.OpenAI(base_url=cfg.api_base, api_key=cfg.api_key, **options))
             self._openai_client_cache = cached
         return cached[1]
 
@@ -286,64 +296,45 @@ class BasicAgent(AgentVerboseMixin):
     # Shared force-answer (Chat Completions agents)
     # ------------------------------------------------------------------
 
-    def _force_answer_chat_in_conversation(
-        self,
-        messages: List[Any],
-    ) -> Optional[str]:
-        """Append force-answer instruction to conversation and call Chat Completions API.
-
-        Uses ``inference_config`` for model, api_base, api_key, max_output_tokens.
-        Trims the first iteration to free context space for the instruction.
-        """
+    def _force_answer_chat_in_conversation(self, messages: List[Any]) -> Optional[str]:
+        """The conversation (its first iteration dropped, to free context)
+        with the forced answer instruction; the reply's text
+        (:meth:`_force_chat`, None when the call fails)."""
         cfg = self.inference_config
-        client = self._openai_client()
         trimmed = self._trim_first_iteration(messages)
         trimmed.append({
             "role": "user",
             "content": force_answer_prompt(cfg.format_instructions, self.force_instruction),
         })
-        force_max_tokens = min(cfg.max_output_tokens, 4096)
-        try:
-            response = client.chat.completions.create(
-                model=cfg.model_name,
-                messages=trimmed,
-                max_tokens=force_max_tokens,
-                **self._chat_sampling_kwargs(),
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            logger.warning("Force answer (chat, in conversation) failed: %s", e)
-            return None
+        return self._force_chat(trimmed)
 
-    def _force_answer_chat_compressed(
-        self,
-        query: str,
-        reasoning_path: List[Dict[str, Any]],
-    ) -> Optional[str]:
-        """Standalone prompt with compressed evidence — Chat Completions fallback.
-
-        Uses ``inference_config`` for model, api_base, api_key, max_output_tokens.
-        """
+    def _force_answer_chat_compressed(self, query: str, reasoning_path: List[Dict[str, Any]]) -> Optional[str]:
+        """A new conversation with the evidence of *reasoning_path* (the last
+        resort); the reply's text (:meth:`_force_chat`, None when the call
+        fails)."""
         cfg = self.inference_config
-        client = self._openai_client()
-        prompt = self._build_force_answer_prompt(
-            query, reasoning_path, cfg.format_instructions,
-        )
+        prompt = self._build_force_answer_prompt(query, reasoning_path, cfg.format_instructions)
         messages: List[Dict[str, str]] = []
         if cfg.system_prompt:
             messages.append({"role": "system", "content": cfg.system_prompt})
         messages.append({"role": "user", "content": prompt})
-        force_max_tokens = min(cfg.max_output_tokens, 4096)
+        return self._force_chat(messages)
+
+    def _force_chat(self, messages: List[Any]) -> Optional[str]:
+        """One forced answer call on *messages* (Chat Completions, the
+        model, endpoint and sampling of ``inference_config``, up to 4096
+        output tokens); the reply's text, None when the call fails."""
+        cfg = self.inference_config
         try:
-            response = client.chat.completions.create(
+            response = self._openai_client().chat.completions.create(
                 model=cfg.model_name,
                 messages=messages,
-                max_tokens=force_max_tokens,
+                max_tokens=min(cfg.max_output_tokens, 4096),
                 **self._chat_sampling_kwargs(),
             )
             return response.choices[0].message.content
         except Exception as e:
-            logger.warning("Force answer (chat, compressed) failed: %s", e)
+            logger.warning("Force answer call failed: %s", e)
             return None
 
     def _notify_progress(self, stage: str, iteration: int) -> None:
@@ -476,7 +467,7 @@ class BasicAgent(AgentVerboseMixin):
     # ------------------------------------------------------------------
 
     #: ``inference`` takes ``prefix`` and ``answer_only`` (the tool-calling
-    #: agents that implement :meth:`_replay_prefix`'s messages: GLM, OSS).
+    #: agents, ``ChatToolAgent._replay_prefix``: GLM, OSS).
     SUPPORTS_PREFIX: bool = False
 
     def run_from_prefix(self, query_text: str, prefix: Iterable[Any] = (), answer_only: bool = False) -> Dict[str, Any]:
@@ -488,9 +479,9 @@ class BasicAgent(AgentVerboseMixin):
 
         Only the uncertainty methods that sample new runs call it (the
         generate stage calls ``run_single``, whose path this never touches).
-        Nothing is logged to disk.  An API error inside the loop ends it in
-        the agent's forced final answer, as in a live run ("" or "No answer
-        found." when that fails too); any other exception propagates.
+        Nothing is logged to disk.  A full context ends the loop in the
+        agent's forced final answer, as in a live run ("" or "No answer
+        found." when that fails too); any other error propagates.
 
         Returns ``{"generation", "trajectory", "num_iterations",
         "token_usage"}``; the replayed steps are in the trajectory, marked
@@ -513,50 +504,6 @@ class BasicAgent(AgentVerboseMixin):
             "num_iterations": num_iterations,
             "token_usage": self._token_usage_delta(start),
         }
-
-    def _replay_prefix(self, messages: List[Any], prefix: List[Any], reasoning_path: List[Dict[str, Any]]) -> int:
-        """Append the turns of *prefix* to *messages* as the agent's own
-        (its reasoning and search calls, then each call's output formatted by
-        ``_format_search_results``, as a live iteration appends them) and
-        record their steps in *reasoning_path* (``_record_iteration``,
-        ``"replayed": True``); returns the iteration number of the last turn
-        (0 for an empty prefix).  A turn's number is its ``iteration``, or
-        the one after the previous turn."""
-        iteration = 0
-        for turn in prefix:
-            iteration = turn.iteration if turn.iteration is not None and turn.iteration > iteration else iteration + 1
-            calls = list(turn.calls)
-            call_ids = [f"call_replay_{iteration}_{j}" for j in range(len(calls))]
-            arguments = [json.dumps({"query": c.query}) for c in calls]
-            # The reasoning in the field both backends read back
-            # (ChatToolAgent._assistant_message).
-            message: Dict[str, Any] = {
-                "role": "assistant", "content": "",
-                "tool_calls": [{"id": call_id, "type": "function",
-                                "function": {"name": "search", "arguments": arguments[j]}}
-                               for j, call_id in enumerate(call_ids)],
-            }
-            if turn.reasoning:
-                message["reasoning"] = turn.reasoning
-            messages.append(message)
-            for call_id, call in zip(call_ids, calls):
-                messages.append(self._build_tool_response_message(call_id, self._format_search_results(call.docs)))
-            sub = len(calls) > 1
-            steps = [{
-                "action_type": "search",
-                "think": turn.reasoning if j == 0 else "",
-                "search_query": call.query,
-                "docs": call.docs,
-                "all_docs": call.docs,
-                "component_doc_ids": [d.get("doc_id", "") for d in call.docs[: self.seen_top_k]],
-                "iteration": iteration,
-                "sub_iter": j if sub else None,
-                "tokens": None,
-                "replayed": True,
-            } for j, call in enumerate(calls)]
-            self._record_iteration(reasoning_path, steps, [c.query for c in calls],
-                                   [d for c in calls for d in c.docs[: self.seen_top_k]], iteration)
-        return iteration
 
     # ------------------------------------------------------------------
     # Helpers used by subclasses

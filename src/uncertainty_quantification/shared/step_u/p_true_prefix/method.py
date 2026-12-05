@@ -25,7 +25,8 @@ at the answer step it holds the whole trajectory, so that step's prompt is
 the ``p_true`` method's prompt for the query and its value 1 - that score.
 That call is not made again when the run has it: a ``p_true`` run of the
 same uq model whose saved settings are this function's (LLM, hosts,
-decoding, prompt files, passage cut; read when the stage starts) and whose
+decoding, prompt files, passage cut; read by ``prepare``, after the
+stage's earlier methods ran) and whose
 file for the query has a confidence, for the same answer and a prompt of
 the same size, gives the answer step its value (``from_p_true_run`` true;
 the confidence as that file holds it, to 4 decimals) and its tokens (the
@@ -103,22 +104,22 @@ class PTruePrefixStep(StepUncertainty):
         from uncertainty_quantification.methods.p_true.method import PTrueUQ
         PTrueUQ.check_inputs("", "", None, uq_model, {})
 
-    def provider(self) -> Optional[Dict[str, Any]]:
-        """The host that returns logprobs (``p_true``'s)."""
-        from utils.models import LOGPROB_OPENROUTER_PROVIDER
-        pin = LOGPROB_OPENROUTER_PROVIDER.get(self.uq_model or "")
-        return dict(pin) if pin else None
-
     def settings(self) -> Dict[str, Any]:
         from uncertainty_quantification.methods.p_true.method import _PROMPTS, MAX_TOKENS
         from uncertainty_quantification.methods.p_true.parse import TOP_LOGPROBS
-        return {**super().settings(), "call_llm": self.uq_model, "openrouter_provider": self.provider(),
-                "temperature": TEMPERATURE, "thinking": False, "top_logprobs": TOP_LOGPROBS,
-                "max_tokens": MAX_TOKENS, "prompt_hash": prompt_hash(_PROMPTS),
+        from uncertainty_quantification.shared.uq_llm import logprob_pin
+        return {**super().settings(), "call_llm": self.uq_model,
+                "openrouter_provider": logprob_pin(self.uq_model or ""), "temperature": TEMPERATURE,
+                "thinking": False, "top_logprobs": TOP_LOGPROBS, "max_tokens": MAX_TOKENS, "prompt_hash": prompt_hash(_PROMPTS),
                 "prefix": "earlier steps whole, step i's calls without their documents; answer step: whole τ"}
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        # Found by prepare: a p_true run earlier in the stage has saved its entry then.
+        self.p_true_dir: Optional[Path] = None
+        self.p_true_note: Optional[str] = None
+
+    def prepare(self) -> None:
         self.p_true_dir, self.p_true_note = self._p_true_run()
 
     def _p_true_run(self) -> Tuple[Optional[Path], str]:
@@ -141,8 +142,10 @@ class PTruePrefixStep(StepUncertainty):
 
     def new_scorer(self) -> "PTruePrefixStepScorer":
         from uncertainty_quantification.methods.p_true.method import PTrueScorer
-        return PTruePrefixStepScorer(PTrueScorer(self.uq_model or "", self.provider(), self.max_passage_tokens),
-                                       self.max_passage_tokens, self.p_true_dir)
+        from uncertainty_quantification.shared.uq_llm import logprob_pin
+        return PTruePrefixStepScorer(PTrueScorer(self.uq_model or "", logprob_pin(self.uq_model or ""),
+                                                 self.max_passage_tokens),
+                                     self.max_passage_tokens, self.p_true_dir)
 
 
 class PTruePrefixStepScorer(StepScorer):

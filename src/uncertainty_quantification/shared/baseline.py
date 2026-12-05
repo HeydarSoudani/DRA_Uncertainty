@@ -86,21 +86,12 @@ def context_window_error(exc: BaseException) -> Optional[str]:
     return None
 
 
-def provider_pin(model: str) -> Optional[Dict[str, Any]]:
-    """The OpenRouter ``provider`` routing of *model*
-    (``utils.models.BELIEF_OPENROUTER_PROVIDER``: the hosts the belief
-    model's calls use), None when it has none."""
-    from utils.models import BELIEF_OPENROUTER_PROVIDER
-    pin = BELIEF_OPENROUTER_PROVIDER.get(model)
-    return dict(pin) if pin else None
-
-
 def baseline_llm(model: str):
     """The generator of a baseline's calls on the uq model *model* (its full
     id: the local server or OpenRouter, routed to its provider pin;
     ``shared.uq_llm``); greedy, reasoning off."""
-    from .uq_llm import uq_generator
-    return uq_generator(model, provider=provider_pin(model), temperature=TEMPERATURE)
+    from .uq_llm import precision_pin, uq_generator
+    return uq_generator(model, provider=precision_pin(model), temperature=TEMPERATURE)
 
 
 def last_finish_reason(llm) -> Optional[str]:
@@ -139,9 +130,10 @@ class TrajectoryBaseline(UQMethod):
 
     def openrouter_provider(self) -> Optional[Dict[str, Any]]:
         """The OpenRouter hosts of the method's calls: the belief model's
-        pin (:func:`provider_pin`); a method may route elsewhere.  None on
-        the local server."""
-        return provider_pin(self.call_llm())
+        pin (``uq_llm.precision_pin``); a method may route elsewhere.  None
+        on the local server."""
+        from .uq_llm import precision_pin
+        return precision_pin(self.call_llm())
 
     def settings(self) -> Dict[str, Any]:
         """The method and its LLM (``uq_model``, and ``call_llm`` with its

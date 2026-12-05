@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────
-# Start a vLLM server for one of the Qwen2.5-7B search agents (port 6008).
+# Start a vLLM server for one of the Qwen2.5-7B search agents (on the agent's port).
 #
 # Usage:
 #   bash vllm_server_scripts/reasoners/serve_qwen7b_search_agents.sh searchr1     # default

@@ -143,10 +143,9 @@ class PTrueUQ(TrajectoryBaseline):
 
     def openrouter_provider(self) -> Optional[Dict[str, Any]]:
         """The OpenRouter host that returns logprobs
-        (``LOGPROB_OPENROUTER_PROVIDER``); None on the local server."""
-        from utils.models import LOGPROB_OPENROUTER_PROVIDER
-        pin = LOGPROB_OPENROUTER_PROVIDER.get(self.call_llm())
-        return dict(pin) if pin else None
+        (``uq_llm.logprob_pin``); None on the local server."""
+        from ...shared.uq_llm import logprob_pin
+        return logprob_pin(self.call_llm())
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "top_logprobs": TOP_LOGPROBS, "max_tokens": MAX_TOKENS}

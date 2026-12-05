@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────
-# Start a vLLM server for Qwen3-32B as an accuracy-evaluation judge (port 6009).
+# Start a vLLM server for Qwen3-32B as an accuracy-evaluation judge (on the judge's port).
 #
 # The pipeline's judge runs on OpenRouter (openrouter/qwen/qwen3-32b); this
 # server is for running the judge locally by hand.  Parameters match the

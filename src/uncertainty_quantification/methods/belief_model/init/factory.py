@@ -61,25 +61,9 @@ def belief_llm(model: str):
     """LLM client of a belief model call, native reasoning off, on the uq
     model *model*'s backend (``shared.uq_llm.uq_generator``): a ``vllm/``
     model on the uq stage's local server, any other through the API,
-    routed to the hosts of its provider pin (:func:`belief_provider_pin`)."""
-    from uncertainty_quantification.shared.uq_llm import uq_generator
-    return uq_generator(model, provider=belief_provider_pin(model))
-
-
-def belief_provider_pin(model: str):
-    """The OpenRouter ``provider`` routing of the belief model LLM *model*
-    (``utils.models.BELIEF_OPENROUTER_PROVIDER``), None when it has none."""
-    from utils.models import BELIEF_OPENROUTER_PROVIDER
-
-    pin = BELIEF_OPENROUTER_PROVIDER.get(model)
-    return dict(pin) if pin else None
-
-
-def belief_vllm_api_base(model: str) -> str:
-    """The local server of the ``vllm/`` belief model *model*
-    (``shared.uq_llm.local_api_base``)."""
-    from uncertainty_quantification.shared.uq_llm import local_api_base
-    return local_api_base(model)
+    routed to the hosts of its precision (``shared.uq_llm.precision_pin``)."""
+    from uncertainty_quantification.shared.uq_llm import precision_pin, uq_generator
+    return uq_generator(model, provider=precision_pin(model))
 
 
 def bank_model_id(model: str) -> str:

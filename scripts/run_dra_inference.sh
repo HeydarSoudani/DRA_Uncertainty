@@ -30,7 +30,9 @@
 #                                                           # GPU (+ for the sampling methods of a vllm run: the
 #                                                           # agent's server and retriever on GPUs of their own: 2+)
 #   STAGE=uq UQ_BACKEND=api ... scripts/run_dra_inference.sh   # no GPU (rome), or 1 GPU when UQ_METHOD has a
-#                                                           # sampling method (retriever, a vllm run's agent) or tracer
+#                                                           # sampling method (retriever, a vllm run's agent),
+#                                                           # tracer or saup (their own models)
+#   STAGE=uq UQ_BACKEND=vllm UQ_VLLM_API_BASE=http://... ...  # the uq model on a server of your own: as UQ_BACKEND=api
 #   STAGE=eval ... scripts/run_dra_inference.sh              # no GPU (rome partition)
 #   STAGE=all: the larger of the generate and uq requests.
 # The run decides the rest from the job it gets (pipeline.resources.plan_generate, plan_uq_gpus): the servers'
@@ -43,10 +45,11 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         case "$value" in api|vllm) ;; *) echo "AGENT_BACKEND / UQ_BACKEND=$value: vllm or api" >&2; exit 1 ;; esac
     done
     if [[ "$BACKEND" == api ]]; then GEN_N=1; else GEN_N=${GPUS:-4}; fi
-    # The uq stage: its uq model's server (vllm), else a GPU only for what a method loads itself.
-    if [[ "$UQ_BE" == vllm ]]; then
+    # The uq stage: its uq model's server (vllm, unless at $UQ_VLLM_API_BASE), else a GPU only for what a
+    # method loads itself.
+    if [[ "$UQ_BE" == vllm && -z "${UQ_VLLM_API_BASE:-}" ]]; then
         UQ_N=${GPUS:-4}
-    elif [[ ",${UQ_METHOD:-verbalized_confidence}," =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer), ]]; then
+    elif [[ ",${UQ_METHOD:-verbalized_confidence}," =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer|saup), ]]; then
         UQ_N=1
     else
         UQ_N=0
@@ -84,12 +87,14 @@ LIMIT=${LIMIT:-200}                 # generate stage only: new queries to genera
 #   qwen3.5_9b   vllm: Qwen/Qwen3.5-9B; api: OpenRouter (bf16 hosts)
 #   qwen3.5_4b   vllm only (and the trained belief models qwen3.5_4b_sft / _rl / _rl_own_init)
 # on UQ_BACKEND: api (OpenRouter, the default; or scripts/run_dra_inference_cpu.sh) or vllm (one server for the
-# stage on the job's GPUs, port 7010, a copy per GPU); the same requests on both, runs uq/{method}/{model}_{backend}/.
+# stage on the job's GPUs, on the job's uq port: `python -m reasoner_component.vllm_server list`, a copy per GPU);
+# the same requests on both, runs uq/{method}/{model}_{backend}/.
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence}
 UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}
 UQ_BACKEND=${UQ_BACKEND:-api}
-# Queries at once are automatic (generate: 32 per agent server copy, 16 on the API; uq: 64 per copy of the
-# uq model's server, 16 on OpenRouter); WORKERS=N overrides both stages (sweeps, debugging).
+# Queries at once are automatic (generate: up to 32 per agent server copy, fewer with a small KV cache, 16 on
+# the API; uq: 64 per copy of the uq model's server, 16 on OpenRouter; a sampling method: the generate stage's
+# divided by its samples per query); WORKERS=N overrides both stages (sweeps, debugging).
 WORKERS_FLAG=(${WORKERS:+--workers "$WORKERS"})
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"

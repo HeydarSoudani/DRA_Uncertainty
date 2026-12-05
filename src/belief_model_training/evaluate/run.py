@@ -52,7 +52,7 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
     if belief_model not in UQ_MODEL_ROUTES:
         raise SystemExit(f"--belief-model {belief_model}: expected a --uq-model of dra_inference, "
                          f"one of {sorted(UQ_MODEL_ROUTES)}")
-    backend = cfg.shared.uq_backend
+    backend = cfg.uq_stage.eval_backend
     try:
         resolve_uq_model(belief_model, backend)
     except ValueError as exc:

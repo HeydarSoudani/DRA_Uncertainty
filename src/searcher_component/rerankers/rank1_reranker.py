@@ -69,7 +69,9 @@ class Rank1Reranker:
         Inference backend: ``"hf"`` (HuggingFace transformers), ``"vllm"``,
         or ``"api"`` (OpenAI-compatible completions endpoint).
     api_url:
-        Base URL for the API endpoint. Required when ``backend="api"``.
+        Base URL for the API endpoint when ``backend="api"`` (None: the
+        registry address of *api_model_name*'s server,
+        ``reasoner_component.vllm_server.registry``).
     api_model_name:
         Model name sent to the API (default: ``"jhu-clsp/rank1-7b"``).
     context_size:
@@ -119,9 +121,11 @@ class Rank1Reranker:
         self._openai_client = None
 
         if backend == "api":
-            if api_url is None:
-                raise ValueError("api_url must be provided when backend='api'")
             from reasoner_component import get_openai_client
+            from reasoner_component.vllm_server.registry import require_spec
+
+            if api_url is None:
+                api_url = self.api_url = require_spec(api_model_name).api_base
             self._openai_client = get_openai_client(api_url, "EMPTY")
             logger.info("Rank1: using API backend at %s", api_url)
 

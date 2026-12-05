@@ -88,7 +88,7 @@ class UQContext:
                         from the dataset): a method that searches again
                         rebuilds the run's retriever over it.
         gpu_ids:        The GPUs (real ids) a method may load its own models
-                        on (``local_gpu``): those the stage's uq model server
+                        on (``local_gpu_gb``): those the stage's uq model server
                         left (``pipeline.resources.plan_uq_gpus``); None: every
                         visible GPU.
     """
@@ -150,10 +150,6 @@ class UQMethod(ABC):
     uses_llm: ClassVar[bool] = True
     #: It reads the text of the documents the agent was shown (the corpus).
     reads_documents: ClassVar[bool] = False
-    #: It loads a model of its own on a GPU of the job (an embedder, the
-    #: run's retriever): the uq model's server keeps room for it
-    #: (``pipeline.resources.plan_uq_gpus``).
-    local_gpu: ClassVar[bool] = False
     #: It runs the run's agent again: on a ``vllm`` run, the agent's server
     #: gets GPUs of its own, apart from the uq model's.
     runs_agent: ClassVar[bool] = False
@@ -205,6 +201,13 @@ class UQMethod(ABC):
         """The run's passage cut (its agent section): a method reading the
         documents reads the text the agent was shown."""
         return (self.ctx.run_config.get("agent") or {}).get("max_passage_tokens")
+
+    def local_gpu_gb(self) -> float:
+        """The GPU memory (GB) of the models it loads itself on a GPU of the
+        job (an embedder, the run's retriever): the uq model's server keeps
+        that much room for them (``pipeline.resources.plan_uq_gpus``); 0:
+        none (the default)."""
+        return 0.0
 
     def serve(self) -> ContextManager:
         """A context the queries run in (e.g. the run's retriever and agent

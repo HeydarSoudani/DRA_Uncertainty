@@ -48,8 +48,6 @@ from .core.types import (
 from .init.factory import (
     bank_model_id,
     belief_llm,
-    belief_provider_pin,
-    belief_vllm_api_base,
     build_belief_source,
     check_belief_inputs,
     check_max_beliefs,
@@ -93,7 +91,7 @@ __all__ = [
     "BANK_ONLY", "FINAL", "GOLD_BELIEF_MODEL", "INIT_CALL_ERRORS", "beliefs_call_failed",
     "BeliefSource", "LLMBeliefSource", "BankedBeliefSource", "FallbackBeliefSource",
     "belief_kinds",
-    "bank_model_id", "belief_llm", "belief_provider_pin", "belief_vllm_api_base", "build_belief_source", "check_belief_inputs", "dataset_gold_beliefs", "gold_producer", "check_max_beliefs", "bank_beliefs",
+    "bank_model_id", "belief_llm", "build_belief_source", "check_belief_inputs", "dataset_gold_beliefs", "gold_producer", "check_max_beliefs", "bank_beliefs",
     # update
     "LLMBeliefUpdater", "build_belief_updater", "BeliefUpdateSignal", "CallPlan",
     "build_final_scorer", "parse_final_score",

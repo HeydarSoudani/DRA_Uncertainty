@@ -75,9 +75,12 @@ FILE_BACKED_DEFAULTS = {
     "max_retries": 3,
     "verbose": True,
     "gpu_ids": None,
-    # Queries at once in the generate and uq stages (threads); 0 = auto
-    # (pipeline.resources.resolve_workers, pipeline.uq_stage.resolve_uq_workers).  An override
-    # for sweeps and debugging (--workers N), not a CLI flag.
+    # Queries at once in the generate and uq stages (threads); 0 = auto:
+    # the generate stage's from its agent server's KV cache
+    # (pipeline.resources.auto_workers), the uq stage's per copy of the uq
+    # model's server, or for a sampling method the generate stage's of its
+    # layout divided by its samples per query (pipeline.uq_stage.resolve_uq_workers).
+    # An override for sweeps and debugging (--workers N), not a CLI flag.
     "workers": 0,
     # The agent's vLLM server (null: auto, pipeline.resources.plan_generate)
     "agent_tp": None,
@@ -180,13 +183,13 @@ def resolve_dataset_defaults(args) -> None:
         args.qrels_data_path = args.data_path
 
 
-def assemble_pipeline_kwargs(args, llm_client_factory, retriever, workers: int, verbose: bool) -> dict:
+def assemble_pipeline_kwargs(args, llm_client_factory, workers: int, verbose: bool) -> dict:
     """Build the kwargs dict to pass to run_pipeline().
 
     *llm_client_factory* makes one generate-stage agent's LLM client (one per
-    thread; None before the generate stage is set up)."""
+    thread; None before the generate stage is set up).  The generate stage's
+    retriever and rerankers are added by the caller (``generate_models``)."""
     pipeline_kwargs = {
-        "retriever":                  retriever,
         "llm_client_factory":         llm_client_factory,
         "llm_model":                  args.llm_model,
         "top_k":                      args.top_k,
@@ -209,12 +212,14 @@ def assemble_pipeline_kwargs(args, llm_client_factory, retriever, workers: int, 
     pipeline_kwargs["max_extend_steps"] = args.max_extend_steps
     pipeline_kwargs["hard_mode"] = args.hard_mode
     pipeline_kwargs["max_passage_tokens"] = args.max_passage_tokens
+    pipeline_kwargs["request_timeout"] = args.request_timeout
 
     pipeline_kwargs["uq_methods"] = args.uq_methods
     pipeline_kwargs["uq_model"] = args.uq_model
     pipeline_kwargs["uq_model_name"] = args.uq_model_name
-    # workers: the uq stage's query threads (0 = auto, set once its uq model
-    # server is planned: pipeline.uq_stage.resolve_uq_workers).
+    # workers: the uq stage's query threads (0 = auto, set per method once
+    # its servers are planned: the uq model's, and a sampling method's agent
+    # server in its serve; pipeline.uq_stage.resolve_uq_workers).
     pipeline_kwargs["uq_workers"] = args.workers
     pipeline_kwargs["max_beliefs"] = args.max_beliefs
     pipeline_kwargs["belief_source"] = args.belief_source

@@ -13,8 +13,15 @@
 #   source "$(dirname "${BASH_SOURCE[0]}")/../_common.sh"
 #   vllm_serve "<model>" "$@"
 #
+# Each server listens on its registry port (``list`` shows them): in a SLURM
+# job a port of the job's own block (registry.job_port: two jobs on a node
+# never share one), else a fixed port.  The pipeline's clients use the same
+# port; a server already on it is an error for a run unless DRA_REUSE_VLLM=1
+# (then the run uses it).  A reranker is reached at its registry port only;
+# an agent's server elsewhere via $<AGENT>_API_BASE / $VLLM_API_BASE.
+#
 # Overrides read from the environment (all optional):
-#   PORT                  the server's port
+#   PORT                  the server's port (default: its registry port)
 #   TP_SIZE               tensor parallel size (default: fitted to the GPU memory)
 #   CUDA_VISIBLE_DEVICES  the GPUs to use (default: the first TP_SIZE GPUs)
 # ──────────────────────────────────────────────────────────────────────────────

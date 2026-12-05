@@ -14,6 +14,11 @@ one call and of the whole query, how a turn's tool calls are read (GLM:
 calls written in its reasoning; OSS: Harmony text leaked into a call), what
 follows a reply with reasoning only, and the reply to an unknown tool.
 
+Errors: a full context (the request's prompt and ``max_tokens`` past the
+model's window, or too little room left for a call) ends the loop in the
+forced final answer.  Any other error, a server error whose retries are used
+up included, propagates: the query is not saved and is run again on resume.
+
 Retrieval: the run's shared search tool (``self.search_tool``).
 """
 
@@ -27,8 +32,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import openai
 
-from .base_agent import BasicAgent
-from deep_research_agents.prompts.answer_prompts import OSS_FORMAT, OSS_REPORT_FORMAT, force_answer_prompt
+from .base_agent import BasicAgent, RetrievalFailed
+from deep_research_agents.prompts.answer_prompts import OSS_FORMAT, OSS_REPORT_FORMAT
 from deep_research_agents.shared.config import InferenceConfig
 from deep_research_agents.shared.endpoint import (
     AgentEndpoint, CallLogprobs, call_logprobs, read_reasoning, reasoning_details, response_host,
@@ -41,15 +46,42 @@ logger = logging.getLogger(__name__)
 #: loop ends.
 MAX_REASONING_ONLY = 5
 
+#: Replies with no reasoning, no text and no tool call (some OpenRouter
+#: hosts return them) in a row: the same iteration is sent again this many
+#: times, with a growing wait, then the query fails (not saved).
+MAX_EMPTY_REPLIES = 3
+
 #: Server-side failures (5xx, timeout, lost connection, rate limit) that
 #: survive the OpenAI client's own retries: the same iteration is sent again
-#: this many times (a new sample), with a growing wait, before the loop forces
-#: an answer.  vLLM 0.24 returns HTTP 500 for ~3% of gpt-oss turns, when the
-#: model writes the tool recipient twice and the Harmony parser rejects it
-#: (2026-12-05).  Any other error (e.g. the context is full) forces the answer
-#: at once.
+#: this many times (a new sample), with a growing wait, then the error
+#: propagates (the query is not saved).  The vLLM server returned HTTP 500
+#: for ~3% of gpt-oss turns, when the model wrote the tool recipient twice and
+#: the Harmony parser rejected it (2026-12-05).
 MAX_TRANSIENT_API_RETRIES = 3
 TRANSIENT_API_ERRORS = (openai.InternalServerError, openai.APIConnectionError, openai.RateLimitError)
+
+#: The fewest output tokens a call is sent with: when the context window
+#: (``AgentEndpoint.max_model_len``) leaves less, the context is full.
+MIN_CALL_TOKENS = 1024
+
+#: Tokens kept free in the window beside the prompt estimate (chat template,
+#: tool definitions), and the characters per token of the messages no reply
+#: has measured yet (few: an estimate above the true count).
+CONTEXT_MARGIN_TOKENS = 512
+CHARS_PER_TOKEN = 3
+
+#: What a host's 400 reply says when the prompt and ``max_tokens`` do not fit
+#: the model's context window (vLLM, OpenRouter, OpenAI).
+_CONTEXT_FULL_MARKERS = ("context length", "maximum model length", "context_length_exceeded", "context window")
+
+
+def is_context_length_error(error: BaseException) -> bool:
+    """True when *error* is a host's refusal of a request past the model's
+    context window (HTTP 400 or 413 saying so)."""
+    if not isinstance(error, openai.APIStatusError) or error.status_code not in (400, 413):
+        return False
+    text = str(error).lower()
+    return any(marker in text for marker in _CONTEXT_FULL_MARKERS)
 
 
 class ChatToolAgent(BasicAgent):
@@ -61,9 +93,8 @@ class ChatToolAgent(BasicAgent):
         system_prompt: The system message.
         query_template, report_template: The user message of a question
             and of a report request (``{Question}``).
-        max_output_tokens: The run's output-token setting
-            (``utils.models.effective_max_output_tokens``).
-        max_tokens_per_call: ``max_tokens`` of one call (forced answers too).
+        max_tokens_per_call: ``max_tokens`` of one call (forced answers too),
+            lowered when the context window leaves less.
         output_budget: The output tokens of the whole query, after which the
             answer is forced; None: no budget.
         sampling: The sampling settings of every request
@@ -76,15 +107,14 @@ class ChatToolAgent(BasicAgent):
 
     def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5, *,
                  endpoint: AgentEndpoint, system_prompt: str, query_template: str, report_template: str,
-                 max_output_tokens: int, max_tokens_per_call: int, output_budget: Optional[int],
-                 sampling: Dict[str, Any], verbose: bool = True, task: str = "qa") -> None:
+                 max_tokens_per_call: int, output_budget: Optional[int], sampling: Dict[str, Any],
+                 verbose: bool = True, task: str = "qa") -> None:
         super().__init__(llm_client, retriever, max_iteration, seen_top_k)
         # "report": the response is a report (report_template), its docid
         # citations numbered at the end (``_number_citations``).
         self.task = task
         self.verbose = verbose
         self.endpoint = endpoint
-        self.max_output_tokens = max_output_tokens
         self._query_template = query_template
         self._report_template = report_template
         self._max_tokens_per_call = max_tokens_per_call
@@ -102,22 +132,28 @@ class ChatToolAgent(BasicAgent):
             model_name=endpoint.model,
             api_base=endpoint.base_url,
             api_key=endpoint.api_key,
-            max_output_tokens=max_output_tokens,
-            reasoning_effort=self._reasoning_effort,
+            request_timeout=endpoint.timeout,
+            max_retries=endpoint.max_retries,
             system_prompt=system_prompt,
             format_instructions=OSS_REPORT_FORMAT if task == "report" else OSS_FORMAT,
         )
         self._extras: Dict[str, Any] = {}
         self._logprob_calls: List[CallLogprobs] = []
         self._hosts: Counter = Counter()
+        self._cumulative_output_tokens = 0
+        # The prompt tokens of the query's last turn and the message it
+        # ended with (``_context_room``); None before the first turn.
+        self._measured: Optional[Tuple[int, Any]] = None
 
     # ── Requests ──────────────────────────────────────────────────────────────
 
     def _chat(self, messages: List[Any], *, max_tokens: int, tools: Optional[List[Dict[str, Any]]] = None,
               kind: str, iteration: Optional[int] = None):
         """One chat completions request: the agent's settings and the
-        endpoint's; the reply's logprobs (vLLM) and host (OpenRouter) are
-        kept for the query.  *kind*: ``turn`` or ``force``."""
+        endpoint's.  The reply's usage is counted (token meter, the query's
+        output tokens), its logprobs (vLLM) and host (OpenRouter) kept for the
+        query, and a turn's prompt tokens kept for ``_context_room``.
+        *kind*: ``turn`` or ``force``."""
         request: Dict[str, Any] = {
             "model": self.endpoint.model,
             "messages": messages,
@@ -128,6 +164,12 @@ class ChatToolAgent(BasicAgent):
         if tools:
             request["tools"] = tools
         response = self._openai_client().chat.completions.create(**request)
+        usage = getattr(response, "usage", None)
+        self.token_meter.record_usage(usage)
+        if usage:
+            self._cumulative_output_tokens += usage.completion_tokens or 0
+            if kind == "turn" and usage.prompt_tokens and messages:
+                self._measured = (usage.prompt_tokens, messages[-1])
         if self.endpoint.top_logprobs and response.choices:
             record = call_logprobs(response.choices[0], self.endpoint.top_logprobs, kind, iteration)
             if record is not None:
@@ -137,28 +179,42 @@ class ChatToolAgent(BasicAgent):
             self._hosts[host] += 1
         return response
 
-    def _force_answer_chat_in_conversation(self, messages: List[Any]) -> Optional[str]:
-        """The conversation (its first iteration dropped) with the forced
-        answer instruction; the reply's text (None when the call fails)."""
-        cfg = self.inference_config
-        trimmed = self._trim_first_iteration(messages)
-        trimmed.append({"role": "user", "content": force_answer_prompt(cfg.format_instructions, self.force_instruction)})
-        try:
-            return self._chat(trimmed, max_tokens=self._max_tokens_per_call, kind="force").choices[0].message.content
-        except Exception as e:  # noqa: BLE001 - the compressed prompt is tried next
-            logger.warning("Force answer (in conversation) failed: %s", e)
+    def _context_room(self, messages: List[Any]) -> Optional[int]:
+        """The output tokens the context window leaves a call on *messages*
+        (None: the window is not known).  The prompt is estimated from the
+        last turn's measured prompt tokens, when *messages* holds the message
+        that prompt ended with (a forced answer's trimmed history too: an
+        estimate above its size), plus the messages after it at
+        :data:`CHARS_PER_TOKEN`, plus :data:`CONTEXT_MARGIN_TOKENS`."""
+        window = self.endpoint.max_model_len
+        if window is None:
             return None
+        known, start = 0, 0
+        if self._measured is not None:
+            tokens, last = self._measured
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i] is last:
+                    known, start = tokens, i + 1
+                    break
+        chars = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages[start:])
+        return window - (known + chars // CHARS_PER_TOKEN + CONTEXT_MARGIN_TOKENS)
 
-    def _force_answer_chat_compressed(self, query: str, reasoning_path: List[Dict[str, Any]]) -> Optional[str]:
-        """A new conversation with the evidence of *reasoning_path* (the last
-        resort); the reply's text (None when the call fails)."""
-        cfg = self.inference_config
-        prompt = self._build_force_answer_prompt(query, reasoning_path, cfg.format_instructions)
-        messages = [{"role": "system", "content": cfg.system_prompt}, {"role": "user", "content": prompt}]
+    def _force_chat(self, messages: List[Any]) -> Optional[str]:
+        """One forced answer call (``max_tokens_per_call``, lowered to the
+        room the context window leaves, at least :data:`MIN_CALL_TOKENS`: the
+        estimate is above a trimmed history's size, so the call is sent even
+        when it says the context is full); the reply's text, None when the
+        host says the context is full.  Any other error propagates."""
+        max_tokens = self._max_tokens_per_call
+        room = self._context_room(messages)
+        if room is not None:
+            max_tokens = min(max_tokens, max(room, MIN_CALL_TOKENS))
         try:
-            return self._chat(messages, max_tokens=self._max_tokens_per_call, kind="force").choices[0].message.content
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Force answer (compressed) failed: %s", e)
+            return self._chat(messages, max_tokens=max_tokens, kind="force").choices[0].message.content
+        except openai.APIStatusError as e:
+            if not is_context_length_error(e):
+                raise
+            logger.warning("Force answer failed, the context is full: %s", e)
             return None
 
     def _forced_answer(self, messages: List[Any], query: str, reasoning_path: List[Dict[str, Any]],
@@ -183,17 +239,16 @@ class ChatToolAgent(BasicAgent):
 
     # ── What the agents set ───────────────────────────────────────────────────
 
-    def _turn_calls(self, message: Any, reasoning: Optional[str], text: Optional[str],
-                    calls: List[Dict[str, Any]], tools: List[Dict[str, Any]]
-                    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-        """The tool calls of a reply (each ``{"id", "name", "arguments"}``)
-        and the assistant message to keep for it (None: the reply as it is,
-        :meth:`_assistant_message`)."""
-        return calls, None
+    def _turn_calls(self, reasoning: Optional[str], calls: List[Dict[str, Any]],
+                    tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The tool calls of a reply (each ``{"id", "name", "arguments"}``),
+        which the history keeps (:meth:`_assistant_message`)."""
+        return calls
 
-    def _on_reasoning_only(self, messages: List[Any], assistant: Dict[str, Any]) -> None:
-        """Go on after a reply with reasoning only: it is kept and the model
-        writes again."""
+    def _on_reasoning_only(self, messages: List[Any], assistant: Dict[str, Any],
+                           finish_reason: Optional[str]) -> None:
+        """Go on after a reply with reasoning only (*finish_reason*: the
+        reply's): it is kept and the model writes again."""
         messages.append(assistant)
 
     #: A reply with reasoning only ends a run without tools (``answer_only``):
@@ -247,6 +302,7 @@ class ChatToolAgent(BasicAgent):
         self._extras = {}
         self._logprob_calls = []
         self._hosts = Counter()
+        self._measured = None
 
         template = self._report_template if self.task == "report" else self._query_template
         messages: List[Any] = [
@@ -261,6 +317,7 @@ class ChatToolAgent(BasicAgent):
         self._print(f"Query: {query}")
 
         reasoning_only = 0
+        empty_replies = 0
         transient_retries = 0
         iteration = 1
         last_completed = 0
@@ -279,6 +336,14 @@ class ChatToolAgent(BasicAgent):
                     prediction = self._forced_answer(messages, query, reasoning_path, "context_limit")
                     break
                 max_tokens = min(max_tokens, remaining)
+            room = self._context_room(messages)
+            if room is not None:
+                if room < MIN_CALL_TOKENS:
+                    logger.info("Context full (%d tokens left), forcing final answer", room)
+                    self._print("Context full, forcing final answer in conversation")
+                    prediction = self._forced_answer(messages, query, reasoning_path, "context_limit")
+                    break
+                max_tokens = min(max_tokens, room)
             try:
                 response = self._chat(messages, max_tokens=max_tokens, tools=tools, kind="turn", iteration=iteration)
             except TRANSIENT_API_ERRORS as e:
@@ -289,21 +354,16 @@ class ChatToolAgent(BasicAgent):
                     time.sleep(2 ** transient_retries)
                     continue
                 logger.warning(f"Iteration {iteration} server error, retries used up: {e}")
-                self._print("API keeps failing, forcing final answer in conversation")
-                prediction = self._forced_answer(messages, query, reasoning_path, "context_limit")
-                last_completed = iteration
-                break
-            except Exception as e:  # noqa: BLE001 - e.g. the context is full
-                logger.warning(f"Iteration {iteration} API error: {e}")
+                raise
+            except openai.APIStatusError as e:
+                if not is_context_length_error(e):
+                    raise
+                logger.warning(f"Iteration {iteration}: the context is full: {e}")
                 self._print("Context limit hit, forcing final answer in conversation")
                 prediction = self._forced_answer(messages, query, reasoning_path, "context_limit")
                 last_completed = iteration
                 break
             transient_retries = 0
-
-            if response.usage:
-                self._cumulative_output_tokens += response.usage.completion_tokens or 0
-            self.token_meter.record_usage(getattr(response, "usage", None))
 
             message = response.choices[0].message
             reasoning = read_reasoning(message)
@@ -318,8 +378,23 @@ class ChatToolAgent(BasicAgent):
                       f"| content(len={len(text or '')})={(text or '')[:160]!r} "
                       f"| tool_calls={[(c['name'], c['arguments'][:80]) for c in calls]}", flush=True)
 
-            calls, kept = self._turn_calls(message, reasoning, text, calls, tools)
-            assistant = kept or self._assistant_message(message, reasoning, text, calls)
+            calls = self._turn_calls(reasoning, calls, tools)
+
+            # An empty reply (no reasoning, no text, no tool call): the same
+            # iteration is sent again, nothing kept; the query fails when
+            # they go on.
+            if not reasoning and not text and not calls:
+                finish = response.choices[0].finish_reason
+                if empty_replies >= MAX_EMPTY_REPLIES:
+                    raise RuntimeError(f"Iteration {iteration}: {empty_replies + 1} empty replies in a row "
+                                       f"(finish={finish})")
+                empty_replies += 1
+                logger.warning("Iteration %d: empty reply (finish=%s), retry %d/%d",
+                               iteration, finish, empty_replies, MAX_EMPTY_REPLIES)
+                time.sleep(2 ** empty_replies)
+                continue
+            empty_replies = 0
+            assistant = self._assistant_message(message, reasoning, text, calls)
 
             # A reply with reasoning only (no text, no tool call): the model
             # is asked again (not counted as an iteration).
@@ -334,7 +409,7 @@ class ChatToolAgent(BasicAgent):
                     logger.warning("Too many reasoning-only responses, breaking loop")
                     last_completed = iteration
                     break
-                self._on_reasoning_only(messages, assistant)
+                self._on_reasoning_only(messages, assistant, response.choices[0].finish_reason)
                 continue
             reasoning_only = 0
             messages.append(assistant)
@@ -384,6 +459,43 @@ class ChatToolAgent(BasicAgent):
             prediction = self._number_citations(prediction, reasoning_path)
         return reasoning_path, prediction, last_completed
 
+    def _replay_prefix(self, messages: List[Any], prefix: List[Any], reasoning_path: List[Dict[str, Any]]) -> int:
+        """Append the turns of *prefix* to *messages* as the agent's own
+        (the assistant message of its reasoning and search calls, built as a
+        live turn's, :meth:`_assistant_message`, then each call's output
+        formatted by ``_format_search_results``) and record their steps in
+        *reasoning_path* (``_record_iteration``, ``"replayed": True``);
+        returns the iteration number of the last turn (0 for an empty
+        prefix).  A turn's number is its ``iteration``, or the one after the
+        previous turn."""
+        iteration = 0
+        for turn in prefix:
+            iteration = turn.iteration if turn.iteration is not None and turn.iteration > iteration else iteration + 1
+            calls = [{"id": f"call_replay_{iteration}_{j}", "name": "search",
+                      "arguments": json.dumps({"query": c.query})} for j, c in enumerate(turn.calls)]
+            # No reply object: no OpenRouter reasoning_details (a saved turn
+            # keeps its reasoning text only).
+            messages.append(self._assistant_message(None, turn.reasoning or None, "", calls))
+            for call, prefix_call in zip(calls, turn.calls):
+                messages.append(self._build_tool_response_message(
+                    call["id"], self._format_search_results(prefix_call.docs)))
+            sub = len(turn.calls) > 1
+            steps = [{
+                "action_type": "search",
+                "think": turn.reasoning if j == 0 else "",
+                "search_query": call.query,
+                "docs": call.docs,
+                "all_docs": call.docs,
+                "component_doc_ids": [d.get("doc_id", "") for d in call.docs[: self.seen_top_k]],
+                "iteration": iteration,
+                "sub_iter": j if sub else None,
+                "tokens": None,
+                "replayed": True,
+            } for j, call in enumerate(turn.calls)]
+            self._record_iteration(reasoning_path, steps, [c.query for c in turn.calls],
+                                   [d for c in turn.calls for d in c.docs[: self.seen_top_k]], iteration)
+        return iteration
+
     def _run_calls(self, messages: List[Any], calls: List[Dict[str, Any]], query: str, reasoning: Optional[str],
                    text: Optional[str], iteration: int, reasoning_path: List[Dict[str, Any]]) -> None:
         """Run the tool calls of one turn, append their outputs to *messages*
@@ -413,10 +525,13 @@ class ChatToolAgent(BasicAgent):
 
                 self._notify_progress("search", iteration)
                 self._vprint(iteration, "search", search_query, sub_iter=sub_iter)
-                if self.search_tool is not None:
-                    docs = self.search_tool.execute(search_query, original_query=query, reasoning=reasoning or None)
-                else:
-                    docs = self.retrieve_documents(search_query, original_query=query)
+                try:
+                    if self.search_tool is not None:
+                        docs = self.search_tool.execute(search_query, original_query=query, reasoning=reasoning or None)
+                    else:
+                        docs = self.retrieve_documents(search_query, original_query=query)
+                except Exception as e:  # noqa: BLE001 - the query fails, below
+                    raise RetrievalFailed(f"search {search_query!r} failed: {e}") from e
                 self._vprint_docs(iteration, docs[:self.seen_top_k], sub_iter=sub_iter)
                 steps.append({
                     "action_type": "search",
@@ -432,6 +547,8 @@ class ChatToolAgent(BasicAgent):
                 messages.append(self._build_tool_response_message(call["id"], self._format_search_results(docs)))
                 subqueries.append(search_query)
                 seen_docs.extend(docs[:self.seen_top_k])
+            except RetrievalFailed:
+                raise
             except Exception as e:  # noqa: BLE001 - the model gets the error as the call's output
                 error_msg = f"Error executing {call.get('name', 'unknown')}: {e}"
                 logger.warning(error_msg)

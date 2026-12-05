@@ -13,8 +13,9 @@ call).  The arrays of a query's calls are saved together, in call order:
     call_kind      (C,)   str      "turn" (an iteration) or "force" (a forced answer)
     call_iteration (C,)   int32    the iteration of the call (-1: none)
 
-An API run has no such file.  Written before the trajectory's meta line
-(``utils.run_files.save_query_outputs``), so a finished query has its file.
+An API run (or one with logprobs off) has no such file.  Written before the
+trajectory's meta line (``utils.run_files.save_query_outputs``), so a
+finished query has its file.
 """
 
 import os
@@ -33,8 +34,11 @@ def logprobs_path(run_dir: Union[str, Path], query_id: str) -> Path:
 
 def save_logprobs(run_dir: Union[str, Path], query_id: str, calls: Sequence[Any]) -> None:
     """Write *calls* (``CallLogprobs``, in call order) to
-    ``logprobs/{query_id}.npz``, atomically (a temp file moved onto it)."""
+    ``logprobs/{query_id}.npz``, atomically (a temp file moved onto it).
+    Without calls the query has no file: one an earlier attempt left is
+    deleted."""
     if not calls:
+        logprobs_path(run_dir, query_id).unlink(missing_ok=True)
         return
     k = max(c.top_logprobs.shape[1] for c in calls)
     top = [np.pad(c.top_logprobs, ((0, 0), (0, k - c.top_logprobs.shape[1])), constant_values=-np.inf)

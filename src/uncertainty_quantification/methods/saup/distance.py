@@ -60,6 +60,10 @@ BATCH = 32
 #: The model's weights and activations, and the device kind.
 DTYPE = "float32"
 DEVICE = "cuda"
+#: Its GPU memory (GB): ~0.5 GB of fp32 weights, a batch's activations, the
+#: CUDA context and allocator slack (as the BERT-size encoders of
+#: ``pipeline.resources.ENCODER_GPU_GB``).
+GPU_GB = 2
 #: Special tokens of a RoBERTa pair: ``<s> q </s></s> c </s>``.
 _PAIR_SPECIALS = 4
 
@@ -97,13 +101,24 @@ class SquadModel:
         self.device = None
         self._lock = threading.Lock()
 
-    def load(self) -> "SquadModel":
+    def load(self, gpu: Optional[str] = None) -> "SquadModel":
+        """Load the model on the GPU *gpu* (a real id, ``UQContext.gpu_ids``:
+        the one the uq stage's uq model server left room on), else on
+        torch's current device."""
         import torch
         from transformers import AutoModelForQuestionAnswering
 
+        from reasoner_component.vllm_server.process import visible_gpus
+
         if not torch.cuda.is_available():
             raise RuntimeError("saup scores its distances on a GPU: none is visible")
-        self.device = f"cuda:{torch.cuda.current_device()}"
+        visible = visible_gpus()
+        # The GPU's position among torch's devices (they are the visible ones
+        # unless CUDA started under another CUDA_VISIBLE_DEVICES).
+        if gpu is not None and gpu in visible and torch.cuda.device_count() == len(visible):
+            self.device = f"cuda:{visible.index(gpu)}"
+        else:
+            self.device = f"cuda:{torch.cuda.current_device()}"
         self.model = AutoModelForQuestionAnswering.from_pretrained(
             MODEL_PATH, revision=MODEL_REVISION, dtype=getattr(torch, DTYPE), device_map={"": self.device})
         self.model.eval()
