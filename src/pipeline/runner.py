@@ -1,8 +1,6 @@
 """The run of the stages of ``--stage``, then the evaluation of the stage's
 scope."""
 
-from typing import Optional
-
 from evaluation.runner import build_evaluators, evaluate_and_save, load_run_results
 from utils.run_files import scan_queries
 
@@ -11,8 +9,8 @@ from .run_plan import GENERATES, QUANTIFIES, RunPlan
 from .uq_stage import run_uq, uq_run_names
 
 
-def run_pipeline(plan: RunPlan, data_path: str, policy_model: str = "cpm_report", verbose: bool = True,
-                 workers: int = 1, worker_config: Optional[dict] = None, **kwargs):
+def run_pipeline(plan: RunPlan, data_path: str, agent_model: str = "cpm_report", verbose: bool = True,
+                 workers: int = 1, **kwargs):
     """Run the stages of ``kwargs["stage"]`` (see
     ``experiments/inference/dra_inference.py``), then evaluate the stage's
     scope (generate: the generation; uq: the runs of its methods; eval, all:
@@ -25,15 +23,10 @@ def run_pipeline(plan: RunPlan, data_path: str, policy_model: str = "cpm_report"
     Args:
         plan:          From ``pipeline.run_plan.prepare_run``.
         data_path:     Path to dataset directory (nuggets of the report datasets).
-        policy_model:  Agent to use (internal name); one of ALL_AGENTS.
+        agent_model:  Agent to use (internal name); one of ALL_AGENTS.
         verbose:       Whether to print detailed logs.
-        workers:       Query-level worker processes of the generate stage.
-                       1 = sequential (default). >1 = one process per worker
-                       (one GPU each on a GPU machine, CPU otherwise), queries
-                       split across them; each saves its queries' files
-                       straight to the run directory.
-        worker_config: Serialisable config dict passed to each worker so it
-                       can rebuild the agent stack.  Required when workers > 1.
+        workers:       The generate stage's query threads (one agent each,
+                       one shared search tool): 1 = sequential (default).
         **kwargs:      Agent-specific, uq and evaluation parameters.
     """
     dataset, run_dir, answers = plan.dataset, plan.run_dir, plan.answers
@@ -44,7 +37,7 @@ def run_pipeline(plan: RunPlan, data_path: str, policy_model: str = "cpm_report"
                                   data_path=data_path, split=plan.split)
 
     if stage in GENERATES and plan.queries:
-        run_generate_stage(plan, policy_model, kwargs["llm_model"], verbose, workers, worker_config, kwargs)
+        run_generate_stage(plan, agent_model, kwargs["llm_model"], verbose, workers, kwargs)
     if stage in QUANTIFIES:
         run_uq(plan, verbose, {**kwargs, "data_path": data_path})
 

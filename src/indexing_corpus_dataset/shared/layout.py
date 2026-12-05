@@ -219,6 +219,12 @@ DATASET_SPECS = {
     "webshaper": DatasetSpec(
         dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
+    ),    # openresearcher: OpenResearcher's Voyager1.0 and WebDancer questions
+    # over corpus_wiki_web, as webshaper; gold pages the Serper and scraped
+    # pages of the release.
+    "openresearcher": DatasetSpec(
+        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
 }
 
@@ -227,7 +233,8 @@ DATASET_SPECS = {
 # downloaded ones, and trqa_test (built from the download, ``trqa_raw``)
 # with corpus_wiki_web (``DATA_ROOT/wiki_web``, the corpus of the training
 # datasets but the TRQA ones).
-BUILT_DATASETS = frozenset({"infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper"})
+BUILT_DATASETS = frozenset({"infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper",
+                            "openresearcher"})
 
 # Splits of a training dataset: ``all`` holds every query of the dataset as
 # built, one row per query with its ``split`` (training_datasets/annotation/rows.py);
@@ -251,7 +258,7 @@ TRQA_RAW_FOLDER = "trqa_raw"
 # ``DATA_ROOT/{WIKI_WEB_FOLDER}``: InfoSeek's wiki-25-512 (downloaded) then
 # WebShaper's web gold pages (built by webshaper's data_prepare), every id
 # a string (``training_datasets/corpus/corpus_file.py``).
-WIKI_WEB_DATASETS = frozenset({"infoseek_hard", "frames", "webshaper"})
+WIKI_WEB_DATASETS = frozenset({"infoseek_hard", "frames", "webshaper", "openresearcher"})
 WIKI_WEB_FOLDER, WIKI_WEB_CORPUS = "wiki_web", "corpus_wiki_web"
 
 # Every dataset of the inference CLI and the index builder; its corpus and

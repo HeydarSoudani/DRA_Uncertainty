@@ -64,7 +64,7 @@ def disable_native_thinking(generator):
     """Switch *generator*'s own reasoning off for every call; returns it.
 
     For models that must answer in plain text within a token budget (belief
-    extraction, belief updater, the belief-aware policy, the judge): with
+    extraction, belief updater, the agent, the judge): with
     reasoning on, a thinking model can spend the whole budget before writing
     the answer.  Takes any generator or a ``LiteLLMClient``.
     """
@@ -82,7 +82,7 @@ def setup_llm(args) -> Optional[BaseGenerator]:
       * everything else            → ``APIGenerator``
         (Azure/Anthropic/OpenAI/OpenRouter)
     """
-    if args.policy_model in SELF_MANAGED_LLM_AGENTS:
+    if args.agent_model in SELF_MANAGED_LLM_AGENTS:
         return None
 
     spec = server_spec(args.llm_model)
@@ -111,17 +111,17 @@ def setup_llm(args) -> Optional[BaseGenerator]:
 
 def run_servers(args) -> List[ServerSpec]:
     """The vLLM servers the run of *args* needs: its agent's (unless the agent
-    runs on OpenRouter, or ``$VLLM_API_BASE`` points ``setup_llm`` at a server
-    of your own) and its vLLM rerankers', one per port."""
+    runs on OpenRouter, ``--agent-backend``, or ``$VLLM_API_BASE`` points
+    ``setup_llm`` at a server of your own) and its vLLM rerankers', one per port."""
     specs: List[ServerSpec] = []
-    cli_name = getattr(args, "policy_model_cli", args.policy_model)
-    if resolve_agent_backend(cli_name)[0] == "api":
+    cli_name = getattr(args, "agent_model_cli", args.agent_model)
+    if resolve_agent_backend(cli_name, args.agent_backend)[0] == "api":
         print(f"[vLLM] '{cli_name}' routed to OpenRouter: no vLLM server needed.")
-    elif args.policy_model not in SELF_MANAGED_LLM_AGENTS and os.getenv("VLLM_API_BASE"):
+    elif args.agent_model not in SELF_MANAGED_LLM_AGENTS and os.getenv("VLLM_API_BASE"):
         print(f"[vLLM] VLLM_API_BASE is set: using the server at {os.getenv('VLLM_API_BASE')}, starting none.")
     else:
         # The oss agent asks its server for "openai/<llm_model>" (oss_agent.py).
-        model = f"openai/{args.llm_model}" if args.policy_model == "oss" else args.llm_model
+        model = f"openai/{args.llm_model}" if args.agent_model == "oss" else args.llm_model
         agent_spec = server_spec(model)
         if agent_spec is not None:
             specs.append(agent_spec)

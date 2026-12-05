@@ -1,4 +1,4 @@
-"""The models of a run: the policy and belief model maps, the agents'
+"""The models of a run: the agent and uq model maps, the agents'
 sampling settings, the trained belief checkpoints and the OpenRouter routing.
 
 No heavy imports — this module must be safe to import from anywhere
@@ -7,7 +7,6 @@ without triggering circular dependencies.
 
 import functools
 import logging
-import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -18,14 +17,14 @@ from utils.paths import OUTPUT_ROOT, REPO_ROOT
 # Model maps and agent categories
 # ---------------------------------------------------------------------------
 
-# Single source of truth: CLI --policy-model value → the LLM it runs on.
+# Single source of truth: CLI --agent-model value → the LLM it runs on.
 # An LLM with a vLLM server spec (reasoner_component/vllm_server/registry.py, SERVERS) runs on
 # that local server; any other goes through its hosted API.
 # --llm-model is no longer a CLI input; it is derived from this map.
 # Some agents are exposed under multiple CLI names so different model sizes are
-# selectable (oss_20b / oss_120b → "oss"); POLICY_MODEL_ALIAS maps each back to
+# selectable (oss_20b / oss_120b → "oss"); AGENT_MODEL_ALIAS maps each back to
 # the internal agent name used by AGENT_MAP / SELF_MANAGED_LLM_AGENTS.
-POLICY_MODEL_TO_LLM: Dict[str, str] = {
+AGENT_MODEL_TO_LLM: Dict[str, str] = {
     # self-managed (vLLM)
     "cpm_report":  "openbmb/AgentCPM-Report",
     "cpm_explore": "openbmb/AgentCPM-Explore",
@@ -49,12 +48,16 @@ POLICY_MODEL_TO_LLM: Dict[str, str] = {
 }
 
 
-# CLI --uq-model value → the LLM of the uq methods' calls (the belief model: belief init,
-# belief update, final score); the models differ in size (the belief model
-# size study), all run with the same prompts and settings.  The full id is
-# what the belief bank and run_config.json record.  A "vllm/<HF name>" LLM is
-# served locally by the uq stage (reasoner_component.vllm_server.serve, its spec
-# in reasoner_component/vllm_server/registry.py; needs a GPU); the others go through OpenRouter.
+# CLI --uq-model value + --uq-backend → the LLM of the uq methods' calls (the
+# belief model: belief init, belief update, final score; every baseline); the
+# models differ in size (the belief model size study), all run with the same
+# prompts and settings.  The full id is what the belief bank and run_config.json
+# record.  ``vllm`` (UQ_MODEL_ROUTES): a "vllm/<HF name>" LLM the uq stage serves
+# on the job's GPUs (pipeline.resources.plan_uq_gpus, its spec in
+# reasoner_component/vllm_server/registry.py), the token logprobs read from it;
+# ``api``: OpenRouter, pinned to hosts of the same precision
+# (BELIEF_OPENROUTER_PROVIDER; P(True): LOGPROB_OPENROUTER_PROVIDER).  The same
+# requests on both (uncertainty_quantification.shared.uq_llm).
 #
 # The trained belief models (experiments/training/train_belief_model.py) are
 # served like their student: each is the selected checkpoint of one training
@@ -74,20 +77,58 @@ def trained_belief_checkpoint(student: str, run: str) -> Path:
     return BELIEF_TRAINING_ROOT / student / run / "final"
 
 
-BELIEF_MODEL_TO_LLM: Dict[str, str] = {
-    "qwen3.5_4b":  "vllm/Qwen/Qwen3.5-4B",
-    "qwen3.5_9b":  "openrouter/qwen/qwen3.5-9b",
-    "qwen3.6_27b": "openrouter/qwen/qwen3.6-27b",
-    **{name: f"vllm/{trained_belief_checkpoint(*run)}" for name, run in TRAINED_BELIEF_RUNS.items()},
+#: ``--uq-backend`` values: where the uq model runs (``resolve_uq_model``).
+UQ_BACKENDS = ("vllm", "api")
+DEFAULT_UQ_BACKEND = "api"
+
+#: Each uq model's routes, by backend.  The local weights are those of its
+#: OpenRouter hosts' precision (BELIEF_OPENROUTER_PROVIDER): qwen3.5-9b bf16;
+#: qwen3.6-27b fp8 (its hosts state no other), so Qwen3.6-27B-FP8 locally.
+#: Qwen3.5-4B (no OpenRouter host) and the trained belief models are local only.
+UQ_MODEL_ROUTES: Dict[str, Dict[str, str]] = {
+    "qwen3.5_4b":  {"vllm": "vllm/Qwen/Qwen3.5-4B"},
+    "qwen3.5_9b":  {"vllm": "vllm/Qwen/Qwen3.5-9B", "api": "openrouter/qwen/qwen3.5-9b"},
+    "qwen3.6_27b": {"vllm": "vllm/Qwen/Qwen3.6-27B-FP8", "api": "openrouter/qwen/qwen3.6-27b"},
+    **{name: {"vllm": f"vllm/{trained_belief_checkpoint(*run)}"} for name, run in TRAINED_BELIEF_RUNS.items()},
 }
-_remote_students = [s for s in STUDENT_BELIEF_MODELS if not BELIEF_MODEL_TO_LLM[s].startswith("vllm/")]
+_remote_students = [s for s in STUDENT_BELIEF_MODELS if "vllm" not in UQ_MODEL_ROUTES[s]]
 if _remote_students:
     raise ValueError(f"STUDENT_BELIEF_MODELS: {_remote_students} are not local (vllm/) belief models")
 
 
+def resolve_uq_model(name: str, backend: str) -> str:
+    """The full id of the uq model *name* (``--uq-model``) on *backend*
+    (``--uq-backend``): ``vllm/<weights>`` or ``openrouter/<slug>``.  A
+    model without that route raises ValueError (never moved to the other
+    backend silently)."""
+    if backend not in UQ_BACKENDS:
+        raise ValueError(f"uq backend {backend!r}: one of {', '.join(UQ_BACKENDS)}")
+    routes = UQ_MODEL_ROUTES.get(name)
+    if routes is None:
+        raise ValueError(f"uq model {name!r}: one of {', '.join(UQ_MODEL_ROUTES)}")
+    if backend not in routes:
+        raise ValueError(f"uq model {name!r} runs on {' or '.join(routes)} only, not {backend} "
+                         f"(--uq-backend {next(iter(routes))})")
+    return routes[backend]
+
+
+def uq_model_label(name: str, backend: str) -> str:
+    """The name of the uq model *name* on *backend* in a run: its folder
+    under ``uq/{method}/`` and its ``uq_methods`` key (``qwen3.6_27b_api``)."""
+    return f"{name}_{backend}"
+
+
+def split_uq_model_label(label: str) -> Tuple[str, str]:
+    """``(name, backend)`` of a :func:`uq_model_label`."""
+    name, _, backend = label.rpartition("_")
+    if backend not in UQ_BACKENDS or name not in UQ_MODEL_ROUTES:
+        raise ValueError(f"{label!r} is no uq model label ({{model}}_{{{'|'.join(UQ_BACKENDS)}}})")
+    return name, backend
+
+
 def student_weights(student: str) -> str:
     """The Hugging Face weights of the student belief model *student*."""
-    return BELIEF_MODEL_TO_LLM[student].removeprefix("vllm/")
+    return UQ_MODEL_ROUTES[student]["vllm"].removeprefix("vllm/")
 
 
 DEFAULT_BELIEF_MODEL = "qwen3.6_27b"
@@ -118,15 +159,15 @@ LOGPROB_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
 }
 
 
-# CLI --policy-model value → internal agent name (when they differ).
-POLICY_MODEL_ALIAS: Dict[str, str] = {
+# CLI --agent-model value → internal agent name (when they differ).
+AGENT_MODEL_ALIAS: Dict[str, str] = {
     "oss_20b":  "oss",
     "oss_120b": "oss",
 }
 
 
 # Sampling temperature per agent, keyed by the internal agent name (the value
-# POLICY_MODEL_ALIAS resolves to, not the CLI name).  Each agent was tuned at a
+# AGENT_MODEL_ALIAS resolves to, not the CLI name).  Each agent was tuned at a
 # different point: the values here are the ones its own constructor defaults to,
 # lifted into one table so a run cannot silently override them.
 #
@@ -144,8 +185,8 @@ AGENT_TEMPERATURE: Dict[str, float] = {
 }
 
 
-def resolve_temperature(policy_model: str, explicit: Optional[float] = None) -> float:
-    """The temperature a run of ``policy_model`` uses.
+def resolve_temperature(agent_model: str, explicit: Optional[float] = None) -> float:
+    """The temperature a run of ``agent_model`` uses.
 
     ``explicit`` is the run config's ``llm_temperature``: ``None`` means the
     user left it on auto and the agent's own value applies, any float means they
@@ -153,7 +194,7 @@ def resolve_temperature(policy_model: str, explicit: Optional[float] = None) -> 
     """
     if explicit is not None:
         return float(explicit)
-    internal = POLICY_MODEL_ALIAS.get(policy_model, policy_model)
+    internal = AGENT_MODEL_ALIAS.get(agent_model, agent_model)
     return AGENT_TEMPERATURE.get(internal, DEFAULT_AGENT_TEMPERATURE)
 
 
@@ -168,15 +209,64 @@ OUTPUT_TOKEN_CAPS: Dict[str, int] = {
 }
 
 
-def effective_max_output_tokens(policy_model: str, value: int) -> int:
-    """``max_output_tokens_total`` as the agent of ``policy_model`` (CLI or
+def effective_max_output_tokens(agent_model: str, value: int) -> int:
+    """``max_output_tokens_total`` as the agent of ``agent_model`` (CLI or
     internal name) uses it: capped by :data:`OUTPUT_TOKEN_CAPS`."""
-    cap = OUTPUT_TOKEN_CAPS.get(POLICY_MODEL_ALIAS.get(policy_model, policy_model))
+    cap = OUTPUT_TOKEN_CAPS.get(AGENT_MODEL_ALIAS.get(agent_model, agent_model))
     return value if cap is None else min(value, cap)
 
 
 # Agents that manage their own LLM connection (direct vLLM/OpenAI clients)
 SELF_MANAGED_LLM_AGENTS = frozenset({"oss", "tongyi", "glm", "cpm_explore", "cpm_report"})
+
+
+# ---------------------------------------------------------------------------
+# Agents with both backends (--agent-backend vllm | api): one request, two hosts
+# ---------------------------------------------------------------------------
+#
+# The agents below run the same requests on the local vLLM server and on
+# OpenRouter: the backend sets only where a request goes (URL, model id, key,
+# OpenRouter host pin: deep_research_agents.shared.endpoint.AgentEndpoint);
+# the vLLM requests also ask for the token logprobs.  Every sampling setting
+# is sent, never left to a server's defaults, and recorded in run_config.json
+# (pipeline.run_config).  Keyed by the internal agent name.
+
+#: The sampling settings of every request, from the model cards: gpt-oss
+#: temperature 1.0 and top_p 1.0 (OpenAI's recommendation), reasoning effort
+#: high; GLM-4.7-Flash's "default settings" temperature 1.0, top_p 0.95.
+#: ``reasoning_effort`` is sent in each backend's own field
+#: (``AgentEndpoint.request_kwargs``).
+AGENT_SAMPLING: Dict[str, Dict[str, Any]] = {
+    "oss": {"temperature": 1.0, "top_p": 1.0, "reasoning_effort": "high"},
+    "glm": {"temperature": 1.0, "top_p": 0.95},
+}
+
+#: The output tokens of one call (the agent loop's ``max_tokens``): gpt-oss
+#: one call may reason long (its whole OUTPUT_TOKEN_CAPS budget), GLM 4096
+#: per call within its OUTPUT_TOKEN_CAPS budget for the query.
+AGENT_MAX_TOKENS_PER_CALL: Dict[str, Optional[int]] = {"oss": None, "glm": 4096}
+
+#: The OpenRouter hosts each agent's calls are pinned to (no fallback: a run
+#: never moves to an unchecked host).  gpt-oss: these three parsed every
+#: search call (2026-11-10 replay) and serve the same MXFP4 weights as vLLM;
+#: GLM-4.7-Flash: Cloudflare, its only host (2026-12-05; precision not stated,
+#: context 131072, the vLLM server's max_model_len matches it).
+AGENT_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
+    "oss": {"order": ["Parasail", "AkashML", "PrimeIntellect"], "allow_fallbacks": False},
+    "glm": {"order": ["Cloudflare"], "allow_fallbacks": False},
+}
+
+#: The most likely tokens whose logprobs a vLLM-served agent saves per
+#: generated token (vLLM's default --max-logprobs is 20).
+AGENT_TOP_LOGPROBS = 20
+
+
+def agent_sampling(agent_model: str) -> Optional[Dict[str, Any]]:
+    """The sampling settings every request of *agent_model* (CLI or internal
+    name) sends (:data:`AGENT_SAMPLING`); None for an agent without both
+    backends."""
+    settings = AGENT_SAMPLING.get(AGENT_MODEL_ALIAS.get(agent_model, agent_model))
+    return dict(settings) if settings is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +298,7 @@ def _registry_section(name: str) -> Dict[str, str]:
 
 
 def load_openrouter_registry() -> Dict[str, str]:
-    """The policy-model → OpenRouter-slug map of the registry's ``models``."""
+    """The agent-model → OpenRouter-slug map of the registry's ``models``."""
     return _registry_section("models")
 
 
@@ -234,40 +324,56 @@ def model_display_name(model: str) -> str:
     return model.split("/")[-1].lower()
 
 
-def resolve_agent_backend(policy_model: str) -> Tuple[str, Optional[str]]:
-    """Decide how an agent's LLM is served.
+#: ``--agent-backend`` values: where an agent with both a local vLLM server
+#: and an OpenRouter slug runs (``resolve_agent_backend``).
+AGENT_BACKENDS = ("vllm", "api")
 
-    Priority: if the agent is in the OpenRouter registry AND OPENROUTER_API_KEY
-    is set, use the hosted API (no local GPU).  Otherwise fall back to vLLM.
+
+def resolve_agent_backend(agent_model: str, backend: str) -> Tuple[str, Optional[str]]:
+    """Decide how an agent's LLM is served, given the run's choice *backend*
+    (``--agent-backend``: ``vllm`` or ``api``).
+
+    ``vllm``: the local vLLM server, unless the agent runs only on
+    OpenRouter (its ``AGENT_MODEL_TO_LLM`` entry is ``openrouter/...``).
+    ``api``: OpenRouter when the agent is in the OpenRouter registry; an
+    agent missing from it raises ValueError (no silent move to the local
+    server).  The answer does not depend on the environment
+    (it names the run directory); the agent's client needs
+    ``OPENROUTER_API_KEY`` (``pipeline.factories``).
 
     Returns:
         ("api", openrouter_slug) or ("vllm", None).
     """
-    slug = load_openrouter_registry().get(policy_model)
+    if backend not in AGENT_BACKENDS:
+        raise ValueError(f"agent backend {backend!r}: one of {', '.join(AGENT_BACKENDS)}")
+    slug = load_openrouter_registry().get(agent_model)
 
     # The same slug is spelled twice for agents addressed directly through
-    # POLICY_MODEL_TO_LLM: once bare in the registry (which decides the
+    # AGENT_MODEL_TO_LLM: once bare in the registry (which decides the
     # reported backend) and once "openrouter/"-prefixed here (which selects the
     # generator).  Drift between them is silent and ships a run recorded
     # against the wrong model, so say so loudly instead.
-    configured = POLICY_MODEL_TO_LLM.get(policy_model, "")
+    configured = AGENT_MODEL_TO_LLM.get(agent_model, "")
     if configured.startswith("openrouter/"):
         bare = configured.removeprefix("openrouter/")
         if slug is None:
             logging.getLogger(__name__).warning(
                 "Agent %r runs on OpenRouter (%s) but is missing from %s; the run "
                 "will record itself as backend 'vllm'.  Add '%s: %s' to its models "
-                "section.", policy_model, configured,
-                _OPENROUTER_REGISTRY_PATH.name, policy_model, bare,
+                "section.", agent_model, configured,
+                _OPENROUTER_REGISTRY_PATH.name, agent_model, bare,
             )
         elif slug != bare:
             logging.getLogger(__name__).warning(
                 "OpenRouter slug mismatch for %r: registry says %r, "
-                "POLICY_MODEL_TO_LLM says %r.  The registry value is reported as "
+                "AGENT_MODEL_TO_LLM says %r.  The registry value is reported as "
                 "the backend; the latter is what actually gets called.",
-                policy_model, slug, bare,
+                agent_model, slug, bare,
             )
 
-    if slug and os.getenv("OPENROUTER_API_KEY"):
+    if backend == "vllm" and not configured.startswith("openrouter/"):
+        return "vllm", None
+    if slug:
         return "api", slug
-    return "vllm", None
+    raise ValueError(f"agent {agent_model!r} has no OpenRouter route ({_OPENROUTER_REGISTRY_PATH.name}): "
+                     "run it with --agent-backend vllm")

@@ -22,32 +22,26 @@ export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4}
 DATASET=trqa_test                # trqa_test | neuclir | browsecomp_plus | ragtime | infoseek_hard | frames | webshaper | trqa_wiki12_val | trqa_ecommerce_val
 SUBSET=wiki2                       # empty = the dataset's default (layout.DATASET_SPECS); trqa_test: wiki1|wiki2|ecommerce; training datasets: sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test
 RETRIEVER=qwen3_emb_4b
-POLICY_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
+AGENT_MODEL=oss_20b               # glm | oss_20b | oss_120b | tongyi | react | cpm_report | ...
+AGENT_BACKEND=${AGENT_BACKEND:-vllm}  # vllm | api: the backend the generate run used (its folder {agent}_{backend}_{model}); the runs before 2026-12-04 are api
 STAGE=${STAGE:-uq}                 # uq | eval
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence,belief_model}  # uq stage: methods, comma-separated (src/uncertainty_quantification UQ_METHODS)
-WORKERS=${WORKERS:-4}              # uq stage: queries at once per method (dra_inference --workers; threads, API calls only)
-UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b (OpenRouter); qwen3.5_4b and the trained belief models run on local vLLM: scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}/, the others are kept
+WORKERS_FLAG=(${WORKERS:+--workers "$WORKERS"})  # uq stage: queries at once per method are automatic (16 on OpenRouter); WORKERS=N overrides
+UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b on OpenRouter (--uq-backend api); on local vLLM (UQ_BACKEND=vllm, qwen3.5_4b, the trained belief models): scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}_api/, the others are kept
 LIMIT=${LIMIT:-199}                # uq stage only: trajectories left without a file per method (not a total); empty = all
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"
-        --policy-model "$POLICY_MODEL" --quiet)
+        --agent-model "$AGENT_MODEL" --agent-backend "$AGENT_BACKEND" --quiet)
 
-# A uq model served on local vLLM (qwen3.5_4b, the trained belief models
-# {student}_sft / _rl / _rl_own_init: a vllm/ id in utils.models.BELIEF_MODEL_TO_LLM)
-# needs a GPU; so does tracer (its embedder), which stops on a CPU node in its
-# own check.  The other baselines run on OpenRouter only, p_true included.
-if [[ "$STAGE" == "uq" ]]; then
-    UQ_LLM=$(python -c "from utils.models import BELIEF_MODEL_TO_LLM as m; print(m.get('$UQ_MODEL', ''))")
-    if [[ "$UQ_LLM" == vllm/* ]]; then
-        echo "[run_dra_inference_cpu] uq model $UQ_MODEL ($UQ_LLM) is served by local vLLM and needs a GPU: use scripts/run_dra_inference.sh" >&2
-        exit 1
-    fi
-fi
+# The uq model runs on OpenRouter here (--uq-backend api); a model without an
+# OpenRouter route (qwen3.5_4b, the trained belief models) stops in dra_inference.
+# tracer (its embedder) and the sampling methods (the run's retriever) need a GPU
+# and stop on a CPU node in their own checks: scripts/run_dra_inference.sh.
 
 case "$STAGE" in
     uq)
         python experiments/inference/dra_inference.py "${COMMON[@]}" \
-            --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --workers "$WORKERS" ${LIMIT:+--limit "$LIMIT"} ;;
+            --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-backend api "${WORKERS_FLAG[@]}" ${LIMIT:+--limit "$LIMIT"} ;;
     eval)
         python experiments/inference/dra_inference.py "${COMMON[@]}" --stage eval ;;
     *)

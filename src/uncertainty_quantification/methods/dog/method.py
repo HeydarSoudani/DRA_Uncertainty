@@ -39,8 +39,8 @@ it on the saved features (``evaluation.uq.dog``); a cell is one uq run
 (one dataset, one agent; DoG: dataset × model × tool regime).
 
 Where it departs from DoG's code, and why:
-* The builder is one backbone for every baseline (``--uq-model``, through
-  the API with its OpenRouter provider pin), not the agent's own model:
+* The builder is one backbone for every baseline (``--uq-model`` on
+  ``--uq-backend``: local vLLM, or OpenRouter with its provider pin), not the agent's own model:
   every method is compared on the same model.
 * Reasoning off and temperature 0, as for every baseline call (DoG: the
   provider's default temperature, ``reasoning_effort`` low).

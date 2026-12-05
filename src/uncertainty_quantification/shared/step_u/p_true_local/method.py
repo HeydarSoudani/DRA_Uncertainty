@@ -4,8 +4,8 @@ fixed size (``--step-u p_true_local``, the default).
 P(True) as Kadavath et al. 2022 and DoG App. K.1 read it (the True/False
 token logprobs), asked of a step instead of the final answer: the shared
 step-local prompt and window (``step_u.local``), the ``p_true`` method's
-call (OpenRouter, pinned to the host that returns logprobs; reasoning off,
-greedy; ``methods.p_true.PTrueScorer``) with this function's system prompt
+call (local vLLM, or OpenRouter pinned to the host that returns logprobs;
+reasoning off, greedy; ``methods.p_true.PTrueScorer``) with this function's system prompt
 (``prompts/``), and each claim's P(True) read on its reply line
 (``parse``).  U_obs of the step before = 1 - P(True) of its ``Documents``
 claim.

@@ -48,8 +48,8 @@ files changes that date, so a query run again after it gets another prompt
 (the setting does not change: its saved file is kept, not run again).
 
 Where it departs from the paper, and why:
-* The autorater is one backbone for every baseline (``--uq-model``, through
-  the API with its OpenRouter provider pin, or local vLLM), reasoning off,
+* The autorater is one backbone for every baseline (``--uq-model`` on
+  ``--uq-backend``: local vLLM, or OpenRouter with its provider pin), reasoning off,
   temperature 0 (paper: Gemini 1.5 Pro 1-shot for its analysis, FLAMe on
   1,600-token chunks for selective generation).
 * The context is every document the agent saw, in one call when it fits

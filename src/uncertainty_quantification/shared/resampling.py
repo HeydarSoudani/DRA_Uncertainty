@@ -36,9 +36,12 @@ index, rerankers, ``top_k`` and ``seen_top_k``).
   uq model's apart (``agent_tokens``, ``uq_tokens``).
 
 Agents: the tool-calling agents that continue from a prefix (``oss``,
-``glm``: ``SUPPORTS_PREFIX``) through the API (a ``vllm`` agent backend
-would need its server, which the uq stage does not start).  The dense
-retrievers encode queries on a GPU when one is visible.
+``glm``: ``SUPPORTS_PREFIX``), on the run's backend: OpenRouter for an
+``api`` run; for a ``vllm`` run the method starts the agent's vLLM server
+for its queries (a GPU job; the prompt date of the run), laid out as the
+generate stage lays it out (``pipeline.resources.plan_gpus``: the retriever
+beside the agent, the dense index on a GPU when it fits, else FAISS on the
+CPU), and stops it after.
 
 Per-query file ``uq/{method}/{model}/{query_id}.jsonl``::
 
@@ -66,12 +69,15 @@ agents answer in a forced call otherwise) or a judge reply that is neither
 past the uq model's window (R2C's ``av`` summarizes every document of the
 trajectory) is saved with ``error`` and no confidence, as the baselines
 save theirs.  Before anything is saved, the method stops when the run's
-agent cannot be run again here: not one of :data:`AGENTS`, not on the API,
-or resolved now to another model than the run's (no ``OPENROUTER_API_KEY``:
-``build_agent`` would point it at a local server).
+agent cannot be run again here: not one of :data:`AGENTS`; an ``api`` run
+resolved now to another model than the run's (the OpenRouter registry) or
+without ``OPENROUTER_API_KEY``; a ``vllm`` run without the agent's server
+spec or without a GPU.
 """
 
 import contextlib
+import itertools
+import os
 import random
 import threading
 from abc import abstractmethod
@@ -163,19 +169,6 @@ def last_step_plans(turns: List[PrefixTurn], n: int) -> List[SamplePlan]:
     return [SamplePlan(prefix=list(turns), answer_only=True, cut=len(turns)) for _ in range(n)]
 
 
-class _LockedSearchTool:
-    """The run's search tool shared by every agent thread: one search at a
-    time (the retriever's encoder is not thread-safe)."""
-
-    def __init__(self, tool) -> None:
-        self._tool = tool
-        self._lock = threading.Lock()
-
-    def execute(self, *args, **kwargs):
-        with self._lock:
-            return self._tool.execute(*args, **kwargs)
-
-
 def _add_usage(total: Dict[str, int], usage: Optional[Dict[str, int]]) -> None:
     for key in _TOKEN_KEYS:
         total[key] = total.get(key, 0) + int((usage or {}).get(key) or 0)
@@ -204,12 +197,20 @@ class ResamplingMethod(TrajectoryBaseline):
 
     tasks = ("qa",)
     reads_documents = True
+    # The run's retriever on a GPU of the job, and on a vllm run its agent's server.
+    local_gpu = True
+    runs_agent = True
     n_samples: int = N_SAMPLES
 
     def __init__(self, ctx) -> None:
         super().__init__(ctx)
         #: The run's search tool while ``serve`` runs.
         self.search_tool = None
+        #: The copies of the agent's data-parallel vLLM server ``serve``
+        #: started (0: none, an API run); the agents are spread over them.
+        self.agent_copies = 0
+        self._agent_count = itertools.count()
+        self._agent_count_lock = threading.Lock()
         # Before the uq stage saves the method's settings or removes its files.
         self._check_agent()
         if not self.ctx.index_dir:
@@ -224,40 +225,75 @@ class ResamplingMethod(TrajectoryBaseline):
         return self.ctx.run_config.get("searcher") or {}
 
     def _internal_agent(self) -> str:
-        from utils.models import POLICY_MODEL_ALIAS
-        cli = self._agent_section().get("policy_model", "")
-        return POLICY_MODEL_ALIAS.get(cli, cli)
+        from utils.models import AGENT_MODEL_ALIAS
+        cli = self._agent_section().get("model", "")
+        return AGENT_MODEL_ALIAS.get(cli, cli)
 
     def _check_agent(self) -> None:
         """Stop when the run's agent cannot continue from a prefix here."""
         agent = self._agent_section()
         if self._internal_agent() not in AGENTS:
-            raise SystemExit(f"{self.name} runs the run's agent again: {agent.get('policy_model')!r} does not "
+            raise SystemExit(f"{self.name} runs the run's agent again: {agent.get('model')!r} does not "
                              f"continue from a prefix (one of {', '.join(AGENTS)})")
-        if agent.get("backend") != "api":
-            raise SystemExit(f"{self.name} runs the run's agent again through the API: its backend is "
-                             f"{agent.get('backend')!r} (the uq stage starts no agent server)")
-        # ``build_agent`` resolves the backend again from this environment
-        # (OPENROUTER_API_KEY, the registry): it must give the run's model.
+        backend = agent.get("backend")
+        if backend == "vllm":
+            # The agent's server, started by ``serve`` on this job's GPUs.
+            from pipeline.resources import count_gpus
+            from reasoner_component.vllm_server.registry import server_spec
+            if server_spec(self._server_model()) is None:
+                raise SystemExit(f"{self.name} runs the run's agent again on vLLM: {self._server_model()!r} "
+                                 "has no server spec (reasoner_component/vllm_server/registry.py)")
+            if count_gpus() == 0:
+                raise SystemExit(f"{self.name} runs the run's agent again on its vLLM server: no GPU is visible "
+                                 "(run the uq stage of a vllm run in a GPU job: scripts/run_dra_inference.sh)")
+            then, now = self.ctx.run_config.get("environment") or {}, self._environment_now()
+            changed = sorted(k for k in ("packages", "agent_server", "weights_revision")
+                             if then.get(k) != now.get(k))
+            if changed:
+                print(f"[{self.name}] WARNING: the agent's vLLM environment differs from the generation's "
+                      f"({', '.join(changed)}): the samples are drawn in this call's")
+            return
+        if backend != "api":
+            raise SystemExit(f"{self.name} runs the run's agent again: its backend {backend!r} is not vllm or api")
+        # ``build_agent`` resolves the backend again (the registry): it must
+        # give the run's model, and the API needs its key here.
         from utils.models import resolve_agent_backend
-        now = resolve_agent_backend(agent.get("policy_model", ""))
+        now = resolve_agent_backend(agent.get("model", ""), "api")
         if now != ("api", agent.get("openrouter_slug")):
             raise SystemExit(f"{self.name} runs the run's agent again: it ran on OpenRouter as "
-                             f"{agent.get('openrouter_slug')!r}, this call resolves it to {now} "
-                             "(is OPENROUTER_API_KEY set?)")
+                             f"{agent.get('openrouter_slug')!r}, the OpenRouter registry now gives {now}")
+        if not os.getenv("OPENROUTER_API_KEY"):
+            raise SystemExit(f"{self.name} runs the run's agent again on OpenRouter: OPENROUTER_API_KEY is not set")
 
-    def build_agent(self):
-        """A new instance of the run's agent with the run's search tool."""
+    def _server_model(self) -> str:
+        """The model id of the agent's vLLM server (the oss agent serves
+        ``openai/<llm_model>``: ``reasoner_component.run_servers``)."""
+        llm_model = self._agent_section().get("llm_model", "")
+        return f"openai/{llm_model}" if self._internal_agent() == "oss" else llm_model
+
+    def next_rank(self) -> Optional[int]:
+        """The copy of the agent's data-parallel vLLM server for the next
+        scorer (round robin; None: one copy or the API)."""
+        if self.agent_copies <= 1:
+            return None
+        with self._agent_count_lock:
+            return next(self._agent_count) % self.agent_copies
+
+    def build_agent(self, dp_rank: Optional[int] = None):
+        """A new instance of the run's agent with the run's search tool,
+        its requests sent to the copy *dp_rank* of a data-parallel vLLM
+        server (None: the server picks)."""
         from pipeline.factories import build_agent
         agent, searcher = self._agent_section(), self._searcher_section()
         return build_agent(
-            policy_model=self._internal_agent(), llm_model=agent["llm_model"],
-            policy_model_cli=agent["policy_model"], dataset=self.ctx.dataset,
+            agent_model=self._internal_agent(), llm_model=agent["llm_model"],
+            agent_model_cli=agent["model"], agent_backend=agent["backend"], dataset=self.ctx.dataset,
             max_iteration=agent["max_iteration"], seen_top_k=searcher["seen_top_k"], verbose=False,
             search_tool=self.search_tool, use_plan=agent.get("use_plan", False),
             max_output_tokens_total=agent["max_output_tokens_total"], temperature=agent["temperature"],
             max_extend_steps=agent.get("max_extend_steps", 5), max_retries=agent.get("max_retries", 3),
             hard_mode=agent.get("hard_mode", True), max_passage_tokens=agent["max_passage_tokens"],
+            dp_rank=dp_rank,
         )
 
     def search(self, query: str, question: str, reasoning: Optional[str]) -> List[Dict[str, Any]]:
@@ -269,30 +305,52 @@ class ResamplingMethod(TrajectoryBaseline):
     @contextlib.contextmanager
     def serve(self) -> Iterator[None]:
         """The run's search tool (its retriever loaded once, shared by every
-        thread)."""
+        thread) and, for a ``vllm`` run, the agent's server: the GPUs laid
+        out as in the generate stage (``pipeline.resources.plan_gpus``) on
+        those the uq model's server left (``UQContext.gpu_ids``), released
+        at the end."""
         from pipeline.factories import build_rerankers, build_search_tool, setup_retriever_from_args
-        from pipeline.resources import offload_encoder
+        from pipeline.resources import offload_retriever, plan_gpus, release_gpus
         from pipeline.run_plan import check_search_inputs
+        from reasoner_component.vllm_server import VLLMServerManager
 
-        searcher = self._searcher_section()
+        agent, searcher = self._agent_section(), self._searcher_section()
         retriever_name = searcher["retriever_name"]
         check_search_inputs(self.ctx.dataset, self.ctx.split, self.ctx.corpus_path, self.ctx.index_dir, retriever_name)
-        retriever = setup_retriever_from_args(SimpleNamespace(
+        # The GPUs the stage's uq model server left (None: every visible one).
+        args = SimpleNamespace(
+            gpu_ids=self.ctx.gpu_ids, agent_model=self._internal_agent(), agent_model_cli=agent["model"],
+            agent_backend=agent["backend"], llm_model=agent["llm_model"], agent_tp=None, agent_dp=None,
             retriever=retriever_name, index_dir=self.ctx.index_dir, corpus_path=self.ctx.corpus_path,
-            top_k=searcher["top_k"], dataset=self.ctx.dataset))
-        post_retrieval, post_fusion = build_rerankers(searcher["post_retrieval_reranker_name"],
-                                                      searcher["post_fusion_reranker_name"],
-                                                      searcher["rerank_top_k"])
-        tool = build_search_tool(retriever, post_retrieval_reranker=post_retrieval,
-                                 post_fusion_reranker=post_fusion, rerank_top_k=searcher["rerank_top_k"],
-                                 retrieval_input=searcher["retrieval_input"],
-                                 post_fusion_reranker_input=searcher["post_fusion_reranker_input"])
-        self.search_tool = _LockedSearchTool(tool)
+            top_k=searcher["top_k"], dataset=self.ctx.dataset, faiss_device="auto",
+            post_retrieval_reranker=searcher["post_retrieval_reranker_name"],
+            post_fusion_reranker=searcher["post_fusion_reranker_name"])
+        manager = VLLMServerManager()
+        # The gpt-oss prompt states the run's date on vLLM (run_config's agent section).
+        gpus = plan_gpus(args, manager, agent.get("prompt_date"))
+        self.agent_copies = gpus.agent_copies
+        retriever = tool = None
         try:
+            retriever = setup_retriever_from_args(args)
+            post_retrieval, post_fusion = build_rerankers(searcher["post_retrieval_reranker_name"],
+                                                          searcher["post_fusion_reranker_name"],
+                                                          searcher["rerank_top_k"])
+            tool = build_search_tool(retriever, post_retrieval_reranker=post_retrieval,
+                                     post_fusion_reranker=post_fusion, rerank_top_k=searcher["rerank_top_k"],
+                                     retrieval_input=searcher["retrieval_input"],
+                                     post_fusion_reranker_input=searcher["post_fusion_reranker_input"])
+            # Shared by every agent thread as in the generate stage: the
+            # retriever is thread-safe (a dense one locks its encoder and
+            # searches its index in batches; the others search one at a time).
+            self.search_tool = tool
             yield
         finally:
             self.search_tool = None
-            offload_encoder(retriever)
+            offload_retriever(retriever)
+            del tool, retriever
+            release_gpus(manager, gpus.gpu_ids, gpus.visible_before)
+            manager.shutdown()
+            self.agent_copies = 0
 
     def settings(self) -> Dict[str, Any]:
         """The baseline settings, N, the seed, the equivalence prompt's
@@ -300,13 +358,25 @@ class ResamplingMethod(TrajectoryBaseline):
         (with the index searched, by its file name: its folder may move)."""
         from indexing_corpus_dataset.shared.layout import index_path
         agent, searcher = self._agent_section(), self._searcher_section()
-        keys = ("policy_model", "backend", "openrouter_slug", "llm_model", "temperature", "max_iteration",
+        keys = ("model", "backend", "openrouter_slug", "llm_model", "temperature", "max_iteration",
                 "max_passage_tokens", "max_output_tokens_total")
         return {**super().settings(), "n_samples": self.n_samples, "seed": SEED,
                 "equivalence_prompt_hash": prompt_hash(EQUIVALENCE_PROMPT_DIR),
                 "agent": {k: agent.get(k) for k in keys}, "searcher": dict(searcher),
                 "index": index_path(searcher["retriever_name"], self.ctx.index_dir, self.ctx.corpus_path).name,
-                "agent_openrouter_provider": self.ctx.run_config.get("openrouter_provider")}
+                "agent_openrouter_provider": self.ctx.run_config.get("openrouter_provider"),
+                # A vllm run's samples come from this call's server: its
+                # software and settings (a change runs the method again).
+                "agent_environment": self._environment_now()}
+
+    def _environment_now(self) -> Optional[Dict[str, Any]]:
+        """The environment the samples of a ``vllm`` run are drawn in
+        (``pipeline.run_config.run_environment``); None for an API run."""
+        agent = self._agent_section()
+        if agent.get("backend") != "vllm":
+            return None
+        from pipeline.run_config import run_environment
+        return run_environment(agent["model"], agent["llm_model"], "vllm")
 
     @abstractmethod
     def plan_samples(self, given: SampleInput) -> Tuple[List[SamplePlan], Optional[str]]:
@@ -323,7 +393,10 @@ class ResamplingScorer(UQScorer):
     def __init__(self, method: ResamplingMethod) -> None:
         self.method = method
         self.llm = baseline_llm(method.call_llm())
-        self.agents = [method.build_agent() for _ in range(method.n_samples)]
+        # Every sample of a query on one copy of a data-parallel server: they
+        # start from the same saved turns, so they share its prefix cache.
+        rank = method.next_rank()
+        self.agents = [method.build_agent(rank) for _ in range(method.n_samples)]
 
     def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
               progress: Callable[[str], None]) -> UQOutput:

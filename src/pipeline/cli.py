@@ -13,13 +13,10 @@ from indexing_corpus_dataset.shared.layout import (
     apply_dataset_defaults, check_subset, dataset_root, default_corpus_path, default_index_dir,
 )
 from utils.documents import MAX_PASSAGE_TOKENS
+from pipeline.resources import FAISS_DEVICES
 from utils.yaml_config import apply_config_to_args, validate_choices
 
 logger = logging.getLogger(__name__)
-
-# The uq stage's query threads with --workers 0 (auto, the default).
-UQ_AUTO_WORKERS = 8
-
 
 # ============================================================================
 # File-backed run configuration
@@ -78,6 +75,16 @@ FILE_BACKED_DEFAULTS = {
     "max_retries": 3,
     "verbose": True,
     "gpu_ids": None,
+    # Queries at once in the generate and uq stages (threads); 0 = auto
+    # (pipeline.resources.resolve_workers, pipeline.uq_stage.resolve_uq_workers).  An override
+    # for sweeps and debugging (--workers N), not a CLI flag.
+    "workers": 0,
+    # The agent's vLLM server (null: auto, pipeline.resources.plan_generate)
+    "agent_tp": None,
+    "agent_dp": None,
+    # The dense index's vectors on the retriever's GPU when it has no agent
+    # server and they fit (auto), or FAISS on the CPU (pipeline.resources).
+    "faiss_device": "auto",
 }
 
 # Allowed values for the file-backed enum knobs (argparse ``choices=``
@@ -91,6 +98,7 @@ FILE_BACKED_CHOICES = {
     "post_fusion_reranker_input": ["original_query", "original_query+subqueries",
                                    "original_query+reasoning", "reasoning+subqueries"],
     "belief_source": ["gold", "silver"],
+    "faiss_device": list(FAISS_DEVICES),
 }
 
 
@@ -103,6 +111,8 @@ FILE_BACKED_TYPES = {
     "min_relevance_score": int,
     "max_beliefs": int,
     "max_passage_tokens": int,
+    "agent_tp": int,
+    "agent_dp": int,
 }
 
 
@@ -122,6 +132,10 @@ def load_run_config(config_path) -> dict:
         return merged
     with open(path) as f:
         data = yaml.safe_load(f) or {}
+    if "agent_backend" in data:
+        # Now the CLI flag --agent-backend: ignoring the key would run vLLM silently.
+        raise SystemExit(f"{config_path}: agent_backend is the --agent-backend flag now (vllm | api); "
+                         "remove the key from the file")
     unknown = set(data) - set(FILE_BACKED_DEFAULTS)
     if unknown:
         logger.warning("Ignoring unknown keys in %s: %s", config_path, sorted(unknown))
@@ -166,11 +180,14 @@ def resolve_dataset_defaults(args) -> None:
         args.qrels_data_path = args.data_path
 
 
-def assemble_pipeline_kwargs(args, llm_client, retriever, workers: int, verbose: bool, gpu_ids=None) -> dict:
-    """Build the kwargs dict to pass to run_pipeline() (includes worker_config)."""
+def assemble_pipeline_kwargs(args, llm_client_factory, retriever, workers: int, verbose: bool) -> dict:
+    """Build the kwargs dict to pass to run_pipeline().
+
+    *llm_client_factory* makes one generate-stage agent's LLM client (one per
+    thread; None before the generate stage is set up)."""
     pipeline_kwargs = {
         "retriever":                  retriever,
-        "llm_client":                 llm_client,
+        "llm_client_factory":         llm_client_factory,
         "llm_model":                  args.llm_model,
         "top_k":                      args.top_k,
         "seen_top_k":                 args.seen_top_k,
@@ -184,6 +201,7 @@ def assemble_pipeline_kwargs(args, llm_client, retriever, workers: int, verbose:
 
     pipeline_kwargs["qrels_data_path"] = args.qrels_data_path
     pipeline_kwargs["corpus_path"] = args.corpus_path
+    pipeline_kwargs["index_dir"] = args.index_dir
     pipeline_kwargs["temperature"] = args.llm_temperature
     pipeline_kwargs["llm_top_p"] = args.llm_top_p
     pipeline_kwargs["max_output_tokens_total"] = args.max_output_tokens_total
@@ -195,49 +213,17 @@ def assemble_pipeline_kwargs(args, llm_client, retriever, workers: int, verbose:
     pipeline_kwargs["uq_methods"] = args.uq_methods
     pipeline_kwargs["uq_model"] = args.uq_model
     pipeline_kwargs["uq_model_name"] = args.uq_model_name
-    # --workers: the uq stage's query threads (0 = auto: UQ_AUTO_WORKERS).
-    pipeline_kwargs["uq_workers"] = args.workers or UQ_AUTO_WORKERS
+    # workers: the uq stage's query threads (0 = auto, set once its uq model
+    # server is planned: pipeline.uq_stage.resolve_uq_workers).
+    pipeline_kwargs["uq_workers"] = args.workers
     pipeline_kwargs["max_beliefs"] = args.max_beliefs
     pipeline_kwargs["belief_source"] = args.belief_source
     # The rupa and saup methods' step uncertainty U function (--step-u; absent from callers without it).
     pipeline_kwargs["step_u"] = getattr(args, "step_u", None)
 
-    # Keys named as the CLI args: a worker rebuilds its LLM client and
-    # retriever with setup_llm / setup_retriever_from_args on this dict.
-    worker_config = {
-        "policy_model":            args.policy_model,
-        "policy_model_cli":        args.policy_model_cli,
-        "llm_model":               args.llm_model,
-        "llm_temperature":         args.llm_temperature,
-        "llm_max_tokens_per_call": args.llm_max_tokens_per_call,
-        "llm_top_p":               args.llm_top_p,
-        "request_timeout":         args.request_timeout,
-        "dataset":                 args.dataset,
-        "retriever":               args.retriever,
-        "index_dir":               args.index_dir,
-        "corpus_path":             args.corpus_path,
-        "top_k":                   args.top_k,
-        "seen_top_k":              args.seen_top_k,
-        "max_iteration":           args.max_iteration,
-        "max_extend_steps":        args.max_extend_steps,
-        "max_retries":             args.max_retries,
-        "hard_mode":               args.hard_mode,
-        "max_passage_tokens":       args.max_passage_tokens,
-        "verbose":                 verbose,
-        "gpu_ids":                 gpu_ids or [],  # real GPU ids; empty: CPU workers
-        "post_retrieval_reranker_type": args.post_retrieval_reranker,
-        "post_fusion_reranker_type":    args.post_fusion_reranker,
-        "rerank_top_k":                 args.rerank_top_k,
-        "retrieval_input":              args.retrieval_input,
-        "post_fusion_reranker_input":   args.post_fusion_reranker_input,
-        "max_output_tokens_total":       args.max_output_tokens_total,
-        "use_plan":                      args.use_plan,
-        "quiet":                         args.quiet,
-    }
-
-    pipeline_kwargs["workers"]       = workers
-    pipeline_kwargs["worker_config"] = worker_config
-    pipeline_kwargs["policy_model_cli"] = args.policy_model_cli
+    pipeline_kwargs["workers"] = workers
+    pipeline_kwargs["agent_model_cli"] = args.agent_model_cli
+    pipeline_kwargs["agent_backend"] = args.agent_backend
     return pipeline_kwargs
 
 

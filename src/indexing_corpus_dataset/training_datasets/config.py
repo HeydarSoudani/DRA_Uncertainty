@@ -198,27 +198,28 @@ class DatasetPaths:
 
     @property
     def web_pages(self) -> Path:
-        """webshaper: one row per fetch of a web gold page (status, title,
+        """A web dataset (``corpus/web.WEB_DATASETS``): one row per fetch (or
+        source text, openresearcher) of a web gold page (status, title,
         words; the latest row of a URL wins), appended as pages are fetched
         (``corpus/web.py``)."""
         return self.raw / "web_pages" / "index.jsonl"
 
     @property
     def web_corpus_record(self) -> Path:
-        """webshaper: what corpus_web was last written from (the page files'
+        """webshaper's folder: what corpus_web was last written from (the page files'
         sizes, the cut), so an unchanged build keeps it (``corpus/web.py``)."""
         return self.raw / "web_pages" / "corpus_web.json"
 
     @property
     def web_corpus(self) -> Path:
-        """webshaper: corpus_web, the passages of the fetched web pages, the
+        """webshaper's folder: corpus_web, the passages of the web datasets' pages, the
         source of the web rows of corpus_wiki_web, after its wiki rows
         (``corpus/web.py``, ``corpus/corpus_file.py``)."""
         return self.raw / "web_pages" / "corpus_web.jsonl"
 
     @property
     def web_text(self) -> Path:
-        """webshaper: the extracted text of each fetched web page
+        """A web dataset: the extracted text of each fetched web page
         (``{"url", "text"}``, the latest row of a URL wins), from which
         corpus_web is written."""
         return self.raw / "web_pages" / "text.jsonl"

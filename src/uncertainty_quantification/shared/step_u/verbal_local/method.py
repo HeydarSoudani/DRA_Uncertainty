@@ -6,7 +6,7 @@ judge writes the probability that each claim is true.  The shared
 step-local prompt and window (``step_u.local``) with this function's
 instruction and reply lines (``prompts/``), on the client every
 trajectory baseline calls (``shared.baseline.baseline_llm``: the belief
-model's OpenRouter hosts, reasoning off, greedy); no logprobs needed.  U_obs
+model's backend and hosts, reasoning off, greedy); no logprobs needed.  U_obs
 of the step before = 1 - its ``Documents`` probability.
 
 Per step, besides the shared fields (``step_u.local.base``): ``reply`` and
@@ -32,14 +32,10 @@ class VerbalLocalStep(LocalStep):
 
     @classmethod
     def check_inputs(cls, uq_model: Optional[str]) -> None:
-        import os
+        from uncertainty_quantification.shared.uq_llm import check_api_key
         if not uq_model:
             raise SystemExit(f"--step-u {cls.name} needs an LLM: pass --uq-model")
-        if uq_model.startswith("vllm/"):
-            raise SystemExit(f"--step-u {cls.name} runs on OpenRouter, as every baseline: {uq_model} is a local "
-                             f"vLLM model")
-        if not os.getenv("OPENROUTER_API_KEY"):
-            raise SystemExit(f"--step-u {cls.name} calls OpenRouter: OPENROUTER_API_KEY is not set")
+        check_api_key(uq_model, f"--step-u {cls.name}")
 
     def settings(self) -> Dict[str, Any]:
         from uncertainty_quantification.shared.baseline import TEMPERATURE, provider_pin

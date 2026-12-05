@@ -11,6 +11,7 @@ from utils.run_files import scan_queries
 
 from .run_config import (
     build_run_config,
+    prompt_date,
     build_run_name_for_pipeline,
     check_run_config,
     check_run_dataset,
@@ -63,9 +64,12 @@ class RunPlan:
     answers: Dict[str, str]
     run_dir: str
     limit: Optional[int]            # --limit: the cap of each stage's queries
+    # The date gpt-oss's prompt states on the run's vLLM server (the saved
+    # run's on a resume); None for other runs (run_config.prompt_date).
+    prompt_date: Optional[str] = None
 
 
-def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Optional[str] = None,
+def prepare_run(data_path: str, output_path: str, agent_model: str, subset: Optional[str] = None,
                 dataset_year: Optional[str] = None, query_key: Optional[str] = None,
                 limit: Optional[int] = None, **kwargs) -> RunPlan:
     """Load the split, name the run directory and find the queries left to
@@ -77,7 +81,7 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
     Args:
         data_path:     Path to dataset directory.
         output_path:   Root path for saving results.
-        policy_model:  Agent to use (internal name); one of ALL_AGENTS.
+        agent_model:  Agent to use (internal name); one of ALL_AGENTS.
         subset:        Dataset subset identifier, e.g. "news" or "technical"
                        for neuclir, "wiki2" for trqa_test.
         dataset_year:  Dataset year (neuclir "2024", ragtime "2025").
@@ -95,9 +99,9 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
     """
     from deep_research_agents.agents import ALL_AGENTS
 
-    if policy_model not in ALL_AGENTS:
+    if agent_model not in ALL_AGENTS:
         raise ValueError(
-            f"Unknown policy_model '{policy_model}'. Choose from: {', '.join(ALL_AGENTS)}"
+            f"Unknown agent_model '{agent_model}'. Choose from: {', '.join(ALL_AGENTS)}"
         )
     kwargs = dict(kwargs)
 
@@ -162,10 +166,10 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
                                  uq_options(kwargs))
 
     # ==================== Resume: skip already-generated queries ====================
-    # Named and recorded by the CLI --policy-model name (oss_20b, not oss).
+    # Named and recorded by the CLI --agent-model name (oss_20b, not oss).
     llm_model = kwargs.pop("llm_model")
-    policy_model_cli = kwargs.pop("policy_model_cli")
-    run_name = build_run_name_for_pipeline(policy_model=policy_model_cli, llm_model=llm_model, **kwargs)
+    agent_model_cli = kwargs.pop("agent_model_cli")
+    run_name = build_run_name_for_pipeline(agent_model=agent_model_cli, llm_model=llm_model, **kwargs)
     dataset_dir = build_dataset_dir_name(dataset, file_data_set, query_key, kwargs["retriever_name"])
     run_dir = str(Path(output_path) / dataset_dir / run_name)
 
@@ -173,8 +177,10 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
     print(f"[OUTPUT] Loading/saving results from: {run_dir}")
     print(f"{'=' * 80}")
 
+    date = prompt_date(run_dir, agent_model_cli, kwargs["agent_backend"])
     run_config = build_run_config(
-        policy_model_cli, llm_model, dataset=dataset, split=file_data_set, query_key=query_key, **kwargs,
+        agent_model_cli, llm_model, dataset=dataset, split=file_data_set, query_key=query_key,
+        prompt_date=date, **kwargs,
     )
     if stage in GENERATES:
         # Every trajectory of the run directory is generated with the same
@@ -204,7 +210,7 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
         else:
             retriever = kwargs["retriever_name"]
             check_search_inputs(dataset, file_data_set, kwargs["corpus_path"],
-                                kwargs["worker_config"]["index_dir"], retriever)
+                                kwargs["index_dir"], retriever)
             if retriever not in _SPARSE_RETRIEVERS:
                 # The row offsets of the corpus, built once here (minutes for
                 # the largest corpus) rather than by every generate worker.
@@ -214,5 +220,5 @@ def prepare_run(data_path: str, output_path: str, policy_model: str, subset: Opt
     return RunPlan(
         dataset=dataset, split=file_data_set, queries=queries,
         all_questions=all_questions, qrels=qrels, answers=answers,
-        run_dir=run_dir, limit=limit,
+        run_dir=run_dir, limit=limit, prompt_date=date,
     )

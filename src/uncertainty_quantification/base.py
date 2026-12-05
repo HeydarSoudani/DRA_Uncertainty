@@ -8,7 +8,8 @@ the evaluation scores them.  A method is:
 
 * a :class:`UQMethod` subclass, registered by its ``name`` in
   ``uncertainty_quantification.UQ_METHODS``: its class attributes say what
-  it needs (an LLM, the documents' text, the tasks it applies to), the
+  it needs (an LLM, the documents' text, a GPU of the job for a model of
+  its own, the tasks it applies to), the
   schema of its files and which fields of its final line are scores
   (:class:`Score`); an instance is built per stage from a
   :class:`UQContext` and gives the settings recorded in ``run_config.json``,
@@ -74,9 +75,11 @@ class UQContext:
         qrels:          Thresholded relevance judgements of the split.
         corpus_path:    The run's corpus (the documents' text by id).
         data_path:      The dataset directory.
-        uq_model:       The LLM of the method's calls (its full id), None
-                        for a method calling none.
-        uq_model_name:  Its short ``--uq-model`` name (the run's folder).
+        uq_model:       The LLM of the method's calls (its full id:
+                        ``vllm/...`` on the stage's local server or
+                        ``openrouter/...``), None for a method calling none.
+        uq_model_name:  Its label in the run, ``{--uq-model}_{--uq-backend}``
+                        (``utils.models.uq_model_label``; the run's folder).
         workers:        Queries run at once (``--workers``).
         verbose:        Print each query's output.
         options:        The method-specific CLI settings (e.g. the belief
@@ -84,6 +87,10 @@ class UQContext:
         index_dir:      The run's index directory (``--index-dir``, resolved
                         from the dataset): a method that searches again
                         rebuilds the run's retriever over it.
+        gpu_ids:        The GPUs (real ids) a method may load its own models
+                        on (``local_gpu``): those the stage's uq model server
+                        left (``pipeline.resources.plan_uq_gpus``); None: every
+                        visible GPU.
     """
     dataset: str
     split: str
@@ -98,6 +105,7 @@ class UQContext:
     verbose: bool = False
     options: Dict[str, Any] = field(default_factory=dict)
     index_dir: Optional[str] = None
+    gpu_ids: Optional[List[str]] = None
 
 
 @dataclass
@@ -142,6 +150,13 @@ class UQMethod(ABC):
     uses_llm: ClassVar[bool] = True
     #: It reads the text of the documents the agent was shown (the corpus).
     reads_documents: ClassVar[bool] = False
+    #: It loads a model of its own on a GPU of the job (an embedder, the
+    #: run's retriever): the uq model's server keeps room for it
+    #: (``pipeline.resources.plan_uq_gpus``).
+    local_gpu: ClassVar[bool] = False
+    #: It runs the run's agent again: on a ``vllm`` run, the agent's server
+    #: gets GPUs of its own, apart from the uq model's.
+    runs_agent: ClassVar[bool] = False
     #: The schema of its files; a file of another schema is run again.
     schema_version: ClassVar[int] = 1
     #: The oldest schema the evaluation still reads.
@@ -166,7 +181,8 @@ class UQMethod(ABC):
     @classmethod
     def run_name(cls, uq_model_name: Optional[str]) -> str:
         """The run's name, its folder under ``uq/`` and its key in
-        ``run_config.json``: ``{method}/{model}`` or ``{method}``."""
+        ``run_config.json``: ``{method}/{model}`` (*uq_model_name*: the
+        model's label, ``qwen3.6_27b_api``) or ``{method}``."""
         return f"{cls.name}/{uq_model_name}" if cls.uses_llm else cls.name
 
     @classmethod
@@ -179,7 +195,11 @@ class UQMethod(ABC):
         """Its entry in ``run_config.json``'s ``uq_methods``: every setting
         that changes its output (other saved settings remove the run's files
         and run every query again).  Subclasses extend it."""
-        return {"method": self.name, "uq_model": self.ctx.uq_model if self.uses_llm else None}
+        if not self.uses_llm:
+            return {"method": self.name, "uq_model": None}
+        from .shared.uq_llm import backend_of, server_record
+        llm = self.ctx.uq_model or ""
+        return {"method": self.name, "uq_model": llm, "uq_backend": backend_of(llm), "uq_server": server_record(llm)}
 
     def max_passage_tokens(self) -> Optional[int]:
         """The run's passage cut (its agent section): a method reading the
@@ -187,8 +207,9 @@ class UQMethod(ABC):
         return (self.ctx.run_config.get("agent") or {}).get("max_passage_tokens")
 
     def serve(self) -> ContextManager:
-        """A context the queries run in (e.g. a local vLLM server for its
-        LLM); none by default."""
+        """A context the queries run in (e.g. the run's retriever and agent
+        server of a sampling method); none by default.  The uq model's
+        local server is the stage's (``pipeline.uq_stage``), not a method's."""
         return contextlib.nullcontext()
 
     def prepare(self) -> None:

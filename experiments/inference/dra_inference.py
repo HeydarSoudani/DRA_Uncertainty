@@ -1,6 +1,6 @@
 """Run deep research agents pipeline.
 
-Supported agents via --policy-model (the LLM is selected automatically per agent):
+Supported agents via --agent-model (the LLM is selected automatically per agent):
     cpm_report      Writing-as-Reasoning agent (CPMReport)         → openbmb/AgentCPM-Report (vLLM)
     searchr1        SearchR1 reasoning agent                       → PeterJinGo/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3 (vLLM)
     research        ReSearch reasoning agent                       → agentrl/ReSearch-Qwen-7B-Instruct (vLLM)
@@ -36,9 +36,9 @@ Stages (--stage):
     uq         Run the uncertainty quantification methods of --uq-method
                (comma-separated, in order; src/uncertainty_quantification,
                UQ_METHODS) over the finished trajectories without a file of
-               their own, each in its folder uq/{run}/ (run: {method}/{model}
-               for a method calling the LLM --uq-model, {method} for one
-               calling none; pipeline.uq_stage: document text from the
+               their own, each in its folder uq/{run}/ (run: {method}/{model}_{backend}
+               for a method calling the LLM --uq-model on --uq-backend, {method} for one
+               calling none; the uq model's vLLM server, --uq-backend vllm, one for the stage; pipeline.uq_stage: document text from the
                corpus by id; no agent and no retrieval, except the sampling
                methods self_consistency, reasoning_consistency,
                rrr_consistency and r2c, which run the run's agent again
@@ -80,16 +80,18 @@ from uncertainty_quantification.shared.step_u import DEFAULT_STEP_U, STEP_U_FUNC
 from utils.paths import OUTPUT_ROOT
 
 from utils.models import (
-    BELIEF_MODEL_TO_LLM, DEFAULT_BELIEF_MODEL, POLICY_MODEL_TO_LLM, POLICY_MODEL_ALIAS, resolve_temperature,
+    AGENT_BACKENDS, DEFAULT_BELIEF_MODEL, DEFAULT_UQ_BACKEND, AGENT_MODEL_TO_LLM, AGENT_MODEL_ALIAS, UQ_BACKENDS,
+    UQ_MODEL_ROUTES, resolve_temperature, resolve_uq_model, uq_model_label,
 )
 from pipeline import (
     STAGES,
+    add_generate_session,
     apply_run_config,
     assemble_pipeline_kwargs,
     build_rerankers,
     cleanup_event_loop,
     load_run_config,
-    plan_generate_workers,
+    plan_generate,
     prepare_run,
     quiet_logging,
     resolve_dataset_defaults,
@@ -121,31 +123,36 @@ def _resolve_args(args, extras):
         args.belief_source = cli_belief_source
 
     # ── The uq methods (--uq-method, comma-separated) and their LLM: --uq-model
-    # maps to its full id (what the belief bank and run_config record); the
-    # short name names the run's folder (uq/{method}/{name}/) and run_config entry ──
+    # on --uq-backend maps to its full id (what the belief bank and run_config
+    # record); their label names the run's folder (uq/{method}/{model}_{backend}/)
+    # and run_config entry ──
     if args.workers < 0:
-        raise SystemExit(f"--workers {args.workers}: must be 0 (auto) or more")
+        raise SystemExit(f"workers {args.workers}: must be 0 (auto) or more")
     try:
         args.uq_methods = parse_methods(args.uq_method)
     except ValueError as exc:
         raise SystemExit(str(exc))
-    args.uq_model_name = args.uq_model
-    args.uq_model = BELIEF_MODEL_TO_LLM[args.uq_model]
+    try:
+        uq_llm = resolve_uq_model(args.uq_model, args.uq_backend)
+    except ValueError as exc:
+        raise SystemExit(f"--uq-model {args.uq_model} --uq-backend {args.uq_backend}: {exc}")
+    args.uq_model_name = uq_model_label(args.uq_model, args.uq_backend)
+    args.uq_model = uq_llm
 
-    # ── Derive --llm-model from --policy-model ────────────────────────────-
-    args.llm_model = POLICY_MODEL_TO_LLM[args.policy_model]
-    args.policy_model_cli = args.policy_model
-    args.policy_model = POLICY_MODEL_ALIAS.get(args.policy_model, args.policy_model)
+    # ── Derive --llm-model from --agent-model ────────────────────────────-
+    args.llm_model = AGENT_MODEL_TO_LLM[args.agent_model]
+    args.agent_model_cli = args.agent_model
+    args.agent_model = AGENT_MODEL_ALIAS.get(args.agent_model, args.agent_model)
 
     # ── Resolve the sampling temperature from the agent ────────────────────-
     # Left on auto (null in the YAML), each agent gets the value it was tuned
     # at; an explicit --llm-temperature / YAML value wins for every agent.
-    # Resolved here, before assemble_pipeline_kwargs, so the generator, the
-    # worker config and the recorded run_config all see the one number.
+    # Resolved here, before assemble_pipeline_kwargs, so the generators and
+    # the recorded run_config see the one number.
     _explicit_temp = args.llm_temperature
-    args.llm_temperature = resolve_temperature(args.policy_model, _explicit_temp)
+    args.llm_temperature = resolve_temperature(args.agent_model, _explicit_temp)
     if _explicit_temp is None:
-        print(f"Auto-selected temperature: {args.llm_temperature} (from --policy-model {args.policy_model_cli})")
+        print(f"Auto-selected temperature: {args.llm_temperature} (from --agent-model {args.agent_model_cli})")
 
     if args.output is None:
         args.output = _OUTPUT_PREFIX
@@ -162,8 +169,7 @@ def main():
     verbose = args.verbose and not args.quiet
 
     if args.quiet:
-        # Same treatment the workers get in _init_worker: no HF/datasets tqdm
-        # bars, which single-GPU runs would otherwise draw in this process.
+        # No HF/datasets tqdm bars (loading the retriever), no INFO logs.
         quiet_logging()
 
     resolve_dataset_defaults(args)
@@ -171,23 +177,22 @@ def main():
     from reasoner_component.vllm_server import VLLMServerManager
     vllm_manager = VLLMServerManager()
 
-    # Workers and GPUs of the generate stage, set below when there are
+    # Threads and GPUs of the generate stage, set below when there are
     # queries to generate: the uq and eval stages use no GPU (they run on a
     # CPU machine), so nothing here touches torch or CUDA for them (the
     # sampling uq methods load the run's retriever themselves, on a GPU
     # when one is visible: shared.resampling).
     workers = 1
-    gpu_ids = None
-    total_gpus_on_machine = 0
+    stage_gpus = []
     visible_before = None
 
-    def _pipeline_kwargs(llm_client=None, retriever=None) -> dict:
-        kwargs = assemble_pipeline_kwargs(args, llm_client, retriever, workers, verbose, gpu_ids=gpu_ids)
+    def _pipeline_kwargs(llm_client_factory=None, retriever=None) -> dict:
+        kwargs = assemble_pipeline_kwargs(args, llm_client_factory, retriever, workers, verbose)
         # ── Deep-research-pipeline-specific kwargs ────────────────────────
         kwargs.update({
             "stage": args.stage,
             "vllm_manager": vllm_manager,
-            "total_gpus_on_machine": total_gpus_on_machine,
+            "stage_gpus": stage_gpus,
             "cuda_visible_devices_before": visible_before,
             "judge_model": args.judge_model,
             "query_ids_file": args.query_ids_file,
@@ -205,7 +210,7 @@ def main():
         plan = prepare_run(
             data_path=args.data_path,
             output_path=args.output,
-            policy_model=args.policy_model,
+            agent_model=args.agent_model,
             subset=args.subset,
             dataset_year=args.dataset_year,
             query_key=args.query_key,
@@ -221,29 +226,28 @@ def main():
         if not plan.queries and args.gpu_ids is not None:
             print("[Workers] Nothing to generate: --gpu-ids is ignored")
         if plan.queries:
-            worker_plan = plan_generate_workers(args, vllm_manager, len(plan.queries))
-            workers, gpu_ids = worker_plan.workers, worker_plan.gpu_ids
-            total_gpus_on_machine, visible_before = worker_plan.total_gpus, worker_plan.visible_before
-            if workers > 1:
-                # Several workers: each builds its own LLM client, retriever and
-                # rerankers on its assigned GPU (or the CPU).  Skip them in the
-                # main process to avoid OOM on shared GPUs.
-                pipeline_kwargs = _pipeline_kwargs()
-            else:
-                pipeline_kwargs = _pipeline_kwargs(setup_llm(args), setup_retriever_from_args(args))
-                # ── Optional post-retrieval & post-fusion rerankers ─────────────────
-                post_retrieval, post_fusion = build_rerankers(
-                    args.post_retrieval_reranker, args.post_fusion_reranker, args.rerank_top_k,
-                )
-                if post_retrieval is not None:
-                    pipeline_kwargs["post_retrieval_reranker"] = post_retrieval
-                if post_fusion is not None:
-                    pipeline_kwargs["post_fusion_reranker"] = post_fusion
+            gen_plan = plan_generate(args, vllm_manager, len(plan.queries), plan.prompt_date)
+            workers, stage_gpus, visible_before = gen_plan.workers, gen_plan.gpu_ids, gen_plan.visible_before
+            # The GPUs, the agent server and the threads of this session, in run_config.json.
+            add_generate_session(plan.run_dir, gen_plan.session)
+            # The retriever and rerankers once, on the retriever's GPU (or the
+            # CPU), shared by the query threads; one LLM client per thread.
+            pipeline_kwargs = _pipeline_kwargs(lambda: setup_llm(args), setup_retriever_from_args(args))
+            # Each query thread pinned to one copy of a data-parallel agent server.
+            pipeline_kwargs["agent_copies"] = gen_plan.agent_copies
+            # ── Optional post-retrieval & post-fusion rerankers ─────────────────
+            post_retrieval, post_fusion = build_rerankers(
+                args.post_retrieval_reranker, args.post_fusion_reranker, args.rerank_top_k,
+            )
+            if post_retrieval is not None:
+                pipeline_kwargs["post_retrieval_reranker"] = post_retrieval
+            if post_fusion is not None:
+                pipeline_kwargs["post_fusion_reranker"] = post_fusion
 
         run_pipeline(
             plan,
             data_path=args.data_path,
-            policy_model=args.policy_model,
+            agent_model=args.agent_model,
             verbose=verbose,
             **pipeline_kwargs,
         )
@@ -285,12 +289,13 @@ def parse_args():
     # ── Generation (the uq and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")
     parser.add_argument("--subset", type=_none_if_null, default=None, help="Dataset subset/collection (unset or null = the dataset's default in layout.DATASET_SPECS). trqa_test: wiki1|wiki2|ecommerce; the training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): the split sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run.")
-    parser.add_argument("--policy-model", type=str, default="oss_20b", choices=list(POLICY_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
     parser.add_argument("--retriever", type=str, default="qwen3_emb_4b", choices=["bm25", "spladepp", "spladev3", "rerank_l6", "rerank_l12", "contriever", "dpr", "e5", "bge", "qwen3_emb_0.6b", "qwen3_emb_4b", "qwen3_emb_8b", "agentir_4b"], help="Retriever; its index must be built for --dataset.")
-    parser.add_argument("--workers", type=int, default=0, help="Queries run at once, in the generate and uq stages. generate: worker processes, each loading its own retriever and agent; on a GPU machine one per GPU (capped at the GPUs, or at --gpu-ids), on a CPU machine CPU processes (the retriever on CPU, one copy in RAM each; capped at pipeline.resources.CPU_MAX_WORKERS). uq: threads per method (API calls; no cap). 0 = auto (default): generate the GPU count (1 without GPU), uq pipeline.cli.UQ_AUTO_WORKERS (8). The eval stage ignores it.")
+    parser.add_argument("--agent-model", type=str, default="oss_20b", choices=list(AGENT_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
+    parser.add_argument("--agent-backend", type=str, default="vllm", choices=list(AGENT_BACKENDS), help="Where the agent runs: vllm (a local vLLM server on the job's GPUs, shared with the retriever; the token logprobs of every call saved in logprobs/) or api (OpenRouter, the same requests and sampling, hosts pinned; the job's GPU serves the retriever only: ask for one). Both for oss_20b, oss_120b and glm; api on an agent without an OpenRouter route stops (other agents run where they run). Part of the run folder's name ({agent}_{backend}_{model}): the uq and eval stages of a run need its value.")
     # ── Uncertainty quantification ─────────────────────────────────────────
     parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
-    parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(BELIEF_MODEL_TO_LLM), help="The LLM of the uq methods that call one (their runs uq/{method}/{name}/, one per model); its id is selected from src/utils/models.py BELIEF_MODEL_TO_LLM: qwen3.5_4b (Qwen/Qwen3.5-4B on local vLLM: the method starts its server on the first visible GPU, port 7010, and stops it after; needs a GPU), qwen3.5_9b (openrouter/qwen/qwen3.5-9b) or qwen3.6_27b (openrouter/qwen/qwen3.6-27b). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score. Every baseline runs on OpenRouter (a local vLLM model is refused) with the belief model's host pin, except p_true, which reads token logprobs from the host pinned in src/utils/models.py LOGPROB_OPENROUTER_PROVIDER (qwen3.6_27b -> Reka; qwen3.5_9b has none).")
+    parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(UQ_MODEL_ROUTES), help="The LLM of the uq methods that call one, on --uq-backend (their runs uq/{method}/{model}_{backend}/, one per model and backend; src/utils/models.py UQ_MODEL_ROUTES): qwen3.6_27b (vllm: Qwen/Qwen3.6-27B-FP8; api: openrouter/qwen/qwen3.6-27b, fp8 hosts), qwen3.5_9b (vllm: Qwen/Qwen3.5-9B; api: openrouter/qwen/qwen3.5-9b, bf16 hosts), qwen3.5_4b and the trained belief models (vllm only). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score; every baseline uses it too. p_true reads token logprobs: from the local server on vllm; on api from the host pinned in src/utils/models.py LOGPROB_OPENROUTER_PROVIDER (qwen3.6_27b -> Reka; qwen3.5_9b has none).")
+    parser.add_argument("--uq-backend", type=str, default=DEFAULT_UQ_BACKEND, choices=list(UQ_BACKENDS), help="Where the uq model runs, the same requests on both: vllm (one server for the uq stage on the job's GPUs, a copy per GPU; beside the run's agent server and retriever for the sampling methods of a vllm run, which then need 2 or more GPUs; token logprobs from it) or api (OpenRouter, hosts pinned by the code; no GPU, except for the sampling methods' retriever and tracer's embedder). A model without the route stops.")
     parser.add_argument("--belief-source", type=str, default=GOLD_BELIEFS, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default gold.")
     parser.add_argument("--step-u", type=str, default=DEFAULT_STEP_U, choices=list(STEP_U_FUNCTIONS), help="rupa and saup methods: their step uncertainty U_i per agent step, computed with --uq-model (src/uncertainty_quantification/shared/step_u STEP_U_FUNCTIONS, one folder per function): " + "; ".join(f"{name}: {cls.description}" for name, cls in STEP_U_FUNCTIONS.items()) + ". Recorded in each method's settings (the runs stay uq/rupa/{uq-model}/ and uq/saup/{uq-model}/; another function runs every query again); saup reads the U of rupa's files made with the same settings instead of calling again; the step-local functions' call also judges the step before's documents, which rupa reads as its observation uncertainty; for p_true_prefix the answer step's U comes from the p_true run when it has the call (p_true and rupa run first when asked together). Default " + DEFAULT_STEP_U + ".")
     # ── Shared ──────────────────────────────────────────────────────────────
@@ -311,7 +316,7 @@ if __name__ == "__main__":
 #   {output}/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{model}/
 #   ({output} = DRA_OUTPUT_ROOT; _{query_key} only when not the dataset's default)
 #   e.g. run_outputs/neuclir_2024_news_qwen3_emb_4b/oss_20b_vllm_gpt-oss-20b/
-#   ({agent} = the --policy-model name)
+#   ({agent} = the --agent-model name)
 #
 #   One home per fact: each file below holds its facts only.
 #     ├── run_config.json       every resolved setting: dataset, agent, searcher (generate
@@ -333,7 +338,9 @@ if __name__ == "__main__":
 #     ├── uq/                   uq stage (pipeline.uq_stage), one folder per uq run
 #     │   ├── verbalized_confidence/           a method calling no LLM: uq/{method}/
 #     │   │   └── {qid}.jsonl   meta line + final line (the stated confidence)
-#     │   └── belief_model/{model}/   a method calling --uq-model: uq/{method}/{model}/
+#     │   └── belief_model/{model}_{backend}/   a method calling --uq-model on --uq-backend:
+#     │       │                 uq/{method}/{model}_{backend}/ (e.g. qwen3.6_27b_api; runs
+#     │       │                 before 2026-12-05 are uq/{method}/{model}/, all api)
 #     │       ├── {qid}.jsonl   meta line + the method's step lines + final line
 #     │       │                 (utils.run_files.uq); written last: marks the query as done
 #     │       └── {qid}.md      the method's readable view, when it writes one
@@ -342,7 +349,7 @@ if __name__ == "__main__":
 #         ├── metrics.md        one table: group | uq_method | metric | value | ci_low |
 #         │                     ci_high | n (retrieval, generation, uncertainty, belief,
 #         │                     trajectory); uq_method "-" on the rows of the generation,
-#         │                     the uq run (e.g. belief_model/qwen3.5_9b, verbalized_confidence) on its
+#         │                     the uq run (e.g. belief_model/qwen3.5_9b_api, verbalized_confidence) on its
 #         │                     uncertainty rows and the belief model's belief rows
 #         ├── per_query.csv     every per-query value of every group (a uq run's
 #         │                     columns prefixed "{run}/")
@@ -353,10 +360,10 @@ if __name__ == "__main__":
 # ============================================================================
 # EXAMPLE USAGE
 # ============================================================================
-#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 1 --workers 1 
-#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --workers 1 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 1 --workers 1   # workers: YAML override
+#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --agent-backend api --quiet
 
 #   python experiments/inference/dra_inference.py --stage uq --dataset browsecomp_plus --limit 1
-#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 47 --workers 4 --quiet # p_true verb_1s hedging dog crg sufficient_context
+#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 47 --quiet # p_true verb_1s hedging dog crg sufficient_context
 
 #   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet

@@ -32,8 +32,9 @@ schemas).  The trajectory is rendered as CRG renders an OpenHands
 conversation (``trajectory``).
 
 Where it departs from CRG's code, and why:
-* The model is one backbone for every baseline (``--uq-model``, through
-  OpenRouter with its provider pin, as every baseline): every method is
+* The model is one backbone for every baseline (``--uq-model`` on
+  ``--uq-backend``: the local vLLM server, or OpenRouter with its provider
+  pin; ``shared.uq_llm``): every method is
   compared on the same model (CRG: Qwen3.8-27B-FP8, separate from the agent, as here).
 * Reasoning off and temperature 0, as for every baseline call.  CRG's
   construction conversation runs with reasoning "medium", top_p 0.95 and

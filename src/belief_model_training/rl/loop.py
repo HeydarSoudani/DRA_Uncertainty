@@ -204,7 +204,7 @@ def run_rl(cfg: TrainingConfig) -> None:
     from ..shared.student import load_processor, quiet_libraries
 
     rc, sh = cfg.rl, cfg.shared
-    paths = RunPaths(sh.belief_student, sh.belief_teacher)
+    paths = RunPaths(sh.belief_student, cfg.teacher)
     run_name = f"{sh.belief_student}_{RL_RUNS[rc.beliefs]}"
     run_dir = paths.rl_dir(rc.beliefs)
     final_dir = paths.rl_final(rc.beliefs)

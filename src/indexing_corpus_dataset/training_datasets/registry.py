@@ -28,7 +28,7 @@ from types import ModuleType
 
 from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 
-DATASETS = ("infoseek_hard", "frames", "webshaper", "trqa_wiki12_val", "trqa_ecommerce_val")
+DATASETS = ("infoseek_hard", "frames", "webshaper", "openresearcher", "trqa_wiki12_val", "trqa_ecommerce_val")
 
 if set(DATASETS) != BUILT_DATASETS:
     raise ImportError(f"training datasets {sorted(DATASETS)} differ from layout.BUILT_DATASETS "

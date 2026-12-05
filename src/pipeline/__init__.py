@@ -11,11 +11,11 @@ Modules:
     run_plan        the stages (STAGES), RunPlan and prepare_run: the split,
                     the run directory, resume; no model loaded
     runner          run_pipeline: the stages of --stage, then the evaluation
-    generate_stage  the agent on the queries, sequential or one process per GPU
-    workers         run_query (one query, its files saved) and the GPU workers
+    generate_stage  the agent on the queries, in threads sharing one search tool
+    workers         run_query: one query, its files saved
     uq_stage        the uncertainty methods (--uq-method) over the saved trajectories
     factories       retriever, rerankers, search tool, agent
-    resources       the generate stage's GPUs: worker plan, vLLM start, release
+    resources       the generate stage's GPUs: vLLM servers, retriever GPU, release
     logging_setup   the --quiet logging of a process
     cli             the CLI's run config (dra_inference.yaml), dataset defaults
                     and the run_pipeline kwargs
@@ -29,7 +29,8 @@ from .cli import (apply_run_config, assemble_pipeline_kwargs, cleanup_event_loop
                   resolve_dataset_defaults)
 from .factories import build_rerankers, setup_retriever_from_args
 from .logging_setup import quiet_logging
-from .resources import WorkerPlan, plan_generate_workers
+from .resources import GeneratePlan, plan_generate
+from .run_config import add_generate_session
 from .run_plan import STAGES, prepare_run
 from .runner import run_pipeline
 
@@ -37,7 +38,7 @@ __all__ = [
     "apply_run_config", "assemble_pipeline_kwargs", "cleanup_event_loop", "load_run_config",
     "resolve_dataset_defaults",
     "build_rerankers", "setup_retriever_from_args",
-    "quiet_logging", "WorkerPlan", "plan_generate_workers",
-    "STAGES", "prepare_run",
+    "quiet_logging", "GeneratePlan", "plan_generate",
+    "add_generate_session", "STAGES", "prepare_run",
     "run_pipeline",
 ]

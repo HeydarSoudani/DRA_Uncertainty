@@ -1,0 +1,82 @@
+"""Per-query token logprobs ``logprobs/{query_id}.npz`` (an agent on vLLM).
+
+An agent with both backends (``deep_research_agents.agents.chat_tool_agent``)
+asks its vLLM server for the logprobs of every generated token, reasoning
+included, with the :data:`~utils.models.AGENT_TOP_LOGPROBS` most likely
+tokens' (``deep_research_agents.shared.endpoint.CallLogprobs``, one per
+call).  The arrays of a query's calls are saved together, in call order:
+
+    token_ids      (N,)   int32    the generated tokens (-1: unknown id)
+    logprobs       (N,)   float32  their logprobs
+    top_logprobs   (N, K) float16  the K most likely tokens' (-inf: fewer given)
+    call_offsets   (C+1,) int64    call c's tokens are [offsets[c], offsets[c+1])
+    call_kind      (C,)   str      "turn" (an iteration) or "force" (a forced answer)
+    call_iteration (C,)   int32    the iteration of the call (-1: none)
+
+An API run has no such file.  Written before the trajectory's meta line
+(``utils.run_files.save_query_outputs``), so a finished query has its file.
+"""
+
+import os
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Sequence, Union
+
+import numpy as np
+
+LOGPROBS_DIR = "logprobs"
+
+
+def logprobs_path(run_dir: Union[str, Path], query_id: str) -> Path:
+    return Path(run_dir) / LOGPROBS_DIR / f"{query_id}.npz"
+
+
+def save_logprobs(run_dir: Union[str, Path], query_id: str, calls: Sequence[Any]) -> None:
+    """Write *calls* (``CallLogprobs``, in call order) to
+    ``logprobs/{query_id}.npz``, atomically (a temp file moved onto it)."""
+    if not calls:
+        return
+    k = max(c.top_logprobs.shape[1] for c in calls)
+    top = [np.pad(c.top_logprobs, ((0, 0), (0, k - c.top_logprobs.shape[1])), constant_values=-np.inf)
+           for c in calls]
+    offsets = np.zeros(len(calls) + 1, dtype=np.int64)
+    offsets[1:] = np.cumsum([len(c.token_ids) for c in calls])
+    path = logprobs_path(run_dir, query_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz")
+    try:
+        np.savez_compressed(
+            tmp,
+            token_ids=np.concatenate([c.token_ids for c in calls]).astype(np.int32),
+            logprobs=np.concatenate([c.logprobs for c in calls]).astype(np.float32),
+            top_logprobs=np.concatenate(top).astype(np.float16),
+            call_offsets=offsets,
+            call_kind=np.array([c.kind for c in calls]),
+            call_iteration=np.array([-1 if c.iteration is None else c.iteration for c in calls], dtype=np.int32),
+        )
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_logprobs(run_dir: Union[str, Path], query_id: str) -> Dict[str, np.ndarray]:
+    """The arrays of ``logprobs/{query_id}.npz`` (module docstring); ``{}``
+    when the query has none (an API run)."""
+    path = logprobs_path(run_dir, query_id)
+    if not path.exists():
+        return {}
+    with np.load(path) as data:
+        return {name: data[name] for name in data.files}
+
+
+def split_calls(arrays: Dict[str, np.ndarray]) -> List[Dict[str, Any]]:
+    """The arrays of :func:`read_logprobs` cut per call: one dict per call
+    with its ``kind``, ``iteration`` and its rows of the token arrays."""
+    offsets = arrays["call_offsets"]
+    return [{
+        "kind": str(arrays["call_kind"][c]),
+        "iteration": int(arrays["call_iteration"][c]),
+        "token_ids": arrays["token_ids"][offsets[c]:offsets[c + 1]],
+        "logprobs": arrays["logprobs"][offsets[c]:offsets[c + 1]],
+        "top_logprobs": arrays["top_logprobs"][offsets[c]:offsets[c + 1]],
+    } for c in range(len(offsets) - 1)]

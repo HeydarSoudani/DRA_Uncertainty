@@ -115,7 +115,7 @@ def run_sft(cfg: TrainingConfig) -> None:
     from transformers import Trainer, TrainingArguments
 
     sc, sh = cfg.sft, cfg.shared
-    paths = RunPaths(sh.belief_student, sh.belief_teacher)
+    paths = RunPaths(sh.belief_student, cfg.teacher)
     weights = student_weights(sh.belief_student)
     state = PartialState()
     checkpoints = paths.sft_dir / "checkpoints"

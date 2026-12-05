@@ -81,15 +81,26 @@ class Embedder:
         self.device = None
         self._lock = threading.Lock()
 
-    def load(self) -> "Embedder":
+    def load(self, gpu: Optional[str] = None) -> "Embedder":
+        """Load the model on the GPU *gpu* (a real id, ``UQContext.gpu_ids``:
+        the one the uq stage's uq model server left room on), else on
+        torch's current device."""
         import torch
         from transformers import AutoModel, AutoTokenizer
+
+        from reasoner_component.vllm_server.process import visible_gpus
 
         if not torch.cuda.is_available():
             raise RuntimeError("tracer embeds on a GPU: none is visible")
         if hasattr(torch.backends.cuda, "enable_cudnn_sdp"):  # as the retriever (cuDNN SDPA fails on Qwen3)
             torch.backends.cuda.enable_cudnn_sdp(False)
-        self.device = f"cuda:{torch.cuda.current_device()}"
+        visible = visible_gpus()
+        # The GPU's position among torch's devices (they are the visible ones
+        # unless CUDA started under another CUDA_VISIBLE_DEVICES).
+        if gpu is not None and gpu in visible and torch.cuda.device_count() == len(visible):
+            self.device = f"cuda:{visible.index(gpu)}"
+        else:
+            self.device = f"cuda:{torch.cuda.current_device()}"
         self.tokenizer = AutoTokenizer.from_pretrained(EMBEDDER_PATH, use_fast=True, trust_remote_code=True)
         self.tokenizer.padding_side = "left"
         self.tokenizer.truncation_side = "left"

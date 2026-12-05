@@ -17,22 +17,22 @@ from utils.io import atomic_write_text, file_lock
 from utils.run_files.run_config import RUN_CONFIG_FILE, UQ_CONFIG_SECTION, read_run_config, uq_config_of
 
 
-def build_run_name_for_pipeline(policy_model: str, llm_model: str, **kwargs) -> str:
+def build_run_name_for_pipeline(agent_model: str, llm_model: str, **kwargs) -> str:
     """Build a consistent output directory name for the current pipeline run.
 
     Template: {agent_name}_{backend}_{model}
     e.g. ``glm_api_glm-4.7-flash``, ``oss_20b_vllm_gpt-oss-20b`` or
-    ``react_wo_plan_vllm_claude-sonnet-4-6``.  *policy_model* is the CLI
-    ``--policy-model`` name (``oss_20b``, not the internal alias ``oss``).
+    ``react_wo_plan_vllm_claude-sonnet-4-6``.  *agent_model* is the CLI
+    ``--agent-model`` name (``oss_20b``, not the internal alias ``oss``).
     Dataset/retriever/query_key info lives in the parent dataset_dir; the
     fixed searcher config lives in the run_config.json sidecar.
     """
     from utils.models import resolve_agent_backend, model_display_name
 
-    name = policy_model
-    if policy_model == "react":
+    name = agent_model
+    if agent_model == "react":
         name = "react_w_plan" if kwargs.get("use_plan", False) else "react_wo_plan"
-    backend, _slug = resolve_agent_backend(policy_model)
+    backend, _slug = resolve_agent_backend(agent_model, kwargs["agent_backend"])
     return f"{name}_{backend}_{model_display_name(llm_model)}"
 
 
@@ -44,18 +44,31 @@ def build_run_name_for_pipeline(policy_model: str, llm_model: str, **kwargs) -> 
 #: ``{method}``, the folder ``uq/{run}/``); other settings of a run replace
 #: that run's files only (``uq_config_diffs``).
 #: ``evaluation`` may change between calls (it only re-judges).
-LOCKED_RUN_CONFIG_SECTIONS = ("dataset", "agent", "searcher")
+LOCKED_RUN_CONFIG_SECTIONS = ("dataset", "agent", "searcher", "environment")
 
 
 #: Keys of the locked sections recorded for information only: a path that
 #: moves with the data root (another machine, ``$DRA_DATA_ROOT``) while the
-#: dataset and split, which name the documents, stay the same.  A change is
+#: dataset and split, which name the documents, stay the same; the agent
+#: weights' revision (unknown before the first download).  A change is
 #: printed (:func:`print_moved_paths`), not refused; a run saved before the
 #: key is accepted.
-UNLOCKED_RUN_CONFIG_KEYS = {"dataset": ("corpus_path",)}
+UNLOCKED_RUN_CONFIG_KEYS = {"dataset": ("corpus_path",), "environment": ("weights_revision",)}
+
+#: The top-level key of ``run_config.json`` that lists the generate stage's
+#: sessions (one per call that generated queries: its GPUs, the agent
+#: server's layout, where the retriever and the index ran, the threads;
+#: :func:`add_generate_session`).  Information only: the layout changes
+#: with the node, the settings that change the agent's output are locked.
+GENERATE_SESSIONS_KEY = "generate_sessions"
+
+#: Packages whose version is recorded (and locked) for every run: the
+#: retriever's and the API client's; a vLLM run adds vLLM's (and, for
+#: gpt-oss, the Harmony parser's).
+RECORDED_PACKAGES = ("torch", "transformers", "sentence-transformers", "faiss-cpu", "openai")
 
 
-def build_run_config(policy_model: str, llm_model: str, *, dataset: str, split: str,
+def build_run_config(agent_model: str, llm_model: str, *, dataset: str, split: str,
                      query_key: str, **kwargs) -> Dict[str, Any]:
     """The configuration of a run's generate stage, saved as
     ``run_dir/run_config.json`` (:func:`check_run_config`).
@@ -63,14 +76,25 @@ def build_run_config(policy_model: str, llm_model: str, *, dataset: str, split: 
     Every setting that changes what the agent does is here, with defaults
     resolved, so the run directory's name stays short and the per-query
     files carry no run settings; the uq stage adds its own section
-    (``uq_methods``).  *policy_model* is the CLI
-    ``--policy-model`` name (``oss_20b``, not the internal alias ``oss``);
+    (``uq_methods``).  *agent_model* is the CLI
+    ``--agent-model`` name (``oss_20b``, not the internal alias ``oss``);
     ``max_output_tokens_total`` is the value the agent uses
     (:func:`utils.models.effective_max_output_tokens`).
     """
-    from utils.models import effective_max_output_tokens, model_display_name, resolve_agent_backend
+    from utils.models import (
+        AGENT_MAX_TOKENS_PER_CALL, AGENT_TOP_LOGPROBS, AGENT_MODEL_ALIAS, agent_sampling,
+        effective_max_output_tokens, model_display_name, resolve_agent_backend,
+    )
 
-    backend, slug = resolve_agent_backend(policy_model)
+    backend, slug = resolve_agent_backend(agent_model, kwargs["agent_backend"])
+    # The agents with both backends send their own sampling settings (not
+    # the run's temperature): recorded as sent.
+    sampling = agent_sampling(agent_model)
+    max_output_tokens = effective_max_output_tokens(agent_model, kwargs["max_output_tokens_total"])
+    # Their tokens per call (max_tokens): their own, not the run's llm_max_tokens_per_call.
+    per_call = kwargs.get("llm_max_tokens_per_call")
+    if sampling:
+        per_call = AGENT_MAX_TOKENS_PER_CALL[AGENT_MODEL_ALIAS.get(agent_model, agent_model)] or max_output_tokens
     return {
         "dataset": {
             "dataset": dataset,
@@ -82,19 +106,26 @@ def build_run_config(policy_model: str, llm_model: str, *, dataset: str, split: 
             "corpus_path": kwargs.get("corpus_path"),
         },
         "agent": {
-            "policy_model": policy_model,
+            "model": agent_model,
             "backend": backend,
             "openrouter_slug": slug,
             "llm_model": llm_model,
             "model_display": model_display_name(llm_model),
-            "temperature": kwargs.get("temperature"),
-            "llm_top_p": kwargs.get("llm_top_p"),
+            "temperature": sampling["temperature"] if sampling else kwargs.get("temperature"),
+            "llm_top_p": sampling["top_p"] if sampling else kwargs.get("llm_top_p"),
+            # Every sampling setting of the agent's requests (both backends).
+            "sampling": sampling,
+            # Logprobs saved per generated token (logprobs/{qid}.npz; vLLM only).
+            "top_logprobs": AGENT_TOP_LOGPROBS if sampling and backend == "vllm" else 0,
+            # The date gpt-oss's prompt states on vLLM (the run's first day;
+            # an API host states its own).
+            "prompt_date": kwargs.get("prompt_date"),
             "use_plan": kwargs.get("use_plan", False),
             "max_iteration": kwargs.get("max_iteration"),
             "max_retries": kwargs.get("max_retries"),
             "max_passage_tokens": kwargs.get("max_passage_tokens"),
-            "llm_max_tokens_per_call": kwargs.get("llm_max_tokens_per_call"),
-            "max_output_tokens_total": effective_max_output_tokens(policy_model, kwargs["max_output_tokens_total"]),
+            "llm_max_tokens_per_call": per_call,
+            "max_output_tokens_total": max_output_tokens,
             "max_extend_steps": kwargs.get("max_extend_steps"),
             "hard_mode": kwargs.get("hard_mode"),
         },
@@ -108,23 +139,88 @@ def build_run_config(policy_model: str, llm_model: str, *, dataset: str, split: 
             "retrieval_input": kwargs.get("retrieval_input", "subquery"),
             "post_fusion_reranker_input": kwargs.get("post_fusion_reranker_input", "original_query"),
         },
-        # The OpenRouter hosts the agent's calls are pinned to (OSS on the
-        # API only; information, not a locked section: the pin is code).
-        "openrouter_provider": _openrouter_provider(policy_model, backend),
+        # The OpenRouter hosts the agent's calls are pinned to (API runs;
+        # information, not a locked section: the pin is code).  The hosts
+        # that served each query: its trajectory meta line (served_by).
+        "openrouter_provider": _openrouter_provider(agent_model, backend),
+        # The software and the agent server's settings (locked; the weights'
+        # revision is information).
+        "environment": run_environment(agent_model, llm_model, backend),
         "evaluation": {
             "judge_model": kwargs.get("judge_model"),
         },
     }
 
 
-def _openrouter_provider(policy_model: str, backend: str) -> Optional[Dict[str, Any]]:
-    """The provider pin of the agent's OpenRouter calls, None when it has
-    none (an agent other than OSS, or served by vLLM)."""
-    from utils.models import POLICY_MODEL_ALIAS
-    if backend != "api" or POLICY_MODEL_ALIAS.get(policy_model, policy_model) != "oss":
+def _openrouter_provider(agent_model: str, backend: str) -> Optional[Dict[str, Any]]:
+    """The host pin of the agent's OpenRouter calls, None when it has none
+    (an agent without one, or served by vLLM)."""
+    from utils.models import AGENT_OPENROUTER_PROVIDER, AGENT_MODEL_ALIAS
+    pin = AGENT_OPENROUTER_PROVIDER.get(AGENT_MODEL_ALIAS.get(agent_model, agent_model))
+    return dict(pin) if backend == "api" and pin else None
+
+
+def run_environment(agent_model: str, llm_model: str, backend: str) -> Dict[str, Any]:
+    """The ``environment`` section: the versions of :data:`RECORDED_PACKAGES`
+    (and vLLM's for a vLLM run, the Harmony parser's for gpt-oss), and the
+    agent server's settings (a vLLM run: its registry spec and the weights'
+    revision)."""
+    from reasoner_component.vllm_server.registry import server_spec, weights_revision
+    from utils.models import AGENT_MODEL_ALIAS
+
+    agent = AGENT_MODEL_ALIAS.get(agent_model, agent_model)
+    names = list(RECORDED_PACKAGES)
+    server = None
+    revision = None
+    if backend == "vllm":
+        names.append("vllm")
+        if agent == "oss":
+            names.append("openai-harmony")
+        # The oss agent's server serves "openai/<llm_model>" (reasoner_component.run_servers).
+        spec = server_spec(f"openai/{llm_model}" if agent == "oss" else llm_model)
+        if spec is not None:
+            server = {"model": spec.model, "max_model_len": spec.max_model_len, "max_num_seqs": spec.max_num_seqs,
+                      "enable_prefix_caching": spec.enable_prefix_caching, "enforce_eager": spec.enforce_eager,
+                      "dtype": spec.dtype, "tool_parser": spec.tool_parser,
+                      "reasoning_parser": spec.reasoning_parser}
+            revision = weights_revision(spec.model)
+    return {"packages": {name: _package_version(name) for name in names},
+            "agent_server": server, "weights_revision": revision}
+
+
+def _package_version(name: str) -> Optional[str]:
+    """The installed version of the package *name*; None when it is not installed."""
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version(name)
+    except PackageNotFoundError:
         return None
-    from deep_research_agents.agents.oss_agent import OPENROUTER_PROVIDER_PIN
-    return dict(OPENROUTER_PROVIDER_PIN)
+
+
+def prompt_date(run_dir: Union[str, Path], agent_model: str, agent_backend: str) -> Optional[str]:
+    """The date gpt-oss's prompt states on the run's vLLM server
+    (``VLLM_SYSTEM_START_DATE``): the saved run's, else today; None when the
+    run is not gpt-oss on vLLM (its prompt states no date, or the API host
+    states its own)."""
+    import datetime
+    from utils.models import AGENT_MODEL_ALIAS, resolve_agent_backend
+    if (AGENT_MODEL_ALIAS.get(agent_model, agent_model) != "oss"
+            or resolve_agent_backend(agent_model, agent_backend)[0] != "vllm"):
+        return None
+    saved = (read_run_config(run_dir).get("agent") or {}).get("prompt_date")
+    return saved or datetime.date.today().isoformat()
+
+
+def add_generate_session(run_dir: Union[str, Path], session: Dict[str, Any]) -> None:
+    """Append *session* (``pipeline.resources.GeneratePlan.session``) with
+    its start time to the run's :data:`GENERATE_SESSIONS_KEY` list."""
+    import datetime
+    path = Path(run_dir) / RUN_CONFIG_FILE
+    with file_lock(path):
+        saved = _require_run_config(run_dir)
+        saved.setdefault(GENERATE_SESSIONS_KEY, []).append(
+            {"started": datetime.datetime.now().isoformat(timespec="seconds"), **session})
+        _write(path, saved)
 
 
 def run_config_diffs(old: Dict[str, Any], new: Dict[str, Any],
@@ -147,8 +243,8 @@ def print_moved_paths(old: Dict[str, Any], new: Dict[str, Any]) -> None:
         a, b = old.get(section) or {}, new.get(section) or {}
         for k in keys:
             if a.get(k) is not None and a.get(k) != b.get(k):
-                print(f"[WARN] {section}.{k} of the run: {a.get(k)!r}; this call reads {b.get(k)!r}. "
-                      "It must hold the same documents.")
+                print(f"[WARN] {section}.{k} of the run: {a.get(k)!r}; this call has {b.get(k)!r}."
+                      + (" It must hold the same documents." if k == "corpus_path" else ""))
 
 
 def _write(path: Path, config: Dict[str, Any]) -> None:
@@ -157,7 +253,7 @@ def _write(path: Path, config: Dict[str, Any]) -> None:
 
 def check_run_config(run_dir: Union[str, Path], config: Dict[str, Any]) -> None:
     """Write *config* (:func:`build_run_config`) to ``run_dir/run_config.json``,
-    keeping its uq section; when the run directory already has one (a
+    keeping its uq section and its generate sessions; when the run directory already has one (a
     resumed run), first check that the locked sections
     (:data:`LOCKED_RUN_CONFIG_SECTIONS`) are unchanged, so every query of
     the directory ran with the same settings.  Raises SystemExit with the
@@ -174,8 +270,9 @@ def check_run_config(run_dir: Union[str, Path], config: Dict[str, Any]) -> None:
                     f"{path} was written with other settings than this run's: {'; '.join(diffs)}. "
                     "Its queries would mix both; use the same settings, another --output, or remove the run directory."
                 )
-        if UQ_CONFIG_SECTION in saved:
-            config = {**config, UQ_CONFIG_SECTION: saved[UQ_CONFIG_SECTION]}
+        for key in (UQ_CONFIG_SECTION, GENERATE_SESSIONS_KEY):
+            if key in saved:
+                config = {**config, key: saved[key]}
         _write(path, config)
 
 

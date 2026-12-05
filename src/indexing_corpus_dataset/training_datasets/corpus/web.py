@@ -1,11 +1,12 @@
-"""corpus_web: the web gold pages of webshaper, fetched and cut like
-corpus_wiki (``wiki.py``), a build file of webshaper
-(``web_pages/corpus_web.jsonl`` of its raw folder, ``web_corpus_path``),
-the source of the web rows of corpus_wiki_web, after its wiki rows
-(``corpus_file.py``).
+"""corpus_web: the web gold pages of the web datasets (``WEB_DATASETS``),
+fetched (or taken from the source, openresearcher) and cut like corpus_wiki
+(``wiki.py``), a build file of webshaper (``web_pages/corpus_web.jsonl`` of
+its raw folder, ``web_corpus_path``), the source of the web rows of
+corpus_wiki_web, after its wiki rows (``corpus_file.py``).
 
-Fetch: each web gold page (a WebShaper URL that is not an English Wikipedia
-page; other-language Wikipedia pages are fetched as web pages) live, else
+Each web dataset keeps its pages in ``web_pages/`` of its own raw folder
+(``PageStore``).  Fetch: each web gold page (a URL that is not an English
+Wikipedia page; other-language Wikipedia pages are fetched as web pages) live, else
 its Wayback Machine snapshot closest to ``web.wayback_timestamp``
 (``fetch/web_pages.py``).  One row per fetch in ``web_pages/index.jsonl``
 (status, title, words; a transient failure counts its fetches in
@@ -19,14 +20,15 @@ that landed on a site's home page instead of the page (``redirected_home``:
 a removed article, a consent or regional page) holds none of the page's
 text.
 
-corpus_web: every fetched page cut into passages of at most
+corpus_web: every fetched page of every web dataset (a URL in two stores:
+the first dataset's page, in ``WEB_DATASETS`` order) cut into passages of at most
 ``MAX_PASSAGE_TOKENS`` tokens (``utils.documents.PASSAGE_TOKENIZER``),
 whole sentences where a sentence fits, the page title on the first line of
 each passage as in corpus_wiki; a passage id is ``web_<url hash>_<k>``.
 Written again (atomically) from the fetched pages when they or the cut
-changed since it was written (``web_pages/corpus_web.json`` of the raw
-folder records what it was written from), so its ids are stable.  It holds
-the web gold pages of WebShaper only: a web passage a retriever returns is
+changed since it was written (``web_pages/corpus_web.json`` next to it
+records what it was written from), so its ids are stable.  It holds the web
+gold pages of the web datasets only: a web passage a retriever returns is
 always some question's gold page.
 
 corpus_wiki_web is not rewritten by default: every change of its rows means
@@ -92,9 +94,19 @@ def redirected_home(url: str, final_url: Optional[str]) -> bool:
     return not _is_home(*_address(url)) and _is_home(*_address(final_url))
 
 
+# The datasets with web gold pages, each with its page store; corpus_web
+# is written from all of them, in this order.
+WEB_DATASETS = ("webshaper", "openresearcher")
+
+
 def web_corpus_path() -> Path:
     """corpus_web: ``web_pages/corpus_web.jsonl`` of webshaper's raw folder."""
     return DatasetPaths("webshaper").web_corpus
+
+
+def _web_corpus_record() -> Path:
+    """What corpus_web was last written from, next to it."""
+    return DatasetPaths("webshaper").web_corpus_record
 
 
 def failed_transiently(row: dict) -> bool:
@@ -232,13 +244,14 @@ def passage_id(url: str, k: int) -> str:
     return f"{WEB_ID_PREFIX}{hashlib.sha1(url.encode('utf-8')).hexdigest()[:12]}_{k}"
 
 
-def _signature(store: PageStore) -> dict:
-    """What corpus_web is written from: the fetched pages (the sizes of the
-    append-only page files) and the cut (this module, the token limit and
-    the tokenizer)."""
-    paths = store.paths
-    return {"index_bytes": paths.web_pages.stat().st_size if paths.web_pages.exists() else 0,
-            "text_bytes": paths.web_text.stat().st_size if paths.web_text.exists() else 0,
+def _signature(stores: List[PageStore]) -> dict:
+    """What corpus_web is written from: the pages of every web dataset (the
+    sizes of the append-only page files) and the cut (this module, the
+    token limit and the tokenizer)."""
+    def size(path: Path) -> int:
+        return path.stat().st_size if path.exists() else 0
+    return {"pages": {s.paths.dataset: {"index_bytes": size(s.paths.web_pages), "text_bytes": size(s.paths.web_text)}
+                      for s in stores},
             "code": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16],
             "max_tokens": MAX_PASSAGE_TOKENS, "tokenizer": PASSAGE_TOKENIZER}
 
@@ -251,14 +264,27 @@ def _read_web_corpus(path: Path) -> Dict[str, List[str]]:
     return out
 
 
-def write_web_corpus(cfg: WebConfig, store: PageStore) -> Dict[str, List[str]]:
-    """corpus_web from every fetched page of *store*, replaced atomically
-    (kept when it was written from the same pages and cut), then compared
-    with the web rows of corpus_wiki_web (``check_corpus``); returns the
-    passage ids of each page (URL -> ids, in page order)."""
+def web_page_texts(urls) -> Dict[str, str]:
+    """The text of pages of corpus_web as it holds them: the ``contents`` of
+    their passages (title line, then the chunk) joined, URL -> text, for the
+    *urls* it has."""
+    wanted, out = set(urls), {}
+    for row in iter_jsonl(web_corpus_path()):
+        if row["url"] in wanted:
+            out[row["url"]] = out[row["url"]] + "\n" + row["contents"] if row["url"] in out else row["contents"]
+    return out
+
+
+def write_web_corpus(cfg: WebConfig) -> Dict[str, List[str]]:
+    """corpus_web from every fetched page of the web datasets' stores
+    (``WEB_DATASETS``), replaced atomically (kept when it was written from
+    the same pages and cut), then compared with the web rows of
+    corpus_wiki_web (``check_corpus``); returns the passage ids of each
+    page (URL -> ids, in page order)."""
     path = web_corpus_path()
-    record = store.paths.web_corpus_record
-    signature = _signature(store)
+    record = _web_corpus_record()
+    stores = [PageStore(DatasetPaths(d)) for d in WEB_DATASETS]
+    signature = _signature(stores)
     if path.exists() and record.exists():
         written = json.loads(record.read_text(encoding="utf-8"))
         if written.get("signature") == signature and written.get("corpus_bytes") == path.stat().st_size:
@@ -266,12 +292,17 @@ def write_web_corpus(cfg: WebConfig, store: PageStore) -> Dict[str, List[str]]:
             print(f"[web] corpus_web unchanged: {sum(map(len, out.values()))} passages of {len(out)} pages ({path})")
             check_corpus(cfg, path)
             return out
-    texts = store.texts()
-    ok = [u for u, r in store.rows.items() if r["status"] == "ok" and u in texts]
+    rows: Dict[str, dict] = {}
+    texts: Dict[str, str] = {}
+    for store in stores:
+        own = store.texts()
+        for url, row in store.rows.items():
+            if url not in rows and row["status"] == "ok" and url in own:
+                rows[url], texts[url] = row, own[url]
     out: Dict[str, List[str]] = {}
     with atomic_open(path, errors="replace") as fh:
-        for url in sorted(ok):
-            title = store.rows[url].get("title") or url
+        for url in sorted(rows):
+            title = rows[url].get("title") or url
             ids = []
             for k, chunk in enumerate(chunk_text(texts[url]), 1):
                 ids.append(passage_id(url, k))

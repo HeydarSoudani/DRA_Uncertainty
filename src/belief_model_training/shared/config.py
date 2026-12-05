@@ -25,8 +25,8 @@ import yaml
 from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 from utils.paths import OUTPUT_ROOT, REPO_ROOT
 from utils.models import (
-    BELIEF_MODEL_TO_LLM, BELIEF_TRAINING_ROOT, POLICY_MODEL_TO_LLM, STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES,
-    trained_belief_checkpoint,
+    AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES,
+    UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, trained_belief_checkpoint, uq_model_label,
 )
 from utils.yaml_config import load_sectioned
 
@@ -49,11 +49,18 @@ class SharedConfig:
     # for every shape.
     training_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper"])
     # Frozen agents whose trajectories are the episodes (stage generate runs them).
-    policy_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
+    agent_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
     retriever: str = "qwen3_emb_4b"
+    # Where the agents run (dra_inference --agent-backend: vllm | api); names
+    # the inference run directories the stages read (shared.runs.find_run).
+    agent_backend: str = "vllm"
     # Teacher belief model (a --uq-model short name of dra_inference, run as --uq-method belief_model):
     # its replies on the sft and val splits are the SFT samples (--belief-teacher).
     belief_teacher: str = "qwen3.6_27b"
+    # Where the teacher runs (dra_inference --uq-backend: vllm | api; --uq-backend
+    # overrides); with its name it labels the teacher's runs and files
+    # (TrainingConfig.teacher: uq/belief_model/{label}/, filter/{label}/).
+    uq_backend: str = "api"
     # The student: a local base --uq-model of dra_inference
     # (utils.models.STUDENT_BELIEF_MODELS), the SFT start; its runs are
     # under BELIEF_TRAINING_ROOT/{student} and served as {student}_{run} (--belief-student).
@@ -72,8 +79,8 @@ class SharedConfig:
 class GenerateConfig:
     """Stage generate: dra_inference --stage generate on a split (the agents'
     trajectories and the correctness y of their answers)."""
-    # Query worker processes of the generate stage (dra_inference --workers).
-    workers: int = 1
+    # Query threads of the generate stage (dra_inference's workers override; null = auto).
+    workers: Optional[int] = None
     quiet: bool = False
 
 
@@ -82,7 +89,7 @@ class UQStageConfig:
     """Stages teacher and evaluate: dra_inference --stage uq --uq-method
     belief_model over the generated trajectories (teacher: on the sft and
     val splits; evaluate: the belief model evaluated)."""
-    # Queries the uq stage runs at once (dra_inference --workers); null = its default (auto).
+    # Queries the uq stage runs at once (dra_inference's workers override); null = auto.
     workers: Optional[int] = None
     quiet: bool = False
 
@@ -200,6 +207,13 @@ class TrainingConfig:
         return dataclasses.asdict(self)
 
     @property
+    def teacher(self) -> str:
+        """The teacher's label (``utils.models.uq_model_label``: its name on
+        its backend, ``qwen3.6_27b_api``): its uq runs
+        (``uq/belief_model/{label}/``) and filter files (``filter/{label}/``)."""
+        return uq_model_label(self.shared.belief_teacher, self.shared.uq_backend)
+
+    @property
     def inference_config_path(self) -> Path:
         path = Path(self.shared.inference_config)
         return path if path.is_absolute() else REPO_ROOT / path
@@ -235,11 +249,16 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     unknown = sorted(set(sh.training_datasets) - BUILT_DATASETS)
     if unknown:
         raise ValueError(f"shared.training_datasets: {unknown} are not training datasets ({sorted(BUILT_DATASETS)})")
-    unknown = sorted(set(sh.policy_models) - set(POLICY_MODEL_TO_LLM))
+    unknown = sorted(set(sh.agent_models) - set(AGENT_MODEL_TO_LLM))
     if unknown:
-        raise ValueError(f"shared.policy_models: unknown agents {unknown}")
-    if sh.belief_teacher not in BELIEF_MODEL_TO_LLM:
-        raise ValueError(f"shared.belief_teacher: {sh.belief_teacher!r} is no --uq-model name of dra_inference ({sorted(BELIEF_MODEL_TO_LLM)})")
+        raise ValueError(f"shared.agent_models: unknown agents {unknown}")
+    if sh.agent_backend not in AGENT_BACKENDS:
+        raise ValueError(f"shared.agent_backend: expected one of {list(AGENT_BACKENDS)}, got {sh.agent_backend!r}")
+    if sh.belief_teacher not in UQ_MODEL_ROUTES:
+        raise ValueError(f"shared.belief_teacher: {sh.belief_teacher!r} is no --uq-model name of dra_inference ({sorted(UQ_MODEL_ROUTES)})")
+    if sh.uq_backend not in UQ_BACKENDS:
+        raise ValueError(f"shared.uq_backend: expected one of {list(UQ_BACKENDS)}, got {sh.uq_backend!r}")
+    resolve_uq_model(sh.belief_teacher, sh.uq_backend)  # a teacher without that route stops
     if sh.belief_student not in STUDENT_BELIEF_MODELS:
         raise ValueError(f"shared.belief_student: {sh.belief_student!r} is no student ({list(STUDENT_BELIEF_MODELS)})")
     if cfg.rl.beliefs not in RL_BELIEFS:

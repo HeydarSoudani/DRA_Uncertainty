@@ -30,19 +30,19 @@ def _quantiles(values: List[int]) -> Dict[str, Any]:
             "p90": float(np.percentile(a, 90)), "max": int(a.max())}
 
 
-def run_stats(cfg: TrainingConfig, datasets: List[str], split: str, policy_models: List[str]) -> None:
+def run_stats(cfg: TrainingConfig, datasets: List[str], split: str, agent_models: List[str]) -> None:
     paths = RunPaths()
     paths.stats_dir.mkdir(parents=True, exist_ok=True)
     output = cfg.inference_output
     for dataset in datasets:
         gold_rows = read_gold_rows(dataset, teacher=None)
-        for policy in policy_models:
-            run_dir = find_run(output, dataset, split, cfg.shared.retriever, policy)
+        for agent_model in agent_models:
+            run_dir = find_run(output, dataset, split, cfg.shared.retriever, agent_model, cfg.shared.agent_backend)
             if run_dir is None:
-                print(f"[stage generate] {dataset}/{split}/{policy}: no run")
+                print(f"[stage generate] {dataset}/{split}/{agent_model}: no run")
                 continue
             dropped: Dict[str, int] = {}
-            episodes = load_run_episodes(run_dir, dataset, split, policy, gold_rows, dropped)
+            episodes = load_run_episodes(run_dir, dataset, split, agent_model, gold_rows, dropped)
             stats = {
                 "run_dir": str(run_dir),
                 "episodes": len(episodes),
@@ -50,6 +50,6 @@ def run_stats(cfg: TrainingConfig, datasets: List[str], split: str, policy_model
                 "accuracy": round(sum(e.y for e in episodes) / len(episodes), 4) if episodes else None,
                 "doc_steps": _quantiles([e.doc_steps for e in episodes]),
             }
-            out = paths.stats_dir / f"{dataset}_{split}_{policy}.json"
+            out = paths.stats_dir / f"{dataset}_{split}_{agent_model}.json"
             out.write_text(json.dumps(stats, indent=2) + "\n")
-            print(f"[stage generate] {dataset}/{split}/{policy}: {json.dumps({k: v for k, v in stats.items() if k != 'run_dir'})}")
+            print(f"[stage generate] {dataset}/{split}/{agent_model}: {json.dumps({k: v for k, v in stats.items() if k != 'run_dir'})}")

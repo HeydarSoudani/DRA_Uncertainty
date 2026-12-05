@@ -21,9 +21,11 @@
 # ── Shared ───────────────────────────────────────────────────────────────────
 shared:
   training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
-  policy_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
+  agent_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
   retriever: qwen3_emb_4b
+  agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
   belief_teacher: qwen3.6_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
+  uq_backend: api                     # vllm | api: where the teacher runs (dra_inference --uq-backend; vllm: its server on the job's GPUs); its runs and filter files are labelled {teacher}_{backend}; evaluate: the evaluated model's backend (a trained model: vllm); --uq-backend overrides
   belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
   inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
   seed: 0
@@ -96,14 +98,14 @@ data:
 
 # ── Stage generate: dra_inference --stage generate on a split (the agents' trajectories) ─
 generate:
-  workers: 1                          # generate stage query workers (dra_inference --workers)
+  workers: null                       # generate stage: queries at once (dra_inference's workers override; null = auto: 32 per local agent copy, 16 on the API)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
 # ── Stages teacher and evaluate: dra_inference --stage uq --uq-method belief_model,verbalized_confidence (teacher on sft, val; evaluation) ─
 # The uq methods are fixed: training trains the belief model (shared/inference.py UQ_METHOD); the
 # agent's verbalized confidence (BASELINE_UQ_METHODS, no LLM call) is the baseline in the same eval/metrics.md.
 uq_stage:
-  workers: null                       # queries the uq stage runs at once (dra_inference --workers; null = its default, 0 = auto)
+  workers: null                       # queries the uq stage runs at once (dra_inference's workers override; null = auto: 64 with a local vLLM uq model, 16 with an OpenRouter one)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─

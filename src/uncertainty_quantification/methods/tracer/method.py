@@ -68,6 +68,7 @@ class TracerUQ(UQMethod):
     tasks = ("qa",)
     uses_llm = False
     reads_documents = True
+    local_gpu = True    # its embedder
     schema_version = 1
     eval_min_schema = 1
     scores = (Score("TRACER (default)", "tracer_default", "confidence", headline=True),)
@@ -96,7 +97,7 @@ class TracerUQ(UQMethod):
 
         @contextlib.contextmanager
         def loaded():
-            self.embedder = Embedder().load()
+            self.embedder = Embedder().load(self.ctx.gpu_ids[0] if self.ctx.gpu_ids else None)
             try:
                 yield
             finally:

@@ -4,6 +4,7 @@ The generate stage writes, per query (:func:`save_query_outputs`):
 
     retrieval/{surfaced,seen,cited}/{qid}.trec   the three document levels (``retrieval``)
     generation/{qid}.md                          the final generation (``generation``)
+    logprobs/{qid}.npz                           the agent's token logprobs, vLLM runs only (``logprobs``)
     trajectory/{qid}.jsonl                       the steps, then the meta line (``trajectory``);
                                                  written last: it marks the query as finished
 
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Union
 
 from .generation import GENERATION_DIR, read_generation, save_generation
+from .logprobs import save_logprobs
 from .retrieval import CITED_DIR, SEEN_DIR, SURFACED_DIR, save_retrieval
 from .trajectory import TRAJECTORY_DIR, read_trajectory, save_trajectory, scan_queries
 from .trajectory_logger import AGENT_META_KEYS
@@ -57,10 +59,12 @@ def setup_output_dirs(
 
 def save_query_outputs(run_dir: Union[str, Path], query_id: str, question: str, result: Dict[str, Any]) -> None:
     """Write every per-query file of *result* under *run_dir*: the TREC
-    files and the generation, then the trajectory, whose meta line marks the
-    query as finished (:func:`scan_queries`), so it is written last."""
+    files, the generation and the token logprobs (``result["logprobs"]``,
+    taken out of *result*; vLLM runs), then the trajectory, whose meta line
+    marks the query as finished (:func:`scan_queries`), so it is written last."""
     save_retrieval(run_dir, query_id, result)
     save_generation(run_dir, query_id, result)
+    save_logprobs(run_dir, query_id, result.pop("logprobs", None) or [])
     save_trajectory(run_dir, query_id, question, result)
 
 

@@ -17,9 +17,14 @@ Configurable inputs (retrieval_input / post_fusion_reranker_input):
     Control what text is fed to the retriever and post-fusion reranker by
     composing trajectory context (original query, subqueries, reasoning)
     at each stage.
+
+Thread-safe: the generate stage's threads share one tool.  The retriever
+handles its own concurrency (``BaseRetriever.concurrent_search``); the
+rerankers run one call at a time.
 """
 
 import logging
+import threading
 from typing import Any, Dict, List, Optional, Union
 
 from searcher_component.fusion_methods import fuse_results
@@ -94,6 +99,8 @@ class RetrievalSearchTool:
         self.rrf_k = rrf_k
         self.retrieval_input = retrieval_input
         self.post_fusion_reranker_input = post_fusion_reranker_input
+        # One rerank at a time: a local reranker's model is not thread-safe.
+        self._rerank_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Query composition helpers
@@ -198,7 +205,8 @@ class RetrievalSearchTool:
                 rerank_input = docs[:rerank_top_k]
                 rerank_tail = docs[rerank_top_k:]
                 try:
-                    reranked = self.post_retrieval_reranker.rerank(q, rerank_input)
+                    with self._rerank_lock:
+                        reranked = self.post_retrieval_reranker.rerank(q, rerank_input)
                     per_query_docs[i] = reranked + rerank_tail
                 except Exception as e:
                     logger.warning(f"Post-retrieval reranking failed for '{q[:60]}': {e}")
@@ -223,7 +231,8 @@ class RetrievalSearchTool:
             rerank_input = deduped[:rerank_top_k]
             rerank_tail = deduped[rerank_top_k:]
             try:
-                reranked = self.post_fusion_reranker.rerank(rerank_query, rerank_input)
+                with self._rerank_lock:
+                    reranked = self.post_fusion_reranker.rerank(rerank_query, rerank_input)
                 deduped = reranked + rerank_tail
             except Exception as e:
                 logger.warning(f"Post-fusion reranking failed, returning fused order: {e}")

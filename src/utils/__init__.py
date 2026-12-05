@@ -3,7 +3,7 @@ packages under ``src/`` (only the standard library and light third-party ones).
 
 Modules:
     paths        the repo, data, output and repo-data roots (``DRA_*`` env vars, ``.env``)
-    models       policy and belief model maps, sampling settings, OpenRouter routing
+    models       agent and uq model maps, sampling settings, OpenRouter routing
     documents    doc dicts: id, title, text, the token cut of a passage
     citations    an agent result's ranked cited docs and its References section
     json_parse   a JSON object out of LLM output

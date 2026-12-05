@@ -93,10 +93,8 @@ The changes of every earlier schema are in
 ``uncertainty_quantification/methods/belief_model/SCHEMA_CHANGELOG.md``.
 """
 
-import contextlib
 import logging
-import os
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ...base import DocsOf, Score, UQContext, UQMethod, UQOutput, UQScorer
 from ...shared.saved_query import SavedQuery
@@ -165,30 +163,6 @@ class BeliefModelUQ(UQMethod):
             "openrouter_provider": belief_provider_pin(self.ctx.uq_model or ""),
             "gold_producer": gold_producer(self.ctx.dataset, options["belief_source"]),
         }
-
-    def serve(self):
-        return self._serve()
-
-    @contextlib.contextmanager
-    def _serve(self) -> Iterator[None]:
-        """A locally served belief LLM (``vllm/``): its own vLLM server for
-        the stage only (started after the generate stage released its GPUs),
-        up for every query's calls (belief init included)."""
-        if not (self.ctx.uq_model or "").startswith("vllm/"):
-            yield
-            return
-        from reasoner_component.vllm_server import require_spec, serve
-        previous = os.environ.get("BELIEF_VLLM_API_BASE")
-        with serve(require_spec(self.ctx.uq_model)) as api_base:
-            os.environ["BELIEF_VLLM_API_BASE"] = api_base
-            try:
-                yield
-            finally:
-                # The server stops with the block: no later call may reach for it.
-                if previous is None:
-                    os.environ.pop("BELIEF_VLLM_API_BASE", None)
-                else:
-                    os.environ["BELIEF_VLLM_API_BASE"] = previous
 
     def prepare(self) -> None:
         """The belief source the workers' belief models share, set up once

@@ -96,6 +96,12 @@ class VLLMGenerator(BaseGenerator):
         self._params["extra_body"] = body
         return self
 
+    def set_extra_body(self, **fields: Any) -> "VLLMGenerator":
+        """Merge *fields* into the ``extra_body`` of every call (as
+        ``APIGenerator.set_extra_body``); returns the generator."""
+        self._params["extra_body"] = _merge_extra_body(self._params.get("extra_body"), fields)
+        return self
+
     # ── Plain completion ─────────────────────────────────────────────────────
 
     def complete(self, messages: List[Dict[str, Any]], *, strip_think: bool = True,
@@ -133,6 +139,20 @@ class VLLMGenerator(BaseGenerator):
                                    **params: Any) -> Tuple[str, List[Dict[str, Any]]]:
         request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
         return self._tool_reply(await self._async_client().chat.completions.create(**request), strip_think)
+
+    def complete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                           tool_choice: Any = "auto", **params: Any) -> Dict[str, Any]:
+        """One assistant turn of a multi-turn tool conversation, as
+        ``LiteLLMClient.acomplete_tool_turn`` returns it: ``{"content",
+        "tool_calls": [{"id", "name", "arguments"}]}``, each call's
+        ``arguments`` the raw JSON string the model wrote."""
+        request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
+        return self._tool_turn(self._sync.chat.completions.create(**request))
+
+    async def acomplete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
+                                  tool_choice: Any = "auto", **params: Any) -> Dict[str, Any]:
+        request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
+        return self._tool_turn(await self._async_client().chat.completions.create(**request))
 
     # ── Stop on a regex ──────────────────────────────────────────────────────
     # For plain strings pass ``stop=[...]`` to ``complete``: the server stops
@@ -215,6 +235,14 @@ class VLLMGenerator(BaseGenerator):
     def _structured(self, response: Any, response_format: Type[T]) -> T:
         self.token_meter.record_usage(response.usage)
         return parse_structured(response.choices[0].message.content, response_format)
+
+    def _tool_turn(self, response: Any) -> Dict[str, Any]:
+        self.token_meter.record_usage(response.usage)
+        choice = response.choices[0]
+        self.last_finish_reason = choice.finish_reason
+        calls = [{"id": c.id, "name": c.function.name, "arguments": c.function.arguments or ""}
+                 for c in (choice.message.tool_calls or [])]
+        return {"content": reply_text(choice.message, strip_think=True), "tool_calls": calls}
 
     def _tool_reply(self, response: Any, strip_think: bool) -> Tuple[str, List[Dict[str, Any]]]:
         self.token_meter.record_usage(response.usage)

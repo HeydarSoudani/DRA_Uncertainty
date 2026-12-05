@@ -12,6 +12,9 @@ class RetrieverConfig:
         self.bm25_k1 = 0.9
         self.bm25_b = 0.4
         self.faiss_gpu = False
+        # FAISS's OpenMP threads for a CPU index (None: FAISS's default, every
+        # core; pipeline.resources.faiss_threads).
+        self.faiss_threads = None
         self.retrieval_query_max_length = 512
         self.retrieval_use_fp16 = True
         # SPLADE-specific

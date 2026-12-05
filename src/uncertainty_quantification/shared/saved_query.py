@@ -97,7 +97,7 @@ def corpus_doc(doc_id: str, contents: str, retriever_name: str) -> Dict[str, Any
     return normalize_retrieval_response([doc])[0]
 
 
-def read_saved_query(run_dir: Path, qid: str, policy_model: str) -> Optional[SavedQuery]:
+def read_saved_query(run_dir: Path, qid: str, agent_model: str) -> Optional[SavedQuery]:
     """The saved run of one query (see the module docstring), or
     None when its trajectory is not finished (no meta line).  A trajectory
     written before the stages (no ``agent_generation`` in its meta line)
@@ -112,7 +112,7 @@ def read_saved_query(run_dir: Path, qid: str, policy_model: str) -> Optional[Sav
     for line in steps:
         if line.get("search_step") is not None:
             groups.setdefault(int(line["search_step"]), []).append(line)
-    reads_turn = policy_model not in NO_TURN_AGENTS
+    reads_turn = agent_model not in NO_TURN_AGENTS
     iterations = []
     for _, group in sorted(groups.items()):
         iterations.append(SearchIteration(

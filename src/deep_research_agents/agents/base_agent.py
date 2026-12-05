@@ -5,7 +5,7 @@ import logging
 import traceback
 from typing import Callable, Dict, Iterable, List, Any, Optional, Union
 
-from reasoner_component import REASONING_FALLBACK_PREFIX, BaseGenerator
+from reasoner_component import BaseGenerator
 from searcher_component import normalize_retrieval_response
 from deep_research_agents.prompts.answer_prompts import (
     FINAL_ANSWER_INSTRUCTION,
@@ -167,11 +167,10 @@ class BasicAgent(AgentVerboseMixin):
 
         self.inference_config: InferenceConfig = InferenceConfig()
 
-        # Per-agent Chat Completions sampling overrides spread into every
-        # client.chat.completions.create() call. Empty by default (let the
-        # served model's generation_config decide). Agents that are sensitive to
-        # decoding populate this with their official sampling params (e.g. GLM
-        # sets extra_body to request reasoning tokens over OpenRouter).
+        # Per-agent Chat Completions sampling settings spread into every
+        # client.chat.completions.create() call. Empty by default (the
+        # served model's generation_config decides); the agents with both
+        # backends (ChatToolAgent) set every one (utils.models.AGENT_SAMPLING).
         self._sampling: Dict[str, Any] = {}
 
     def _chat_sampling_kwargs(self) -> Dict[str, Any]:
@@ -224,34 +223,12 @@ class BasicAgent(AgentVerboseMixin):
         return format_as_json(docs, self.seen_top_k, self.max_passage_tokens)
 
     def _get_tool_definitions(self) -> List[Dict[str, Any]]:
-        """Return search tool definition in the appropriate API format.
-
-        Dispatches on ``inference_config.api_type``.  Subclasses with
-        additional tools should override this method.
-        """
-        cfg = self.inference_config
+        """The search tool's definition (chat completions format).
+        Subclasses with additional tools override this method."""
         desc = (
             "Search for information using the search engine. "
             f"Returns top {self.seen_top_k} results."
         )
-        if cfg.api_type == "responses_api":
-            return [{
-                "type": "function",
-                "name": "search",
-                "description": desc,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query string",
-                        }
-                    },
-                    "required": ["query"],
-                    "additionalProperties": False,
-                },
-                "strict": True,
-            }]
         return [{
             "type": "function",
             "function": {
@@ -271,67 +248,6 @@ class BasicAgent(AgentVerboseMixin):
         }]
 
     # ------------------------------------------------------------------
-    # Unified Responses API call (used by force answer + intermediate answer)
-    # ------------------------------------------------------------------
-
-    def _make_responses_api_call(
-        self,
-        messages: List[Any],
-        *,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        max_output_tokens_override: Optional[int] = None,
-        return_reasoning_fallback: bool = False,
-    ) -> Optional[str]:
-        """Make a Responses API call using ``self.inference_config``.
-
-        Returns the text content from the first message item.  When
-        *return_reasoning_fallback* is True and no message item exists,
-        the reasoning summary text is returned (prefixed with
-        ``[reasoning_fallback]`` so callers can distinguish it).
-        Returns None only on API failure or truly empty output.
-        """
-        cfg = self.inference_config
-        client = self._openai_client()
-
-        request: Dict[str, Any] = {
-            "model": cfg.model_name,
-            "max_output_tokens": max_output_tokens_override or cfg.max_output_tokens,
-            "input": messages,
-            "truncation": "auto",
-        }
-        if cfg.reasoning_effort is not None:
-            request["reasoning"] = {
-                "effort": cfg.reasoning_effort,
-                "summary": "detailed",
-            }
-        if tools:
-            request["tools"] = tools
-        if cfg.extra_body:
-            request["extra_body"] = cfg.extra_body
-
-        try:
-            response = client.responses.create(**request)
-        except Exception as e:
-            logger.warning("Responses API call failed: %s", e)
-            return None
-
-        for item in response.output:
-            if getattr(item, "type", None) == "message":
-                return "\n".join(p.text for p in item.content)
-
-        if return_reasoning_fallback:
-            reasoning_parts = []
-            for item in response.output:
-                if getattr(item, "type", None) == "reasoning":
-                    reasoning_parts.extend(
-                        p.text for p in item.content if hasattr(p, "text")
-                    )
-            if reasoning_parts:
-                return REASONING_FALLBACK_PREFIX + "\n".join(reasoning_parts)
-
-        return None
-
-    # ------------------------------------------------------------------
     # Trim first iteration helper
     # ------------------------------------------------------------------
 
@@ -346,9 +262,8 @@ class BasicAgent(AgentVerboseMixin):
     def _trim_first_iteration(cls, messages: List[Any]) -> List[Any]:
         """Remove the first search iteration from the message history.
 
-        Returns a new list: ``[prefix] + [iter_2 … iter_L]``.
-        Works for both Responses API (type-keyed items) and Chat Completions
-        (role-keyed messages).  If fewer than 2 iterations exist, returns a
+        Returns a new list: ``[prefix] + [iter_2 … iter_L]`` (chat
+        completions messages).  If fewer than 2 iterations exist, returns a
         copy of *messages* unchanged.
         """
         prefix_end = 0
@@ -358,67 +273,14 @@ class BasicAgent(AgentVerboseMixin):
             else:
                 break
 
-        if prefix_end >= len(messages):
-            return list(messages)
-
-        first_item = messages[prefix_end]
-
-        if cls._msg_attr(first_item, "type") is not None:
-            seen_tool_output = False
-            for i in range(prefix_end, len(messages)):
-                if cls._msg_attr(messages[i], "type") == "function_call_output":
-                    seen_tool_output = True
-                elif seen_tool_output:
+        assistant_count = 0
+        for i in range(prefix_end, len(messages)):
+            if cls._msg_attr(messages[i], "role") == "assistant":
+                assistant_count += 1
+                if assistant_count == 2:
                     return messages[:prefix_end] + messages[i:]
-        else:
-            assistant_count = 0
-            for i in range(prefix_end, len(messages)):
-                if cls._msg_attr(messages[i], "role") == "assistant":
-                    assistant_count += 1
-                    if assistant_count == 2:
-                        return messages[:prefix_end] + messages[i:]
 
         return list(messages)
-
-    # ------------------------------------------------------------------
-    # Shared force-answer (Responses API agents)
-    # ------------------------------------------------------------------
-
-    def _force_answer_responses_api_in_conversation(
-        self,
-        messages: List[Any],
-    ) -> Optional[str]:
-        """Append force-answer instruction to conversation and call the API.
-
-        Uses ``inference_config`` for model, max_output_tokens, reasoning_effort.
-        Trims the first iteration to free context space for the instruction.
-        """
-        cfg = self.inference_config
-        trimmed = self._trim_first_iteration(messages)
-        trimmed.append({
-            "role": "user",
-            "content": force_answer_prompt(cfg.format_instructions, self.force_instruction),
-        })
-        return self._make_responses_api_call(trimmed)
-
-    def _force_answer_responses_api_compressed(
-        self,
-        query: str,
-        reasoning_path: List[Dict[str, Any]],
-    ) -> Optional[str]:
-        """Standalone prompt with compressed evidence — last-resort fallback.
-
-        Uses ``inference_config`` for model, max_output_tokens, reasoning_effort.
-        """
-        cfg = self.inference_config
-        prompt = self._build_force_answer_prompt(
-            query, reasoning_path, cfg.format_instructions,
-        )
-        messages = []
-        if cfg.system_prompt:
-            messages.append({"role": "system", "content": cfg.system_prompt})
-        messages.append({"role": "user", "content": prompt})
-        return self._make_responses_api_call(messages)
 
     # ------------------------------------------------------------------
     # Shared force-answer (Chat Completions agents)
@@ -652,12 +514,6 @@ class BasicAgent(AgentVerboseMixin):
             "token_usage": self._token_usage_delta(start),
         }
 
-    def _replayed_reasoning_key(self) -> str:
-        """The assistant message field of a replayed turn's reasoning (Chat
-        Completions): ``reasoning`` on OpenRouter, ``reasoning_content`` on
-        vLLM, as each returns it."""
-        return "reasoning" if "openrouter.ai" in (getattr(self, "model_url", "") or "") else "reasoning_content"
-
     def _replay_prefix(self, messages: List[Any], prefix: List[Any], reasoning_path: List[Dict[str, Any]]) -> int:
         """Append the turns of *prefix* to *messages* as the agent's own
         (its reasoning and search calls, then each call's output formatted by
@@ -666,30 +522,23 @@ class BasicAgent(AgentVerboseMixin):
         ``"replayed": True``); returns the iteration number of the last turn
         (0 for an empty prefix).  A turn's number is its ``iteration``, or
         the one after the previous turn."""
-        cfg = self.inference_config
         iteration = 0
         for turn in prefix:
             iteration = turn.iteration if turn.iteration is not None and turn.iteration > iteration else iteration + 1
             calls = list(turn.calls)
             call_ids = [f"call_replay_{iteration}_{j}" for j in range(len(calls))]
             arguments = [json.dumps({"query": c.query}) for c in calls]
-            if cfg.api_type == "responses_api":
-                if turn.reasoning:
-                    messages.append({"type": "reasoning", "id": f"rs_replay_{iteration}", "summary": [],
-                                     "content": [{"type": "reasoning_text", "text": turn.reasoning}]})
-                for j, call_id in enumerate(call_ids):
-                    messages.append({"type": "function_call", "id": f"fc_replay_{iteration}_{j}", "call_id": call_id,
-                                     "name": "search", "arguments": arguments[j], "status": "completed"})
-            else:
-                message: Dict[str, Any] = {
-                    "role": "assistant", "content": None,
-                    "tool_calls": [{"id": call_id, "type": "function",
-                                    "function": {"name": "search", "arguments": arguments[j]}}
-                                   for j, call_id in enumerate(call_ids)],
-                }
-                if turn.reasoning:
-                    message[self._replayed_reasoning_key()] = turn.reasoning
-                messages.append(message)
+            # The reasoning in the field both backends read back
+            # (ChatToolAgent._assistant_message).
+            message: Dict[str, Any] = {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": call_id, "type": "function",
+                                "function": {"name": "search", "arguments": arguments[j]}}
+                               for j, call_id in enumerate(call_ids)],
+            }
+            if turn.reasoning:
+                message["reasoning"] = turn.reasoning
+            messages.append(message)
             for call_id, call in zip(call_ids, calls):
                 messages.append(self._build_tool_response_message(call_id, self._format_search_results(call.docs)))
             sub = len(calls) > 1
@@ -722,14 +571,7 @@ class BasicAgent(AgentVerboseMixin):
         call_id: str,
         content: str,
     ) -> Dict[str, Any]:
-        """Build a tool response message in the appropriate API format.
-
-        Chat Completions API → ``{"role": "tool", "tool_call_id": ..., "content": ...}``
-        Responses API        → ``{"type": "function_call_output", "call_id": ..., "output": ...}``
-        """
-        cfg = self.inference_config
-        if cfg.api_type == "responses_api":
-            return {"type": "function_call_output", "call_id": call_id, "output": content}
+        """The output of the tool call *call_id* (chat completions)."""
         return {"role": "tool", "tool_call_id": call_id, "content": content}
 
     # ------------------------------------------------------------------

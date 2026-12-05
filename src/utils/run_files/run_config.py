@@ -18,10 +18,31 @@ RUN_CONFIG_FILE = "run_config.json"
 UQ_CONFIG_SECTION = "uq_methods"
 
 
+#: The agent's key in the ``agent`` section (and in a resampling uq run's
+#: ``agent`` entry); runs before 2026-12-05 wrote it as ``policy_model``.
+AGENT_MODEL_KEY, _OLD_AGENT_MODEL_KEY = "model", "policy_model"
+
+
 def read_run_config(run_dir: Union[str, Path]) -> Dict[str, Any]:
-    """The run's ``run_config.json`` (``{}`` when missing)."""
+    """The run's ``run_config.json`` (``{}`` when missing), an older run's
+    ``policy_model`` read as ``model`` (the next write saves the new key)."""
     path = Path(run_dir) / RUN_CONFIG_FILE
-    return _json.loads(path.read_text()) if path.exists() else {}
+    if not path.exists():
+        return {}
+    config = _json.loads(path.read_text())
+    _rename_agent_key(config.get("agent"))
+    for entry in (config.get(UQ_CONFIG_SECTION) or {}).values():
+        _rename_agent_key((entry or {}).get("agent"))
+    return config
+
+
+def _rename_agent_key(section: Optional[Dict[str, Any]]) -> None:
+    """Rename the old agent key of *section* in place, keeping its position."""
+    if not isinstance(section, dict) or _OLD_AGENT_MODEL_KEY not in section or AGENT_MODEL_KEY in section:
+        return
+    items = [(AGENT_MODEL_KEY if k == _OLD_AGENT_MODEL_KEY else k, v) for k, v in section.items()]
+    section.clear()
+    section.update(items)
 
 
 def uq_config_of(config: Dict[str, Any], run: str) -> Optional[Dict[str, Any]]:

@@ -9,8 +9,8 @@ and its prompt grows with every step (one call per step, prompts up to the
 whole τ).
 
 P(True) is the ``p_true`` baseline (Kadavath et al. 2022 as adapted in DoG
-App. K.1): its prompt files, its answer and ideas, its call (OpenRouter,
-pinned to the host that returns logprobs; reasoning off, greedy) and its
+App. K.1): its prompt files, its answer and ideas, its call (local vLLM, or
+OpenRouter pinned to the host that returns logprobs; reasoning off, greedy) and its
 parse of the True/False token logprobs, unchanged.  Only τ is cut: at agent
 step i (``shared.agent_steps``) the Reasoning block holds
 

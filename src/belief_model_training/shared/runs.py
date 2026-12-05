@@ -2,7 +2,7 @@
 
 A run is dra_inference's run directory of one training dataset split and
 one agent (``{output}/{dataset}_{split}_{retriever}/{agent}_{backend}_{model}/``,
-found by the ``policy_model`` of its ``run_config.json``).  An episode is
+found by the ``agent.model`` of its ``run_config.json``).  An episode is
 one finished query of a run with a judged answer and gold beliefs:
 
 * what the belief model reads of it, as the uq stage reads it
@@ -56,7 +56,7 @@ ACCURACY_FILE = Path("eval") / "generation" / "accuracy.jsonl"
 class Episode:
     dataset: str
     split: str
-    policy_model: str
+    agent_model: str
     run_dir: Path
     qid: str
     question: str
@@ -75,7 +75,7 @@ class Episode:
 
     @property
     def key(self) -> str:
-        return f"{self.dataset}/{self.split}/{self.policy_model}/{self.qid}"
+        return f"{self.dataset}/{self.split}/{self.agent_model}/{self.qid}"
 
 
 def dataset_built(dataset: str) -> bool:
@@ -102,9 +102,11 @@ def built_datasets(datasets: List[str], tag: str, warnings: Optional[List[str]] 
     return out
 
 
-def find_run(output_root: Path, dataset: str, split: str, retriever: str, policy_model: str) -> Optional[Path]:
-    """The run directory of *policy_model* on *split* of *dataset*, None when
-    there is none; stops when several runs of the agent are there."""
+def find_run(output_root: Path, dataset: str, split: str, retriever: str, agent_model: str,
+             backend: str) -> Optional[Path]:
+    """The run directory of *agent_model* on *split* of *dataset* whose
+    agent ran on *backend* (``vllm`` or ``api``: ``--agent-backend``), None
+    when there is none; stops when several runs of the agent are there."""
     spec = DATASET_SPECS[dataset]
     dataset_dir = output_root / build_dataset_dir_name(dataset, split, spec.query_key, retriever)
     if not dataset_dir.is_dir():
@@ -113,10 +115,11 @@ def find_run(output_root: Path, dataset: str, split: str, retriever: str, policy
     for run_dir in sorted(p for p in dataset_dir.iterdir() if p.is_dir()):
         if not (run_dir / "run_config.json").exists():
             continue
-        if read_run_config(run_dir).get("agent", {}).get("policy_model") == policy_model:
+        agent = read_run_config(run_dir).get("agent", {})
+        if agent.get("model") == agent_model and agent.get("backend") == backend:
             found.append(run_dir)
     if len(found) > 1:
-        raise SystemExit(f"{dataset_dir}: several runs of {policy_model} ({[p.name for p in found]}); keep one")
+        raise SystemExit(f"{dataset_dir}: several runs of {agent_model} ({[p.name for p in found]}); keep one")
     return found[0] if found else None
 
 
@@ -135,16 +138,16 @@ def read_accuracy(run_dir: Path) -> Dict[str, Optional[bool]]:
 
 def teacher_bank(dataset: str, teacher: str, kind: str = GOLD_BELIEFS):
     """The bank of *dataset*'s beliefs of *kind* as the uq stage's belief
-    model on ``--uq-model {teacher}`` banks them (``build_belief_source``), read
+    model on the teacher label *teacher* (``TrainingConfig.teacher``) banks them (``build_belief_source``), read
     only.  Silver: the extractor's (the teacher's init on the question;
     model, shape, cap and prompt in the key).  Gold: those made from the
     dataset's annotation with the teacher's texts
     (``init.factory.dataset_gold_beliefs``: its producer sets the key)."""
     from uncertainty_quantification.methods.belief_model import BankedBeliefSource, LLMBeliefSource, bank_model_id, dataset_gold_beliefs
-    from utils.models import BELIEF_MODEL_TO_LLM
+    from utils.models import resolve_uq_model, split_uq_model_label
 
     spec = DATASET_SPECS[dataset]
-    model_id = bank_model_id(BELIEF_MODEL_TO_LLM[teacher])
+    model_id = bank_model_id(resolve_uq_model(*split_uq_model_label(teacher)))
     if kind == SILVER_BELIEFS:
         extractor = LLMBeliefSource(llm_client=None, max_beliefs=spec.max_beliefs, model_name=model_id,
                                     query_shape=spec.query_shape, kind=kind)
@@ -176,7 +179,7 @@ def bank_teacher_beliefs(dataset: str, teacher: str, kind: str, queries: Dict[st
     next call).  Clears the cache of ``read_gold_rows``, so a later read
     sees the beliefs added here."""
     from uncertainty_quantification.methods.belief_model import bank_beliefs, build_belief_source
-    from utils.models import BELIEF_MODEL_TO_LLM
+    from utils.models import resolve_uq_model, split_uq_model_label
 
     if kind not in (GOLD_BELIEFS, SILVER_BELIEFS):
         raise ValueError(f"unknown belief kind {kind!r}")
@@ -186,7 +189,7 @@ def bank_teacher_beliefs(dataset: str, teacher: str, kind: str, queries: Dict[st
     if not queries:
         return []
     spec = DATASET_SPECS[dataset]
-    model = BELIEF_MODEL_TO_LLM[teacher]
+    model = resolve_uq_model(*split_uq_model_label(teacher))
     if kind == GOLD_BELIEFS:
         source = build_belief_source(dataset, ALL_SPLIT, belief_model=model, max_beliefs=spec.max_beliefs,
                                      fallback=False)
@@ -243,7 +246,7 @@ def read_gold_rows(dataset: str, teacher: Optional[str], kind: str = GOLD_BELIEF
     return rows
 
 
-def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str,
+def load_run_episodes(run_dir: Path, dataset: str, split: str, agent_model: str,
                       gold_rows: Dict[str, Dict[str, Any]], counts: Optional[Dict[str, int]] = None,
                       qids: Optional[Set[str]] = None) -> List[Episode]:
     """The episodes of one run (see the module docstring); *counts* gets
@@ -276,7 +279,7 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
         if row is None:
             drop("no_gold_beliefs")
             continue
-        saved = read_saved_query(run_dir, qid, config["agent"]["policy_model"])
+        saved = read_saved_query(run_dir, qid, config["agent"]["model"])
         if saved is None:
             drop("unfinished")
             continue
@@ -284,7 +287,7 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
             drop("no_answer")
             continue
         episodes.append(Episode(
-            dataset=dataset, split=split, policy_model=policy_model, run_dir=run_dir, qid=qid,
+            dataset=dataset, split=split, agent_model=agent_model, run_dir=run_dir, qid=qid,
             question=saved.question, query_shape=DATASET_SPECS[dataset].query_shape, saved=saved, y=bool(y),
             gold_beliefs=row["beliefs"], corpus_path=corpus_path, retriever_name=retriever,
             max_passage_tokens=int(passage_tokens),
@@ -293,31 +296,33 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, policy_model: str
     return episodes
 
 
-def load_episodes(output_root: Path, datasets: List[str], split: str, policy_models: List[str], retriever: str,
-                  teacher: Optional[str], tag: str = "", wanted: Optional[Set[str]] = None) -> List[Episode]:
+def load_episodes(output_root: Path, datasets: List[str], split: str, agent_models: List[str], retriever: str,
+                  teacher: Optional[str], backend: str, tag: str = "",
+                  wanted: Optional[Set[str]] = None) -> List[Episode]:
     """The episodes of *split* over every dataset and agent (datasets not
     built and missing runs are reported and skipped); *teacher*: whose
     banked gold beliefs they take (``read_gold_rows``; None: no beliefs,
     every query of the dataset kept, ``attach_gold_beliefs`` adds them);
-    *wanted*: only the episodes of these keys (``Episode.key``; None: all)."""
+    *wanted*: only the episodes of these keys (``Episode.key``; None: all);
+    *backend*: the agents' (``find_run``)."""
     out: List[Episode] = []
     for dataset in datasets:
         if not dataset_built(dataset):
             print(f"{tag} WARNING {not_built_message(dataset)}")
             continue
         gold_rows = read_gold_rows(dataset, teacher)
-        for policy in policy_models:
-            prefix = f"{dataset}/{split}/{policy}/"
+        for agent_model in agent_models:
+            prefix = f"{dataset}/{split}/{agent_model}/"
             qids = None if wanted is None else {k[len(prefix):] for k in wanted if k.startswith(prefix)}
             if qids is not None and not qids:
                 continue
-            run_dir = find_run(output_root, dataset, split, retriever, policy)
+            run_dir = find_run(output_root, dataset, split, retriever, agent_model, backend)
             if run_dir is None:
-                print(f"{tag} {dataset}/{split}/{policy}: no run (stage generate not run)")
+                print(f"{tag} {dataset}/{split}/{agent_model}: no run (stage generate not run)")
                 continue
             counts: Dict[str, int] = {}
-            episodes = load_run_episodes(run_dir, dataset, split, policy, gold_rows, counts, qids)
-            print(f"{tag} {dataset}/{split}/{policy}: {len(episodes)} episodes"
+            episodes = load_run_episodes(run_dir, dataset, split, agent_model, gold_rows, counts, qids)
+            print(f"{tag} {dataset}/{split}/{agent_model}: {len(episodes)} episodes"
                   + (f" (left out: {counts})" if counts else ""))
             out.extend(episodes)
     return out

@@ -168,7 +168,7 @@ def _header(run_dir: Optional[Path], dataset: Optional[str], num_queries: int, r
     return {
         "run": str(run_dir) if run_dir else "-",
         "dataset": f"{data.get('dataset') or dataset} / {data.get('split') or '-'}",
-        "agent": agent.get("policy_model") or "-",
+        "agent": agent.get("model") or "-",
         "uq": "; ".join(run_line(r) for r in runs) or "-",
         "queries": num_queries,
         **({"unfinished": num_unfinished} if num_unfinished is not None else {}),

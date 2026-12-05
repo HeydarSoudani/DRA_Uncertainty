@@ -17,8 +17,8 @@ generated again (``partial_inference_last_step``), no new retrieval.
 Where it departs, and why (``shared.resampling`` for the rest):
 * R2C starts each new last step from a prefix of the old one (its first
   10% to 40% of words, spread over the N runs) and lets the model finish
-  it.  The agents' reasoning cannot be prefilled through the API (OpenAI
-  Responses, OpenRouter), so the whole answer turn is generated again
+  it.  The agents' reasoning cannot be prefilled through the API (OpenRouter
+  chat completions), so the whole answer turn is generated again
   (user decision 2026-12-01): the diversity comes from the agent's own
   sampling.
 * The answer turn has no tool (``run_from_prefix(answer_only=True)``), so

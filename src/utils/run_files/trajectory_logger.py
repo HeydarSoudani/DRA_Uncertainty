@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 AGENT_META_KEYS: Tuple[str, ...] = (
     "memory_bank", "query_outputs",
     "token_usage", "citation_to_doc_id",
+    # The OpenRouter hosts of the query's calls ({host: calls}; API runs).
+    "served_by",
 )
 
 _BACKTICK_RUN = re.compile(r"`+")

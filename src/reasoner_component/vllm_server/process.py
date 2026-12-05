@@ -5,8 +5,11 @@
                        GPU release for the next stage
 ``serve``              one server for the length of a ``with`` block
 
-TP is fitted to the GPU memory (``fit_tp``); the command line and environment
-of a server come from ``server_command`` / ``server_env``.
+TP is fitted to the GPU memory (``fit_tp``); a pipeline run's agent server
+runs one copy per TP group of the GPUs the other servers leave (vLLM data
+parallel, one port), the retriever on one of its GPUs or on a GPU of its
+own (``plan_layout``, ``VLLMServerManager.start``).  The command line and
+environment of a server come from ``server_command`` / ``server_env``.
 
 GPU numbering: the pipeline counts GPUs 0..n-1 as this process sees them (as
 torch does); ``CUDA_VISIBLE_DEVICES`` of a server and ``nvidia-smi -i`` take
@@ -27,13 +30,31 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
-from .registry import DOWNLOAD_DIR, HF_HOME, LOG_DIR, MODELS_DIR, ServerSpec, VLLMServerError, cleanup_ports
+from .registry import DOWNLOAD_DIR, HF_HOME, LOG_DIR, MODELS_DIR, ServerSpec, VLLMServerError
 
 # Headroom on top of the weights for the KV cache, activations and CUDA graphs.
 _TP_MEM_SAFETY = 1.2
+
+#: The least headroom (GB per copy, on top of the weights) of an agent
+#: server: its KV cache serves the generate stage's threads, each with a long
+#: context (``_fits``; the headroom is the larger of this and the weights
+#: times ``_TP_MEM_SAFETY - 1``).
+AGENT_MIN_KV_GB = 24.0
+
+#: The least headroom an agent server sharing its GPU with the retriever must
+#: keep when it holds no more (``plan_layout`` step 3): the alternative is a
+#: dense encoder on the CPU, far slower than a smaller KV cache.
+SHARED_MIN_KV_GB = 8.0
+
+#: The share of a GPU the agent server and the retriever take together when
+#: they share it: the server's ``gpu_memory_utilization`` is this minus the
+#: retriever's share.  Measured 2026-12-04 (H100, gpt-oss-20b at 0.71 + the
+#: qwen3_emb_4b encoder): 78.8 of 93.6 GB used, the server at 0.73.
+SHARED_GPU_SHARE = 0.95
 
 
 def visible_gpus() -> List[str]:
@@ -69,10 +90,38 @@ def per_gpu_gb() -> Optional[float]:
         return None
 
 
+def _fits(spec: ServerSpec, tp: int, gpu_gb: float, *, min_kv_gb: Optional[float] = None) -> bool:
+    """Whether *tp* GPUs of *gpu_gb* hold *spec*'s weights with headroom at
+    its ``gpu_memory_utilization`` (*spec* has ``model_gb``): the weights
+    times ``_TP_MEM_SAFETY``, for an agent at least :data:`AGENT_MIN_KV_GB`
+    more; *min_kv_gb* instead when given."""
+    return tp * gpu_gb * spec.gpu_memory_utilization >= spec.model_gb + _headroom(spec, min_kv_gb)
+
+
+def _headroom(spec: ServerSpec, min_kv_gb: Optional[float] = None) -> float:
+    """The GB *spec*'s server needs on top of its weights (:func:`_fits`)."""
+    if min_kv_gb is not None:
+        return min_kv_gb
+    headroom = spec.model_gb * (_TP_MEM_SAFETY - 1)
+    return max(headroom, AGENT_MIN_KV_GB) if spec.role == "agent" else headroom
+
+
+def fitting_tp(spec: ServerSpec, gpu_gb: Optional[float], *, max_tp: int,
+               min_kv_gb: Optional[float] = None) -> Optional[int]:
+    """The smallest TP in ``spec.allowed_tp`` (at most *max_tp*) whose GPUs
+    hold the weights with headroom (:func:`_fits`); None when none does, or
+    without ``spec.model_gb`` or *gpu_gb*."""
+    if spec.model_gb is None or gpu_gb is None:
+        return None
+    return next((t for t in sorted(spec.allowed_tp)
+                 if 1 <= t <= max_tp and _fits(spec, t, gpu_gb, min_kv_gb=min_kv_gb)), None)
+
+
 def fit_tp(spec: ServerSpec, gpu_gb: Optional[float], *, max_tp: int) -> int:
     """The smallest TP in ``spec.allowed_tp`` (at most *max_tp*) whose GPUs
-    hold the weights with headroom.  Without ``spec.model_gb`` or *gpu_gb*,
-    the allowed TP nearest ``spec.tp_size``."""
+    hold the weights with headroom (:func:`fitting_tp`).  Without
+    ``spec.model_gb`` or *gpu_gb*, the allowed TP nearest ``spec.tp_size``;
+    when none fits, the largest allowed (printed: may not fit)."""
     allowed = sorted(t for t in spec.allowed_tp if t >= 1)
     capped = [t for t in allowed if t <= max_tp]
 
@@ -83,8 +132,8 @@ def fit_tp(spec: ServerSpec, gpu_gb: Optional[float], *, max_tp: int) -> int:
         return tp
 
     usable = gpu_gb * spec.gpu_memory_utilization
-    need = spec.model_gb * _TP_MEM_SAFETY
-    tp = next((t for t in capped if t * usable >= need), None)
+    need = spec.model_gb + _headroom(spec)
+    tp = fitting_tp(spec, gpu_gb, max_tp=max_tp)
     if tp is None:
         tp = capped[-1] if capped else allowed[0]
         print(f"[vLLM] {spec.label}: needs ~{need:.0f} GB, a GPU has {usable:.0f} GB usable: TP={tp} (may not fit)")
@@ -93,23 +142,198 @@ def fit_tp(spec: ServerSpec, gpu_gb: Optional[float], *, max_tp: int) -> int:
     return tp
 
 
-def _local_weights(model: str) -> str:
-    """The pre-staged weights directory of *model* when it has one, else *model*."""
+@dataclass
+class GPULayout:
+    """Where a pipeline run's servers and retriever go (:func:`plan_layout`).
+
+    GPUs are positions (0..n-1 as this process counts them: ``gpu_ids``)."""
+    servers: List[Tuple[ServerSpec, int, int]]   # (spec, TP, DP), the agent's first: the leftmost GPUs
+    free: List[int]                              # the GPUs no server uses
+    shared: Optional[int] = None                 # the agent GPU kept partly free for the retriever
+    agent_reused: bool = False                   # the agent's server was already running (VLLMServer.reused)
+    index_gpu: bool = False                      # the shared GPU also holds the dense index (plan_layout step 1)
+
+    @property
+    def retriever_gpu(self) -> Optional[int]:
+        """The retriever's GPU: the first free one, else the shared agent
+        GPU; None: the CPU."""
+        return self.free[0] if self.free else self.shared
+
+    @property
+    def agent_copies(self) -> int:
+        """The agent server's copies (DP); 0 without a local agent server."""
+        return next((dp for spec, _tp, dp in self.servers if spec.role == "agent"), 0)
+
+
+def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[float], *,
+                agent_tp: Optional[int] = None, agent_dp: Optional[int] = None,
+                retriever_gb: float = 0.0, index_gb: float = 0.0) -> GPULayout:
+    """The GPUs of the servers *specs* and of the retriever (*retriever_gb*
+    of GPU memory; 0: it needs no GPU; *index_gb* more for its dense index's
+    vectors when they may go on its GPU, 0: they stay on the CPU).
+
+    The other servers (rerankers) get their fitted TP first.  The agent's
+    server (role ``agent``) takes the GPUs left, TP *agent_tp* (default: the
+    smallest that holds the weights) and *agent_dp* copies (default: as many
+    as fit), and
+
+    puts the retriever, in this order of preference,
+
+    1. on its last GPU, shared, when the weights still fit with their usual
+       headroom (:func:`_fits`) and *retriever_gb* kept free on every GPU
+       (vLLM data parallel gives every copy the same
+       ``gpu_memory_utilization``: :data:`SHARED_GPU_SHARE` minus the
+       retriever's share, at most the server's own); with the index too
+       (*index_gb* more, ``index_gpu``) when that still fits, e.g. the 1 GB
+       BrowseComp-Plus index beside gpt-oss-20b;
+    2. on a GPU of its own when there are several and the weights fit on the
+       others (also when the GPU size is unknown);
+    3. on its last GPU, shared, when the weights and :data:`SHARED_MIN_KV_GB`
+       of KV cache fit (e.g. a 60 GB model on one 94 GB GPU);
+    4. on the CPU otherwise (slow for a dense encoder).
+
+    Raises when no TP of the GPUs left holds the agent's weights with
+    :data:`SHARED_MIN_KV_GB` (GPU size and ``model_gb`` known, no
+    *agent_tp*): such a server would not start.
+
+    A layout that leaves a GPU free (an explicit one, or TP not dividing the
+    GPUs) gives it to the retriever, the agent then at its full memory.
+    """
+    others = [s for s in specs if s.role != "agent"]
+    agents = [s for s in specs if s.role == "agent"]
+    if len(agents) > 1:
+        raise VLLMServerError(f"one agent server per run, got {', '.join(s.label for s in agents)}")
+    rest = [(s, fit_tp(s, gpu_gb, max_tp=max(1, total_gpus)), 1) for s in others]
+    left = total_gpus - sum(tp for _s, tp, _dp in rest)
+
+    def layout(agent_server: Optional[Tuple[ServerSpec, int, int]], shared: bool) -> GPULayout:
+        servers = ([agent_server] if agent_server else []) + rest
+        used = sum(tp * dp for _s, tp, dp in servers)
+        if used > total_gpus:
+            wanted = "\n".join(f"  - {s.label}: TP={tp} x DP={dp} on port {s.port}" for s, tp, dp in servers)
+            raise VLLMServerError(
+                f"the vLLM servers need {used} GPUs, {total_gpus} are available:\n{wanted}\n"
+                "Use a node with larger GPUs, set --agent-tp / --agent-dp, run the agent on the API "
+                "(--agent-backend api), or drop the vLLM reranker (--post-retrieval-reranker null).")
+        agent_gpus = agent_server[1] * agent_server[2] if agent_server else 0
+        return GPULayout(servers=servers, free=list(range(used, total_gpus)),
+                         shared=agent_gpus - 1 if shared else None)
+
+    if not agents:
+        return layout(None, shared=False)
+    agent = agents[0]
+    if agent_tp is not None and agent_tp not in agent.allowed_tp:
+        raise VLLMServerError(f"--agent-tp {agent_tp}: {agent.label} allows TP "
+                              f"{', '.join(map(str, agent.allowed_tp))} (its attention heads)")
+
+    def shared(min_kv_gb: Optional[float], kept_gb: float = retriever_gb
+               ) -> Optional[Tuple[GPULayout, Tuple[int, int], List[str]]]:
+        """The agent on every GPU left, the retriever (*kept_gb*) sharing its
+        last one: the layout, its (TP, DP) and the lines to print when it is
+        chosen; None when the weights do not fit so (:func:`_fits`)."""
+        if not (retriever_gb > 0 and gpu_gb and left >= 1 and agent.model_gb is not None):
+            return None
+        util = round(min(agent.gpu_memory_utilization, SHARED_GPU_SHARE - kept_gb / gpu_gb), 2)
+        if util <= 0:
+            return None
+        lowered = replace(agent, gpu_memory_utilization=util)
+        if agent_tp is not None:
+            tp = agent_tp if _fits(lowered, agent_tp, gpu_gb, min_kv_gb=min_kv_gb) else None
+        else:
+            tp = fitting_tp(lowered, gpu_gb, max_tp=left, min_kv_gb=min_kv_gb)
+        if tp is None:
+            return None
+        dp = agent_dp or max(1, left // tp)
+        if tp * dp < left:
+            # A GPU left over (an explicit layout, or TP not dividing the
+            # GPUs): the retriever there, the agent at full memory.
+            return (layout((agent, tp, dp), shared=False), (tp, dp),
+                    [f"[vLLM] {agent.label}: TP={tp} x DP={dp}, the retriever on a GPU left free"])
+        kv = f", at least {min_kv_gb:.0f} GB KV cache per copy" if min_kv_gb is not None else ""
+        lines = [f"[vLLM] {agent.label}: ~{agent.model_gb:.0f} GB weights, {gpu_gb * util:.0f} GB "
+                 f"usable per GPU (gpu_memory_utilization {util}, {kept_gb:.0f} GB kept for the "
+                 f"retriever{kv}): TP={tp} x DP={dp}"]
+        if min_kv_gb is not None:
+            kv_gb = tp * gpu_gb * util - agent.model_gb
+            lines.append(f"[vLLM] WARNING: {agent.label} keeps only ~{kv_gb:.0f} GB of KV cache per copy for "
+                         f"the generate threads' long contexts (requests may be preempted); a job with more GPUs "
+                         f"gives it {AGENT_MIN_KV_GB:.0f} GB or more")
+        return layout((lowered, tp, dp), shared=True), (tp, dp), lines
+
+    def chosen(found: Tuple[GPULayout, Tuple[int, int], List[str]]) -> GPULayout:
+        for line in found[2]:
+            print(line)
+        return found[0]
+
+    # 1. Shared, the weights with their usual headroom; the index on the
+    # GPU too when that keeps the same copies (TP x DP): a faster search is
+    # not worth fewer agent copies.
+    plain = shared(None)
+    if index_gb > 0 and plain is not None and plain[0].shared is not None:
+        with_index = shared(None, retriever_gb + index_gb)
+        if with_index is not None and with_index[0].shared is not None and with_index[1] == plain[1]:
+            with_index[0].index_gpu = True
+            return chosen(with_index)
+    if plain is not None:
+        return chosen(plain)
+    if (agent_tp is None and gpu_gb and agent.model_gb is not None
+            and fitting_tp(agent, gpu_gb, max_tp=left, min_kv_gb=SHARED_MIN_KV_GB) is None):
+        raise VLLMServerError(
+            f"{agent.label}: ~{agent.model_gb + SHARED_MIN_KV_GB:.0f} GB needed (weights + the least "
+            f"KV cache), "
+            f"the {left} GPU(s) of {gpu_gb:.0f} GB left for it hold too little at TP "
+            f"{', '.join(str(t) for t in sorted(agent.allowed_tp) if t <= max(1, left)) or '-'}. "
+            "Use a node with more or larger GPUs, run the agent on the API (--agent-backend api), "
+            "or force a layout with --agent-tp.")
+
+    # 2. A GPU of its own for the retriever, the weights on the others.
+    if retriever_gb > 0 and left > 1:
+        budget = left - 1
+        if agent_tp is not None:
+            tp = agent_tp if agent_tp <= budget else None
+        elif gpu_gb and agent.model_gb is not None:
+            tp = fit_tp(agent, gpu_gb, max_tp=budget) if fitting_tp(agent, gpu_gb, max_tp=budget) else None
+        else:
+            tp = fit_tp(agent, gpu_gb, max_tp=budget)
+        if tp is not None:
+            dp = agent_dp or max(1, budget // tp)
+            print(f"[vLLM] {agent.label}: TP={tp} x DP={dp}, the retriever on a GPU of its own")
+            return layout((agent, tp, dp), shared=False)
+
+    # 3. Shared, the weights with a smaller KV cache.
+    small = shared(SHARED_MIN_KV_GB)
+    if small is not None:
+        return chosen(small)
+
+    # 4. The weights need every GPU left: the retriever on the CPU.
+    if retriever_gb > 0:
+        print(f"[vLLM] {agent.label}: the weights need every GPU: the retriever on the CPU")
+    tp = agent_tp or fit_tp(agent, gpu_gb, max_tp=max(1, left))
+    dp = agent_dp or max(1, left // tp)
+    return layout((agent, tp, dp), shared=False)
+
+
+def served_weights(model: str) -> str:
+    """What a server of *model* loads (its ``--model``, the ``root`` of its
+    ``/models`` entry): the pre-staged weights directory of *model* when it
+    has one, else *model*."""
     local = MODELS_DIR / model.replace("/", "--")
     if local.is_dir() and any(local.glob("*.safetensors")):
         return str(local)
     return model
 
 
-def server_command(spec: ServerSpec, tp_size: int) -> List[str]:
-    """The command line of *spec*'s server at TP *tp_size*."""
-    weights = _local_weights(spec.model)
+def server_command(spec: ServerSpec, tp_size: int, dp_size: int = 1) -> List[str]:
+    """The command line of *spec*'s server at TP *tp_size*, *dp_size* copies
+    (vLLM data parallel: one port, the requests spread over the copies)."""
+    weights = served_weights(spec.model)
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", weights, "--port", str(spec.port)]
     if weights != spec.model:
         # Clients ask for the HF name, not the staged path.
         cmd += ["--served-model-name", spec.model]
     cmd += [
         "--tensor-parallel-size", str(tp_size),
+        *(["--data-parallel-size", str(dp_size)] if dp_size > 1 else []),
         "--download-dir", DOWNLOAD_DIR,
         "--trust-remote-code",
         "--gpu-memory-utilization", str(spec.gpu_memory_utilization),
@@ -130,13 +354,17 @@ def server_command(spec: ServerSpec, tp_size: int) -> List[str]:
             cmd += ["--max-lora-rank", str(spec.max_lora_rank)]
     if spec.tool_parser:
         cmd += ["--enable-auto-tool-choice", "--tool-call-parser", spec.tool_parser]
+    if spec.reasoning_parser:
+        cmd += ["--reasoning-parser", spec.reasoning_parser]
     cmd += spec.extra_args
     return cmd
 
 
-def server_env(gpus: Sequence[str]) -> Dict[str, str]:
-    """The environment of a server on *gpus*."""
+def server_env(gpus: Sequence[str], extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The environment of a server on *gpus*, with *extra* variables (e.g.
+    ``VLLM_SYSTEM_START_DATE``: the date gpt-oss's prompt states)."""
     env = os.environ.copy()
+    env.update(extra or {})
     env["CUDA_VISIBLE_DEVICES"] = ",".join(gpus)
     env["HF_HOME"] = HF_HOME
     # The V1 engine needs /dev/shm for multiprocessing; containers with a few
@@ -181,16 +409,26 @@ def served_models(api_base: str) -> List[Dict[str, Any]]:
 
 
 class VLLMServer:
-    """One vLLM server process: *spec* on *gpus* (TP = their number).
+    """One vLLM server process: *spec* on *gpus*, TP *tp_size* (default:
+    their number), one copy per TP group of them (data parallel).
 
     ``start`` reuses a server already on the spec's port when it serves the
-    model, and raises when the port is taken by anything else.  ``stop``
-    leaves a reused server running.
+    model (with a warning: its GPUs and settings are not this run's), and
+    raises when the port is taken by anything else or when its GPUs lack the
+    free memory the server asks for.  ``stop`` leaves a reused server running.
     """
 
-    def __init__(self, spec: ServerSpec, gpus: Sequence[int | str]):
+    def __init__(self, spec: ServerSpec, gpus: Sequence[int | str], tp_size: Optional[int] = None,
+                 env: Optional[Dict[str, str]] = None):
         self.spec = spec
         self.gpus = [str(g) for g in gpus]
+        self.env = dict(env or {})
+        # A server already on the port was used, not started (start).
+        self.reused = False
+        self.tp = tp_size or max(1, len(self.gpus))
+        if self.gpus and len(self.gpus) % self.tp:
+            raise VLLMServerError(f"{spec.label}: {len(self.gpus)} GPUs are not a multiple of TP={self.tp}")
+        self.dp = max(1, len(self.gpus) // self.tp)
         self._proc: Optional[subprocess.Popen] = None
         self._log = None
 
@@ -205,16 +443,20 @@ class VLLMServer:
             if spec.name not in names:
                 raise VLLMServerError(f"port {spec.port} for {spec.label} is taken by another process "
                                       f"(serving {names or 'no vLLM model'}); free it first")
-            print(f"[vLLM] {spec.label} already served on port {spec.port}: using that server")
+            print(f"[vLLM] WARNING: {spec.label} is already served on port {spec.port} by a process this run "
+                  f"did not start (a server you started, or one left by an earlier run): using it as it is, "
+                  f"on its own GPUs and settings, and leaving it running. Stop it to get this run's layout.")
+            self.reused = True
             return
         if not self.gpus:
             raise VLLMServerError(f"{spec.label} needs at least one GPU")
+        _check_free_memory(spec, self.gpus)
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         print(f"[vLLM] Launching {spec.label} on GPUs {self.gpus}, port {spec.port} (log: {self.log_path})")
         self._log = open(self.log_path, "w")
         self._proc = subprocess.Popen(
-            server_command(spec, len(self.gpus)), stdout=self._log, stderr=subprocess.STDOUT,
-            env=server_env(self.gpus),
+            server_command(spec, self.tp, self.dp), stdout=self._log, stderr=subprocess.STDOUT,
+            env=server_env(self.gpus, self.env),
             start_new_session=True,  # own process group: stop() kills vLLM's workers too
         )
 
@@ -268,12 +510,12 @@ def _kill_group(proc: subprocess.Popen, sig: int) -> None:
 
 class VLLMServerManager:
     """The vLLM servers of one pipeline run: they get the leftmost GPUs, the
-    pipeline workers the rest.
+    retriever one of the agent's or the first one they leave (:func:`plan_layout`).
 
     Usage::
 
         manager = VLLMServerManager()
-        worker_gpus = manager.start(specs, total_gpus=4)   # None: no server needed
+        layout = manager.start(specs, total_gpus=4)   # GPULayout; None: no server needed
         try:
             ...                                            # run the pipeline
         finally:
@@ -284,32 +526,26 @@ class VLLMServerManager:
         self._servers: List[VLLMServer] = []
         self._hooked = False
 
-    def start(self, specs: Iterable[ServerSpec], total_gpus: int, *,
-              health_timeout: float = 900) -> Optional[List[int]]:
-        """Fit each server's TP, start the servers, wait for them; return the
-        GPU ids left for the pipeline workers (None when *specs* is empty)."""
+    def start(self, specs: Iterable[ServerSpec], total_gpus: int, *, agent_tp: Optional[int] = None,
+              agent_dp: Optional[int] = None, retriever_gb: float = 0.0, index_gb: float = 0.0,
+              env: Optional[Dict[str, str]] = None, health_timeout: float = 900) -> Optional[GPULayout]:
+        """Lay out the servers and the retriever (:func:`plan_layout`), start
+        the servers (*env*: more variables of the agent's server), wait for
+        them; return the layout (None when *specs* is empty: no server, every
+        GPU free)."""
         specs = list(specs)
         if not specs:
             print("[vLLM] No vLLM servers needed for this configuration.")
             return None
 
-        # Keep a GPU for the workers when there are several; when the models
-        # still take them all, the retriever falls back to CPU (warned below).
-        gpu_gb = per_gpu_gb()
-        sizes = [fit_tp(spec, gpu_gb, max_tp=max(1, total_gpus - 1)) for spec in specs]
-        if sum(sizes) > total_gpus:
-            wanted = "\n".join(f"  - {s.label}: TP={tp} on port {s.port}" for s, tp in zip(specs, sizes))
-            raise VLLMServerError(
-                f"the vLLM servers need {sum(sizes)} GPUs, {total_gpus} are available:\n{wanted}\n"
-                "Use a node with larger GPUs, route the agent through OpenRouter (OPENROUTER_API_KEY), "
-                "or drop the vLLM reranker (--post-retrieval-reranker null).")
-
+        plan = plan_layout(specs, total_gpus, per_gpu_gb(), agent_tp=agent_tp, agent_dp=agent_dp,
+                           retriever_gb=retriever_gb, index_gb=index_gb)
         servers, offset = [], 0
-        for spec, tp in zip(specs, sizes):
-            servers.append(VLLMServer(spec, gpu_ids(range(offset, offset + tp))))
-            offset += tp
-        workers = list(range(offset, total_gpus))
-        self._print_plan(servers, workers, total_gpus)
+        for spec, tp, dp in plan.servers:
+            servers.append(VLLMServer(spec, gpu_ids(range(offset, offset + tp * dp)), tp_size=tp,
+                                      env=env if spec.role == "agent" else None))
+            offset += tp * dp
+        self._print_plan(servers, plan, total_gpus)
 
         self._hook_cleanup()
         for server in servers:
@@ -317,7 +553,22 @@ class VLLMServerManager:
             self._servers.append(server)
         for server in servers:
             server.wait_healthy(health_timeout)
-        return workers
+        plan.agent_reused = any(server.reused for server in servers if server.spec.role == "agent")
+        return plan
+
+    def start_on(self, spec: ServerSpec, gpus: Sequence[str], tp: int, *,
+                 health_timeout: float = 900) -> VLLMServer:
+        """Start *spec*'s server on the GPUs *gpus* (real ids), TP *tp*, one
+        copy per TP group of them, and wait for it (a layout planned by the
+        caller: the uq stage's ``pipeline.resources.plan_uq_gpus``)."""
+        server = VLLMServer(spec, gpus, tp_size=tp)
+        print(f"[vLLM] {spec.label}: GPUs {server.gpus} (TP={server.tp} x DP={server.dp}, "
+              f"gpu_memory_utilization {spec.gpu_memory_utilization}) — vLLM {vllm_version()}")
+        self._hook_cleanup()
+        server.start()
+        self._servers.append(server)
+        server.wait_healthy(health_timeout)
+        return server
 
     def shutdown(self) -> None:
         """Stop every server this manager started."""
@@ -325,15 +576,21 @@ class VLLMServerManager:
         for server in reversed(servers):
             server.stop()
 
-    def release_gpus(self, total_gpus: int, *, timeout: float = 120) -> None:
-        """Stop the servers, kill whatever still holds an agent or reranker
-        port, and wait until the GPUs are free for the next stage."""
-        ports = {s.spec.port for s in self._servers} | cleanup_ports()
+    def release_gpus(self, ids: Sequence[str], *, timeout: float = 120) -> None:
+        """Stop the servers, kill whatever still holds the port of a server
+        this manager started (its engine processes, which can outlive it),
+        and wait until the GPUs *ids* (real ids) are free for the next stage.
+        A server it reused, or one on such a port it never started (yours,
+        another run's), is left running."""
+        ports = {s.spec.port for s in self._servers if not s.reused}
         self.shutdown()
         for port in sorted(ports):
             _kill_port_holders(port)
         _free_torch_memory()
-        _wait_for_free_gpus(gpu_ids(range(total_gpus)), timeout=timeout)
+        if ports:
+            # Only after servers of its own: GPUs it started nothing on may
+            # hold another server on purpose (the uq stage's uq model).
+            _wait_for_free_gpus(list(ids), timeout=timeout)
 
     def _hook_cleanup(self) -> None:
         if self._hooked:
@@ -347,14 +604,16 @@ class VLLMServerManager:
             signal.signal(signal.SIGTERM, on_sigterm)
 
     @staticmethod
-    def _print_plan(servers: List[VLLMServer], workers: List[int], total_gpus: int) -> None:
+    def _print_plan(servers: List[VLLMServer], plan: GPULayout, total_gpus: int) -> None:
         print(f"\n{'=' * 70}\n[vLLM] GPU allocation ({total_gpus} GPUs) — vLLM {vllm_version()}\n{'=' * 70}")
         for server in servers:
             spec = server.spec
-            print(f"  {spec.label}\n    model {spec.model}, port {spec.port}, GPUs {server.gpus} (TP={len(server.gpus)})")
-        print(f"  Pipeline workers: GPUs {workers}\n{'=' * 70}\n")
-        if not workers:
-            print("[vLLM] WARNING: no GPU left for the pipeline workers: retrieval runs on the CPU (slow).")
+            print(f"  {spec.label}\n    model {spec.model}, port {spec.port}, GPUs {server.gpus} "
+                  f"(TP={server.tp} x DP={server.dp}, gpu_memory_utilization {spec.gpu_memory_utilization})")
+        gpu = plan.retriever_gpu
+        where = "the CPU" if gpu is None else f"GPU {gpu_ids([gpu])[0]}" + (
+            " (shared with the agent" + (", with its index)" if plan.index_gpu else ")") if gpu == plan.shared else "")
+        print(f"  Retriever: {where}\n{'=' * 70}\n")
 
 
 @contextmanager
@@ -381,16 +640,64 @@ def serve(spec: ServerSpec, *, health_timeout: float = 900) -> Iterator[str]:
 
 
 def _kill_port_holders(port: int) -> None:
+    """SIGKILL the process group of every process on *port*: a vLLM server's
+    engine and workers are children in its group and hold the GPU memory, so
+    killing only the API process leaves them running.  This process's own
+    group is spared (only its PID is not on a server port)."""
     try:
         out = subprocess.run(["fuser", "-n", "tcp", str(port)], capture_output=True, text=True, timeout=5).stdout
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return
+    own_group = os.getpgrp()
     for pid in out.split():
         try:
-            os.kill(int(pid), signal.SIGKILL)
-            print(f"[vLLM] Killed PID {pid} still on port {port}")
+            pid = int(pid)
+            group = os.getpgid(pid)
+            if group != own_group:
+                os.killpg(group, signal.SIGKILL)
+                print(f"[vLLM] Killed process group {group} (PID {pid} still on port {port})")
+            elif pid != os.getpid():
+                os.kill(pid, signal.SIGKILL)
+                print(f"[vLLM] Killed PID {pid} still on port {port}")
         except (ProcessLookupError, PermissionError, ValueError):
             pass
+
+
+def gpu_memory(ids: Sequence[str]) -> List[Tuple[int, int]]:
+    """(free, total) MB of each GPU of *ids* (``gpu_ids``)."""
+    out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits",
+                          "-i", ",".join(map(str, ids))], capture_output=True, text=True, timeout=10).stdout
+    return [tuple(int(x) for x in line.split(",")) for line in out.strip().split("\n")]
+
+
+def _gpu_holders(ids: Sequence[str]) -> str:
+    """The processes using the GPUs *ids*, as ``PID name (MB)`` text."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+                              "--format=csv,noheader,nounits", "-i", ",".join(map(str, ids))],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:  # noqa: BLE001 - no nvidia-smi
+        return "unknown"
+    rows = [[x.strip() for x in line.split(",")] for line in out.strip().split("\n") if line.strip()]
+    return "; ".join(f"PID {pid} {name} ({mb} MB)" for pid, name, mb in rows) or "none listed"
+
+
+def _check_free_memory(spec: ServerSpec, gpus: Sequence[str]) -> None:
+    """Raise when a GPU of *gpus* has less free memory than *spec* asks for
+    (``gpu_memory_utilization`` of its total): vLLM would fail later with a
+    less clear error.  Skipped when nvidia-smi cannot be read."""
+    try:
+        usage = gpu_memory(gpus)
+    except Exception:  # noqa: BLE001 - no nvidia-smi: let vLLM check
+        return
+    short = [(gpu, free, total) for gpu, (free, total) in zip(gpus, usage)
+             if free < spec.gpu_memory_utilization * total]
+    if short:
+        detail = ", ".join(f"GPU {gpu} {free} MB free of {total} MB" for gpu, free, total in short)
+        raise VLLMServerError(
+            f"{spec.label} asks for {spec.gpu_memory_utilization:.0%} of each GPU but {detail}; "
+            f"held by: {_gpu_holders([g for g, _, _ in short])}. Stop those processes (a vLLM server "
+            f"left by an earlier run?) and run again.")
 
 
 def _free_torch_memory() -> None:
@@ -415,9 +722,7 @@ def _wait_for_free_gpus(ids: List[str], *, min_free: float = 0.85, timeout: floa
     start, last_print = time.time(), 0.0
     while time.time() - start < timeout:
         try:
-            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits",
-                                  "-i", ",".join(map(str, ids))], capture_output=True, text=True, timeout=10).stdout
-            usage = [tuple(int(x) for x in line.split(",")) for line in out.strip().split("\n")]
+            usage = gpu_memory(ids)
             if time.time() - last_print >= 10:
                 last_print = time.time()
                 for gpu, (free, total) in zip(ids, usage):
@@ -428,7 +733,10 @@ def _wait_for_free_gpus(ids: List[str], *, min_free: float = 0.85, timeout: floa
         except Exception:  # noqa: BLE001 - nvidia-smi hiccup: try again
             pass
         time.sleep(3)
-    print(f"[vLLM] WARNING: GPUs {ids} still in use after {timeout:.0f}s; going on")
+    # Not an error here: a later stage may need no GPU.  A vLLM server that
+    # needs one checks its free memory before it starts (_check_free_memory).
+    print(f"[vLLM] WARNING: GPUs {ids} still in use after {timeout:.0f}s, held by: {_gpu_holders(ids)}; "
+          f"going on (a later vLLM server on them will refuse to start)")
 
 
 def vllm_version() -> str:

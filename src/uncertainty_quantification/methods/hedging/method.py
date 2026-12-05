@@ -51,7 +51,7 @@ saved with ``error`` and no score.
 
 Where it departs from Tao et al. and DoG, and why:
 * The judge is one backbone for every baseline (``--uq-model``, the belief
-  model's LLM, through the API with its OpenRouter provider pin): every
+  model's LLM, on local vLLM or OpenRouter with its provider pin): every
   method is compared on the same model (Tao et al.: LLaMA-4-Maverick; DoG:
   the agent's own model).
 * Reasoning off and greedy decoding (temperature 0), as for every belief

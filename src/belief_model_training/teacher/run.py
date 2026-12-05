@@ -1,10 +1,12 @@
 """Stage teacher: the teacher's beliefs over the generated trajectories.
 
-Per agent (``shared.policy_models``, or the one given),
+Per agent (``shared.agent_models``, or the one given),
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
---uq-model {teacher}`` (``shared.belief_teacher`` or --belief-teacher) on the ``sft`` or ``val``
+--uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
+``shared.uq_backend`` or --uq-backend) on the ``sft`` or ``val``
 split: the teacher belief model over the saved trajectories (the uq run
-``belief_model/{teacher}``, ``uq/belief_model/{teacher}/`` of the run), the
+``belief_model/{teacher}``, ``uq/belief_model/{teacher}/`` of the run;
+*teacher*: its label ``{name}_{backend}``, ``TrainingConfig.teacher``), the
 SFT samples of stage filter, and its evaluation (s_T against y) in the
 run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}``), next
 to the agent's verbalized confidence (``uq/verbalized_confidence/``, uq_method
@@ -41,7 +43,7 @@ from ..shared.runs import dataset_built, find_run, gold_annotated, not_built_mes
 TEACHER_SPLITS = ("sft", "val")
 
 
-def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: List[str],
+def run_teacher(cfg: TrainingConfig, dataset: str, split: str, agent_models: List[str],
                 limit: Optional[int]) -> None:
     from indexing_corpus_dataset.shared.dataset_loaders import load_queries
     from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, dataset_root
@@ -56,7 +58,7 @@ def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: Li
     if not dataset_built(dataset):
         print(f"[stage teacher] WARNING {not_built_message(dataset)}")
         return
-    teacher = cfg.shared.belief_teacher
+    teacher = cfg.teacher
     every = load_queries(dataset_root(dataset), split, DATASET_SPECS[dataset].query_key, dataset=dataset)
     annotated = gold_annotated(dataset)
     queries = sorted(qid for qid in every if qid in annotated)
@@ -65,17 +67,17 @@ def run_teacher(cfg: TrainingConfig, dataset: str, split: str, policy_models: Li
               "facts to make gold beliefs from; left out (training uses gold beliefs only)")
     if not queries:
         return
-    for policy in policy_models:
-        run_dir = find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, policy)
+    for agent_model in agent_models:
+        run_dir = find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, agent_model, cfg.shared.agent_backend)
         if run_dir is None:
-            print(f"\n[stage teacher] {dataset}/{split}/{policy}: no run; run --stage generate on this split first")
+            print(f"\n[stage teacher] {dataset}/{split}/{agent_model}: no run; run --stage generate on this split first")
             continue
         finished = len(set(scan_queries(run_dir)[0]) & set(queries))
-        print(f"\n[stage teacher] {dataset}/{split}/{policy}: teacher {teacher} over {finished} finished "
+        print(f"\n[stage teacher] {dataset}/{split}/{agent_model}: teacher {teacher} over {finished} finished "
               f"trajectories ({len(queries) - finished} of {len(queries)} queries with facts without one)")
         check_belief_source(run_dir, dataset, teacher, GOLD_BELIEFS)
-        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=split, policy_model=policy,
+        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=split, agent_model=agent_model,
                           uq_model=teacher, belief_source=GOLD_BELIEFS, limit=limit, query_ids=queries)
-        print(f"[stage teacher] {dataset}/{split}/{policy}: teacher beliefs in "
+        print(f"[stage teacher] {dataset}/{split}/{agent_model}: teacher beliefs in "
               f"{belief_uq_dir(run_dir, teacher).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE} "
               f"(next to {', '.join(BASELINE_UQ_METHODS)})")

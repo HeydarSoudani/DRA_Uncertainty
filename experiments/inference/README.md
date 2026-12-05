@@ -18,11 +18,16 @@ covers how to run it, the uncertainty methods (the belief model in detail), how 
 
 ## Running
 
-On Slurm, edit `DATASET` / `SUBSET` / `RETRIEVER` / `POLICY_MODEL` / `STAGE` at the top of the wrapper and
-submit it:
+On Slurm, edit `DATASET` / `SUBSET` / `RETRIEVER` / `AGENT_MODEL` / `STAGE` at the top of the wrapper and run it:
+outside a job it submits itself with the resources of `AGENT_BACKEND` (inside a job, e.g. an interactive node, it
+runs in place on that job's resources):
 
 ```bash
-sbatch scripts/run_dra_inference.sh
+AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS H100s (default 4): agent server + retriever
+AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm and oss_120b want 2 or more
+AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 H100 (the retriever's) and its 16 CPUs
+STAGE=uq scripts/run_dra_inference.sh                    # 1 H100 (a local uq model, the sampling methods)
+STAGE=eval scripts/run_dra_inference.sh                  # no GPU (rome)
 ```
 
 Underlying command:
@@ -31,26 +36,125 @@ Underlying command:
 python experiments/inference/dra_inference.py \
     --dataset browsecomp_plus \
     --retriever qwen3_emb_4b \
-    --policy-model glm \
-    --stage all \
-    --workers 0
+    --agent-model glm \
+    --agent-backend vllm \
+    --stage all
 ```
 
 | Flag | Values |
 |---|---|
 | `--dataset`, `--subset` | `trqa_test` (`wiki1` / `wiki2` / `ecommerce`), `neuclir` (`news` / `technical`), `browsecomp_plus`, `ragtime`, the training datasets `infoseek_hard`, `frames`, `webshaper`, `trqa_wiki12_val`, `trqa_ecommerce_val` (the split: `sft` / `rl` / `val` / `all`); unset subset = the dataset's default; another subset of trqa_test or a training dataset stops the run, as does a missing queries file, or (stage generate) a missing corpus or index |
 | `--retriever` | must have an index built for the dataset |
-| `--policy-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
+| `--agent-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
 | `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |
 | `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
-| `--uq-model` | the LLM of the methods that call one, one of `BELIEF_MODEL_TO_LLM` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default); see [Belief model](#belief-model) |
+| `--uq-model` | the LLM of the methods that call one, one of `UQ_MODEL_ROUTES` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default), the trained belief models; see [uq model backends](#uq-model-backends-vllm-and-api) |
+| `--uq-backend` | `api` (default) or `vllm`: where the uq model runs, OpenRouter or one vLLM server for the uq stage on the job's GPUs; the same requests on both; see [uq model backends](#uq-model-backends-vllm-and-api) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--step-u` | the step uncertainty U_i of the `rupa` and `saup` methods, computed with `--uq-model` (`STEP_U_FUNCTIONS`, `src/uncertainty_quantification/shared/step_u/`, one folder per function), one judge call per agent step: `p_true_local` (default; 1 - P(True) that step i is a correct and useful step, the judge reading the question, the step before with its documents and step i without its documents, no final answer, so the prompt does not grow), `verbal_local` (the same window and claims, the probability stated by the judge), `p_true_prefix` (ablation: 1 - P(True) of the final answer given the trajectory up to the step, the `p_true` prompt; the prompt grows with the step). The step-local call also judges whether the step before's documents hold what its searches asked for: `rupa` reads that as the step's observation uncertainty (in place of its keyword check). Recorded in each method's settings: another function runs every query again. `saup` reads the U of a query's `rupa` file made with the same settings; for `p_true_prefix` the answer step's U is read from the `p_true` run when it has that call with the same settings (the stage runs `p_true`, then `rupa`, before the methods reusing them, when asked together) |
-| `--workers` | queries run at once. generate: worker processes, one per GPU on a GPU machine, CPU processes otherwise (at most 4, one retriever copy in RAM each); uq: threads per method, taking the queries from one queue. `0` = auto (default): generate the GPU count (1 without GPU), uq 8 |
+| `--agent-backend` | `vllm` (default) or `api`: where `oss_20b`, `oss_120b` and `glm` run, the local vLLM server or OpenRouter (`OPENROUTER_API_KEY`); see [Agent backends](#agent-backends-vllm-and-api). Part of the run folder's name (`{agent}_{backend}_{model}`): the uq and eval stages of an API run need `--agent-backend api` too. `api` on an agent without an OpenRouter route stops; other agents run where they run |
 | `--limit N` | each stage runs at most N queries |
+| `--quiet` | minimal logs |
+
+The resources are set from the job, not from flags: the job's GPUs decide the agent server's layout and the
+retriever's place, and the threads are automatic. Queries at once (threads taking them from one queue):
+generate 32 per copy of the local agent server, 16 for an API agent (one agent per thread, all sharing one retriever,
+see [Generate stage: threads and GPUs](#generate-stage-threads-and-gpus)); uq, per method, 64 per copy of the uq
+model's vLLM server and 16 with an OpenRouter one (`resolve_uq_workers`, `src/pipeline/uq_stage.py`).
 
 Every other setting (top_k, rerankers, judges, eval k-values, ...) is in
-`experiments/configs/dra_inference.yaml` and can be overridden with the matching `--flag`.
+`experiments/configs/dra_inference.yaml` and can be overridden with the matching `--flag`. Overrides kept for
+experiments and debugging, not needed in normal runs: `--workers N` (queries at once, both stages; `0` = auto),
+`--gpu-ids` (the generate stage's GPUs; default every visible one), `--agent-tp`, `--agent-dp` (the agent server's
+GPUs per copy and copies), `--faiss-device cpu` (the dense index off the GPU). `agent_backend` in the YAML stops the
+run: it is the `--agent-backend` flag.
+
+### Agent backends: vLLM and API
+
+`oss_20b`, `oss_120b` and `glm` run on either backend (`--agent-backend`) with the same requests; only the endpoint
+differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_research_agents/shared/endpoint.py`):
+
+- Both send one chat-completions request per turn: the same prompt, tools, history (the reasoning sent back as
+  `reasoning`) and sampling (`AGENT_SAMPLING` in `src/utils/models.py`, the model cards' values, sent explicitly):
+  gpt-oss temperature 1.0, top_p 1.0, reasoning effort high; GLM-4.7-Flash temperature 1.0, top_p 0.95, 4096 tokens
+  per call, thinking on (`reasoning.enabled` on OpenRouter, `chat_template_kwargs.enable_thinking` on vLLM).
+  `--llm-temperature` and `--llm-top-p` do not apply to these agents.
+- Checked 2026-12-05: the same history (a tool-call turn with its reasoning) gives the same prompt length on both
+  backends (gpt-oss 188 / 499 tokens without / with the reasoning, GLM 209 / 522), so the reasoning of earlier turns
+  reaches the model on both. The GLM server needs `--reasoning-parser glm47` (registry `reasoning_parser`): without
+  it vLLM returns the thinking inside the text, where OpenRouter returns it apart.
+- `api` (OpenRouter) is pinned to hosts serving the same weights (`AGENT_OPENROUTER_PROVIDER`, no fallback): gpt-oss
+  on Parasail, AkashML, PrimeIntellect (fp4, as vLLM); GLM on Cloudflare (its only host). The host of each call is
+  in the trajectory's meta line (`served_by`). The GLM vLLM server has the same 131072-token context as that host.
+- `vllm` also returns the logprobs of every generated token, reasoning included, with the 20 most likely tokens'
+  (`AGENT_TOP_LOGPROBS`), saved per query in `logprobs/{qid}.npz` (`src/utils/run_files/logprobs.py`). The gpt-oss
+  prompt states a date (`VLLM_SYSTEM_START_DATE`): the run's first day, kept on resume (`agent.prompt_date`).
+- An agent without an OpenRouter route stops with `--agent-backend api` (no silent switch to vLLM).
+- What the code cannot make equal, so compare backends knowing it: the API host's chat template, tool-call parser and
+  weights (gpt-oss: the same fp4 weights; GLM on Cloudflare: precision not stated, bf16 on vLLM), and the date in the
+  gpt-oss prompt (the run's first day on vLLM, the host's own date on the API).
+
+`run_config.json` records what can change a result: the `environment` section (versions of vllm, openai-harmony,
+torch, transformers, openai, faiss; the agent server's registry settings; the weights' revision) is checked on
+resume like the agent section, and `generate_sessions` lists each session's GPUs, server layout, retriever and
+threads.
+
+### Generate stage: threads and GPUs
+
+The generate stage runs its queries in threads of one process (auto, or the `--workers` override). Each thread has its own agent (and LLM
+client) and takes the next query when it is free; all threads share one search tool, its retriever loaded once. The
+threads mostly wait for the agent's LLM, which serves their requests at once: a vLLM server batches them, the API
+takes them in parallel. More threads than the server can hold in its KV cache only queue there.
+
+GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm_server/process.py`):
+
+- A local agent's vLLM server (`--agent-backend vllm`) takes every GPU of the stage: copies of `--agent-tp` GPUs each
+  (default: the smallest TP that holds the weights), as many as fit (`--agent-dp`, default), all behind one port (vLLM
+  data parallel). Each copy accepts up to 64 sequences and caches prefixes (each step extends the previous context).
+- The retriever's encoder (about 10 GB measured with qwen3_emb_4b) goes, in this order of preference:
+  1. on the agent's last GPU, shared, when the weights still fit with their usual headroom (1.2x the weights, for
+     an agent at least 24 GB of KV cache): every copy then runs with `gpu_memory_utilization` 0.95 minus 12 GB
+     (`RETRIEVER_GPU_GB`) of the GPU, 0.82 on a 94 GB H100, 0.65 on a 40 GB A100;
+  2. on a GPU of its own when there are several and the weights fit on the others (also when the GPU size is
+     unknown);
+  3. on the agent's last GPU, shared, with at least 8 GB of KV cache per copy (e.g. a 60 GB model on one H100);
+  4. on the CPU otherwise (slow for a dense encoder).
+
+  A model that does not fit the GPUs even with 8 GB of KV cache stops the run before its server starts (e.g.
+  `oss_120b` or `glm` on one or two 40 GB A100s). Step 3 prints a warning: its small KV cache may preempt the
+  threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's (more
+  stay idle; a warning says so): `AGENT_BACKEND=api scripts/run_dra_inference.sh` asks for one.
+- Thread i sends every request to copy i mod copies of a data-parallel agent server this run started (header
+  `X-data-parallel-rank`), so a query's turns reuse that copy's prefix cache.
+- A flat dense index goes on the retriever's GPU when its vectors fit (`faiss_device: auto`; `cpu` keeps it off;
+  `src/searcher_component/shared/gpu_flat_index.py`): next to the encoder in the free memory of a GPU no agent
+  server uses (an API run, or a retriever GPU of its own), or on the GPU shared with the agent when the plan can keep
+  room for them beside the agent's usual KV cache and the same agent copies (TP x DP) as without them (layout
+  step 1: e.g. the 1 GB BrowseComp-Plus index beside `oss_20b`; not the 41 to 115 GB indexes of ragtime, TRQA and
+  the training datasets); both checked against the GPU's free memory once the servers run. Searched exactly in fp32,
+  ties ordered by document id. Otherwise it stays on the CPU (memory-mapped), searched with every CPU of the job but
+  2 in an API run (every CPU on a job of 8 or fewer) and half of them beside a vLLM server (`faiss_threads`,
+  `src/pipeline/resources.py`; recorded in the session's `faiss_threads`), set in the thread that runs each FAISS
+  call (OpenMP keeps the setting per thread). The process's BLAS and torch CPU threads are capped at the same number.
+- At the end of the stage the GPUs are released: the retriever's encoder and GPU index are dropped, the servers this
+  run started are stopped (also their engine processes left on their port); a server it reused, or one of yours on
+  another port, keeps running. Queries of different threads are searched together, at most 8 per
+  FAISS call (`src/searcher_component/shared/batched_search.py`): a flat index is scanned whole per call, and 8 queries
+  cost about one (measured on the BrowseComp-Plus and the 60 GB TRQA wiki index; 16 per call is several times slower).
+  A query's scores in a batch can differ from its scores alone in the last float bits, so documents with almost equal
+  scores can swap ranks (top 5 never changed: 256 BrowseComp-Plus queries, 32 TRQA queries).
+  The encoder and the rerankers run one query at a time.
+
+The layouts on Snellius (`plan_layout`, retriever `qwen3_emb_4b`):
+
+| GPUs | `oss_20b` | `oss_120b` | `glm` |
+|---|---|---|---|
+| 1 H100 (94 GB) | 1 copy, shared | 1 copy, shared (~14 GB KV) | 1 copy, shared (~17 GB KV) |
+| 2 H100 | 2 copies (TP 1), shared | 1 copy (TP 2), shared | 1 copy (TP 2), shared |
+| 4 H100 | 4 copies (TP 1), shared | 2 copies (TP 2), shared | 2 copies (TP 2), shared |
+| 4 A100 (40 GB) | 4 copies (TP 1), shared (~13 GB KV) | 1 copy (TP 4), shared | 1 copy (TP 4), shared |
+
+Auto threads: 32 per copy (16 for an API agent, not measured yet). On 1 H100 with `oss_20b`, 64 queries took 8.2 min with 32 threads and 6.8 min with 64 (2026-12-05); more threads add little, and the tail queries set the end.
 
 The stages:
 
@@ -62,7 +166,7 @@ The stages:
 | `all` | `generate`, then `uq`, then the evaluation of everything |
 
 The agent runs once; any number of uncertainty methods (and LLMs of a method) can then run over the same
-trajectories. The uq stage needs no agent, retriever or GPU (except the sampling methods below): it reads each search iteration's queries, the ids of the
+trajectories. The uq stage needs no agent, retriever or GPU (except the sampling methods below, and a `vllm/` uq model): it reads each search iteration's queries, the ids of the
 documents the agent was shown and the agent's turn from `trajectory/{qid}.jsonl`, reads the documents' text from the
 corpus by id for a method that reads them (this call's corpus of the run's dataset and split; `CorpusLookup`, shaped
 as the run's retriever returns a document), and the answer as the agent returned it (`agent_generation` in the
@@ -74,9 +178,14 @@ code, `src/uncertainty_quantification/shared/resampling.py`) run the run's agent
 question, from a random search iteration of the saved trajectory, after the whole trajectory without tools (answer
 turn only), or after one of R2C's actions on a random search iteration. The generation is not touched: its answer is
 the one scored, by the share of the 5 new answers an LLM judge (`--uq-model`) finds equivalent to it. These methods
-need what the generate stage needs for its agent and searcher: an API agent that continues from a prefix (`oss_20b`,
-`oss_120b`, `glm` on OpenRouter), the run's retriever and index (the same `--retriever`, `--dataset` and
-`--index-dir`; a dense retriever encodes on a GPU when one is visible) and the agent's API key.
+need what the generate stage needs for its agent and searcher: an agent that continues from a prefix (`oss_20b`,
+`oss_120b`, `glm`) on the run's backend, the run's retriever and index (the same `--retriever`, `--dataset` and
+`--index-dir`), laid out as in the generate stage (`plan_gpus`, `src/pipeline/resources.py`). An `api` run calls
+OpenRouter (the API key; a GPU, when visible, serves the retriever); a `vllm` run needs a GPU job: the method starts
+the agent's vLLM server (the run's prompt date) beside the retriever and stops it when it ends. The 5 samples of a
+query go to one copy of a data-parallel server (they share the saved turns, so its prefix cache). For a `vllm` run
+the method's settings record this call's vLLM environment (versions, server settings, weights), so a change runs it
+again; one that differs from the generation's is printed.
 
 ```bash
 python experiments/inference/dra_inference.py --dataset trqa_test --subset wiki2 --stage generate --limit 3
@@ -93,17 +202,53 @@ parse) is not saved, so the next uq stage runs it again; the stage lists these q
 ran with the same settings; the uq and eval stages are refused when the `dataset` settings (split, query key,
 relevance threshold) differ. The corpus path is recorded but not compared (a data root may move); a change is printed.
 
-One generation, many uq runs: a run is one method, with its LLM for a method calling one (`{method}/{model}`, e.g.
-`belief_model/qwen3.6_27b`; `{method}` otherwise, e.g. `verbalized_confidence`). Each run has its own folder `uq/{run}/` and its
-own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another method or
-`--uq-model` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
+One generation, many uq runs: a run is one method, with its LLM on its backend for a method calling one
+(`{method}/{model}_{backend}`, e.g. `belief_model/qwen3.6_27b_api`; `{method}` otherwise, e.g. `verbalized_confidence`;
+runs before 2026-12-05 are `{method}/{model}`, all on the API, and still evaluated). Each run has its own folder
+`uq/{run}/` and its own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another
+method, `--uq-model` or `--uq-backend` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
 differ from that run's saved entry removes that run's files only (`uq/{run}/`), then saves the new settings, and runs
 every query again; copy them first to keep them. The evaluation reports every uq run of the run directory (see
-Evaluation). The belief model on a `vllm/` LLM (`qwen3.5_4b`) serves it itself: it starts the model's vLLM server after the
-generate stage released its GPUs (so `--stage all` works), and stops it when the method ends. The baselines run on
-OpenRouter only (a `vllm/` `--uq-model` is refused): with the belief model's host pin (`BELIEF_OPENROUTER_PROVIDER`),
-except `p_true`, which reads token logprobs and is pinned to a host that returns them (`LOGPROB_OPENROUTER_PROVIDER`
-in `src/utils/models.py`: qwen3.6-27b on Reka, whose precision is not stated; the fp8 hosts return none).
+Evaluation). Every method calling the LLM runs on either backend (see [uq model backends](#uq-model-backends-vllm-and-api)).
+
+## uq model backends (vllm and api)
+
+`--uq-backend` sets where the uq model runs; `--uq-model` names only the model, and the code picks its route
+(`UQ_MODEL_ROUTES` and `resolve_uq_model` in `src/utils/models.py`). A model without the route asked for stops.
+
+| `--uq-model` | `vllm` (local) | `api` (OpenRouter) | precision |
+|---|---|---|---|
+| `qwen3.6_27b` (default) | `Qwen/Qwen3.6-27B-FP8` | `qwen/qwen3.6-27b`, fp8 hosts only | fp8 |
+| `qwen3.5_9b` | `Qwen/Qwen3.5-9B` | `qwen/qwen3.5-9b`, bf16 hosts only | bf16 |
+| `qwen3.5_4b`, `qwen3.5_4b_sft`, `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` | yes | none | bf16 |
+
+The same requests on both (`src/uncertainty_quantification/shared/uq_llm.py`, the one place every method builds its
+client): the prompt, temperature and `max_tokens` are the method's; reasoning is off (on vLLM through the chat
+template's `enable_thinking`, on OpenRouter through `reasoning.enabled`); the vLLM server adds none of the model's
+own sampling defaults (`--generation-config vllm`), as OpenRouter adds none. What differs: on vLLM every call can read
+token logprobs (`p_true` and its step-U variants read them there); on OpenRouter only the host pinned in
+`LOGPROB_OPENROUTER_PROVIDER` returns them (qwen3.6-27b on Reka, whose precision is not stated; `p_true` is pinned to
+it, every other call to the precision pin `BELIEF_OPENROUTER_PROVIDER`). A method's settings record the backend
+(`uq_backend`) and, on vLLM, the server (`uq_server`: vLLM version, context length, server arguments); another server
+runs the method again. The context window is 131072 tokens on vLLM (65536 for the 4B models); a longer prompt is saved
+with a context-window error and no score, as on OpenRouter.
+
+GPUs (`plan_uq_gpus` in `src/pipeline/resources.py`). `api`: none, except for what a method loads itself (the sampling
+methods' retriever, tracer's embedder: 1 GPU). `vllm`: one server for the whole uq stage (port 7010; started before
+the first method with queries to run, stopped after the last, so `--stage all` starts it once the generate stage
+released its GPUs), one copy per GPU (TP group) of the job:
+
+| methods | layout |
+|---|---|
+| no method loading a model itself | the uq model on every GPU |
+| a sampling method on an `api` run, or tracer | the uq model on every GPU, each copy keeping 12 GB free; the retriever / embedder on the last GPU |
+| a sampling method on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
+
+`scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_BACKEND`, `UQ_METHOD`, `GPUS`); a server
+already on port 7010 that serves the model is reused and left running. Weights come from `$DRA_MODELS_DIR/<org>--<model>/`
+when pre-staged there, else from the Hugging Face cache; `$UQ_VLLM_API_BASE` points the clients at a server of your
+own. A vLLM model's belief bank key names the weights its server loads (`{model}@{path}`), so a bank is read without
+the server.
 
 ## Uncertainty quantification methods
 
@@ -115,9 +260,9 @@ answer is correct. Adding a method is a new package with its `method.py`, listed
 | `--uq-method` | Confidence | Calls | Tasks | Files |
 |---|---|---|---|---|
 | `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/{qid}.jsonl` |
-| `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}/{qid}.jsonl`, `.md` |
-| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) of the U function `--step-u`, propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation | `--uq-model` | QA | `uq/rupa/{model}/{qid}.jsonl` |
-| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (read from the `rupa` files when made with the same `--step-u` settings, else computed) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; needs a GPU), and the uniform RMS | `--uq-model` | QA | `uq/saup/{model}/{qid}.jsonl` |
+| `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}_{backend}/{qid}.jsonl`, `.md` |
+| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) of the U function `--step-u`, propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation | `--uq-model` | QA | `uq/rupa/{model}_{backend}/{qid}.jsonl` |
+| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (read from the `rupa` files when made with the same `--step-u` settings, else computed) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; needs a GPU), and the uniform RMS | `--uq-model` | QA | `uq/saup/{model}_{backend}/{qid}.jsonl` |
 
 A method not for the dataset's task (`verbalized_confidence` on a report dataset) is skipped by the uq stage.
 
@@ -132,26 +277,14 @@ passage supports yet. All beliefs and belief
 calls are LLM calls on one backbone, the LLM of `--uq-model` (`uq_methods["belief_model/{model}"].uq_model` in `run_config.json`, the full id): the belief init, the belief update
 (`src/uncertainty_quantification/methods/belief_model/update/updater.py`) and the final score.
 
-The backbone is chosen by `--uq-model`; the models differ in size only (same prompts, temperature, token caps,
-passage cut, reasoning off), for the model size study:
-
-| `--uq-model` | LLM | runs on | precision | script |
-|---|---|---|---|---|
-| `qwen3.5_4b` | `vllm/Qwen/Qwen3.5-4B` | local vLLM, 1 GPU | bf16 | `scripts/run_dra_inference.sh` |
-| `qwen3.5_9b` | `openrouter/qwen/qwen3.5-9b` | OpenRouter, bf16 hosts only | bf16 | either script (`run_dra_inference_cpu.sh` needs no GPU) |
-| `qwen3.6_27b` (default) | `openrouter/qwen/qwen3.6-27b` | OpenRouter, fp8 hosts only | fp8 | either script |
-
-The OpenRouter models are pinned to the hosts of one precision (`BELIEF_OPENROUTER_PROVIDER` in `src/utils/models.py`,
-OpenRouter's `provider.quantizations`), so every call of a model runs the same weights; qwen3.6-27b has no bf16 host.
-The pin is recorded in the run's `uq_methods` entry (`openrouter_provider`); a changed pin makes that run's
-beliefs again.
-
-The local model's server (its spec in `src/reasoner_component/vllm_server/registry.py`, started by `serve` in `vllm_server/process.py`) runs on the first visible GPU, port 7010
-(`$BELIEF_VLLM_API_BASE` is set to it), text only (`--language-model-only`), bf16, prefix caching on, up to 128
-sequences at once; a server already on port 7010 that serves the model is reused and left running (anything else on the port stops the stage). Weights come from
-`$DRA_MODELS_DIR/Qwen--Qwen3.5-4B/` when pre-staged there, else from the Hugging Face cache. The uq stage sends
-`--workers` queries at once (64 in `run_dra_inference.sh` for this model; each query's calls run one
-after another), and belief init runs as many queries at once. Each model writes its own `uq/belief_model/{model}/` folder.
+The backbone is chosen by `--uq-model` on `--uq-backend` (see [uq model backends](#uq-model-backends-vllm-and-api));
+the models differ in size only (same prompts, temperature, token caps, passage cut, reasoning off), for the model size
+study. The OpenRouter models are pinned to the hosts of one precision (`BELIEF_OPENROUTER_PROVIDER` in
+`src/utils/models.py`, OpenRouter's `provider.quantizations`), so every call of a model runs the same weights;
+qwen3.6-27b has no bf16 host, so its local weights are FP8 too. The pin is recorded in the run's `uq_methods` entry
+(`openrouter_provider`); a changed pin makes that run's beliefs again. The uq stage sends 64 queries at once per copy of
+the local server (16 on OpenRouter; each query's calls run one after another), and belief init runs as many queries
+at once. Each model and backend writes its own `uq/belief_model/{model}_{backend}/` folder.
 
 ### Beliefs
 
@@ -201,7 +334,7 @@ silver when an LLM extracts structure the question does not state (`DatasetSpec.
 
 **Belief source** (`belief_source`: `gold`, the default, or `silver`). A choice on trqa_test and the training
 datasets only, whose queries have both. Elsewhere it has no effect (an info line says so). Either way the beliefs
-go to the run's folder `uq/belief_model/{model}/`; another source than the run's saved one replaces that run's beliefs.
+go to the run's folder `uq/belief_model/{model}_{backend}/`; another source than the run's saved one replaces that run's beliefs.
 The belief model always runs: a query without gold beliefs (no annotation line or facts, failed texts) gets silver
 ones (`gold_missing` in its `belief_info`). Each query's
 `belief_info` records `belief_source` (`gold` or `silver`). `run_config.json`
@@ -377,7 +510,7 @@ not told which candidate the answer is. The fixed function of the final statuses
 (`certainty_formula`). A report has no final update and no scorer: s_T is the fixed function of the belief after
 the last search step (with no passage the final update could only change proposals, never s_T).
 
-Saved in `uq/belief_model/{model}/{qid}.jsonl` (schema in `src/uncertainty_quantification/methods/belief_model/method.py`): a meta line, one line per iteration, the
+Saved in `uq/belief_model/{model}_{backend}/{qid}.jsonl` (schema in `src/uncertainty_quantification/methods/belief_model/method.py`): a meta line, one line per iteration, the
 final update's line (short-answer queries) and one `final` line for the score. A step line has the retrieval measures, `certainty`, `called`, the documents
 (`{doc_id, new, label}`), every belief's state after the step (`beliefs`: `{id, status, most_probable, selected,
 candidates, proposals}`, each candidate with its `support` and the agent's `claim`), the belief `updates` of the
@@ -385,7 +518,7 @@ reply (with their reasons and passage observations), the beliefs it `changed`, t
 passage observations, with their verified spans), the reply's `issues`, the agent turn and the raw reply. The `final` line has `beliefs` (b_T) and `references` (per
 belief every source assigned to it over the sample, and the candidates and proposals dropped from it); its `certainty` is s_T,
 with `certainty_label`, `certainty_formula` and `final_score` (status, reason). The same belief is readable in
-`uq/belief_model/{model}/{qid}.md`: the beliefs, a belief table after each iteration (with the labels of its documents) and the
+`uq/belief_model/{model}_{backend}/{qid}.md`: the beliefs, a belief table after each iteration (with the labels of its documents) and the
 final belief. For evaluation only: `new_item_precision` and `recall_so_far`, against the qrels at the dataset's
 `min_relevance_score` (NeuCLIR and RAGTIME: grade 3, the very valuable docs), the same relevant docs as the
 end-of-run Recall@N.
@@ -539,8 +672,10 @@ pip install --no-deps "auto-argue @ git+https://github.com/hltcoe/auto-argue.git
 
 ```
 $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{model}/
-├── run_config.json                 every resolved setting: dataset, agent (temperature included), searcher
-│                                   (generate stage), uq_methods ({run: settings}, uq stage), evaluation
+├── run_config.json                 every resolved setting: dataset, agent (sampling included), environment
+│                                   (package versions, server, weights), searcher (generate stage),
+│                                   generate_sessions, uq_methods ({run: settings}, uq stage), evaluation
+├── logprobs/{qid}.npz              vLLM agent only: token ids, logprobs and top-20 logprobs of every call
 ├── retrieval/
 │   ├── surfaced/{qid}.trec         raw retriever output (all iterations, col 6 = iter_N)
 │   ├── seen/{qid}.trec             docs shown to the LLM
@@ -551,7 +686,7 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 │   └── {qid}.md                    the same trajectory, human-readable, written live
 ├── uq/                             uq stage, one folder per uq run
 │   ├── verbalized_confidence/{qid}.jsonl          meta line + final line (the stated confidence)
-│   └── belief_model/{model}/       one folder per --uq-model short name
+│   └── belief_model/{model}_{backend}/  one folder per --uq-model on --uq-backend
 │       ├── {qid}.jsonl             meta line (beliefs) + one line per search iteration + final line
 │       └── {qid}.md                the same belief, human-readable
 └── eval/                           the evaluation, written by every stage
@@ -561,8 +696,8 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
                                     inputs (nuggets/, cited docs), cached judgments/, per-query scores.tsv (reports)
 ```
 
-`{agent}` is the `--policy-model` name (`oss_20b`, not the internal agent `oss`), as is `agent.policy_model` in
-`run_config.json`. `_{query_key}` is in the name only when it is not the dataset's default. Each fact has one file: the run settings are
+`{agent}` is the `--agent-model` name (`oss_20b`, not the internal agent `oss`), as is `agent.model` in
+`run_config.json` (runs before 2026-12-05: `agent.policy_model`, read as `agent.model`). `_{query_key}` is in the name only when it is not the dataset's default. Each fact has one file: the run settings are
 in `run_config.json` only, the final generation in `generation/{qid}.md` only, the aggregates in `eval/metrics.md` only.
 `eval/per_query.csv` repeats per-query values of the other files (correctness, s_T, verbalized confidence, tokens): it is
 evaluation output, rebuilt by every evaluation and never read by inference or training. An evaluation removes the

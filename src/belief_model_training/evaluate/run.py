@@ -30,7 +30,7 @@ from typing import List, Optional
 from indexing_corpus_dataset.shared.layout import (
     BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, resolve_split_id,
 )
-from utils.models import BELIEF_MODEL_TO_LLM, TRAINED_BELIEF_RUNS, trained_belief_checkpoint
+from utils.models import TRAINED_BELIEF_RUNS, UQ_MODEL_ROUTES, resolve_uq_model, trained_belief_checkpoint, uq_model_label
 
 from ..shared.config import OWN_INIT, RL_RUNS, TrainingConfig
 from ..shared.inference import check_belief_source, run_dra_inference
@@ -41,7 +41,7 @@ EVAL_SPLIT = "val"
 
 
 def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset: Optional[str],
-                   policy_models: List[str], limit: Optional[int]) -> None:
+                   agent_models: List[str], limit: Optional[int]) -> None:
     if dataset in BUILT_DATASETS:
         if not dataset_built(dataset):
             print(f"[stage evaluate] WARNING {not_built_message(dataset)}")
@@ -49,9 +49,15 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
         if subset is None:
             subset = EVAL_SPLIT
             print(f"[stage evaluate] {dataset}: no --subset, evaluating the {subset} split")
-    if belief_model not in BELIEF_MODEL_TO_LLM:
+    if belief_model not in UQ_MODEL_ROUTES:
         raise SystemExit(f"--belief-model {belief_model}: expected a --uq-model of dra_inference, "
-                         f"one of {sorted(BELIEF_MODEL_TO_LLM)}")
+                         f"one of {sorted(UQ_MODEL_ROUTES)}")
+    backend = cfg.shared.uq_backend
+    try:
+        resolve_uq_model(belief_model, backend)
+    except ValueError as exc:
+        raise SystemExit(f"--belief-model {belief_model} on --uq-backend {backend}: {exc}")
+    label = uq_model_label(belief_model, backend)
     if belief_model in TRAINED_BELIEF_RUNS:
         checkpoint = trained_belief_checkpoint(*TRAINED_BELIEF_RUNS[belief_model])
         if not (checkpoint / "config.json").exists():
@@ -60,10 +66,11 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
     own_init = TRAINED_BELIEF_RUNS.get(belief_model, (None, None))[1] == RL_RUNS[OWN_INIT]
     belief_source = SILVER_BELIEFS if own_init else GOLD_BELIEFS
     split = resolve_split_id(dataset, DATASET_SPECS[dataset].dataset_year, subset)
-    for policy in policy_models:
-        print(f"\n[stage evaluate] {belief_model} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {policy}, "
+    for agent_model in agent_models:
+        print(f"\n[stage evaluate] {label} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {agent_model}, "
               f"{belief_source} beliefs")
-        check_belief_source(find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, policy),
-                            dataset, belief_model, belief_source)
-        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=subset, policy_model=policy,
-                          uq_model=belief_model, belief_source=belief_source, limit=limit)
+        check_belief_source(find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, agent_model,
+                                  cfg.shared.agent_backend),
+                            dataset, label, belief_source)
+        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=subset, agent_model=agent_model,
+                          uq_model=label, belief_source=belief_source, limit=limit)

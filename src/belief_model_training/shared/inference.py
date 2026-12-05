@@ -7,7 +7,8 @@ belief model (:data:`UQ_METHOD`), the method training trains, and the
 agent's verbalized confidence (:data:`BASELINE_UQ_METHODS`), a baseline
 with no LLM call, scored in the same ``eval/metrics.md`` for comparison.
 Training reads the belief model's files only, those of the uq run
-``belief_model/{model}`` (:func:`belief_uq_run`).
+``belief_model/{label}`` (:func:`belief_uq_run`; *label*: the model on its
+backend, ``utils.models.uq_model_label``, e.g. ``qwen3.6_27b_api``).
 """
 
 import subprocess
@@ -31,7 +32,8 @@ BASELINE_UQ_METHODS = ("verbalized_confidence",)
 
 
 def belief_uq_run(model: str) -> str:
-    """The uq run of the belief model on *model* (a ``--uq-model`` name):
+    """The uq run of the belief model on *model* (a uq model label,
+    ``{--uq-model}_{--uq-backend}``):
     its folder under the run's ``uq/``, its key in ``run_config.json``'s
     ``uq_methods`` and its ``uq_method`` in ``eval/metrics.md``."""
     from uncertainty_quantification import method_class
@@ -72,29 +74,35 @@ def check_belief_source(run_dir: Optional[Path], dataset: str, model: str, belie
             f"and its entry {belief_uq_run(model)!r} in run_config.json uq_methods first.")
 
 
-def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: Optional[str], policy_model: str,
+def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: Optional[str], agent_model: str,
                       uq_model: Optional[str] = None, belief_source: Optional[str] = None,
                       limit: Optional[int] = None, query_ids: Optional[List[str]] = None) -> None:
     """``dra_inference.py --stage {stage}`` (generate or uq) on *subset*
-    of *dataset* with *policy_model*'s run.  The uq stage runs
+    of *dataset* with *agent_model*'s run.  The uq stage runs
     ``--uq-method belief_model,verbalized_confidence`` (:data:`UQ_METHOD`
-    and :data:`BASELINE_UQ_METHODS`), the belief model on ``--uq-model
-    {uq_model}``, with ``--belief-source {belief_source}`` when given, so
+    and :data:`BASELINE_UQ_METHODS`), the belief model on *uq_model* (a
+    label: ``--uq-model`` and ``--uq-backend`` of
+    ``utils.models.split_uq_model_label``), with ``--belief-source {belief_source}`` when given, so
     the inference config's ``belief_source`` does not decide it.  The
     generate stage takes the ``generate`` settings, the uq stage the
     ``uq_stage`` ones.  *query_ids*: only these queries (``--query-ids-file``,
     a temporary file; None: every query of the split).  Stops when it fails."""
     cmd = [sys.executable, str(DRA_INFERENCE), "--stage", stage, "--config", str(cfg.inference_config_path),
-           "--dataset", dataset, "--policy-model", policy_model, "--retriever", cfg.shared.retriever]
+           "--dataset", dataset, "--agent-model", agent_model, "--agent-backend", cfg.shared.agent_backend,
+           "--retriever", cfg.shared.retriever]
     if subset is not None:
         cmd += ["--subset", subset]
     if stage == "generate":
-        cmd += ["--workers", str(cfg.generate.workers)]
+        if cfg.generate.workers is not None:
+            cmd += ["--workers", str(cfg.generate.workers)]
         quiet = cfg.generate.quiet
     elif stage == "uq":
         if uq_model is None:
             raise ValueError("the uq stage needs a belief model (--uq-model)")
-        cmd += ["--uq-method", ",".join((UQ_METHOD,) + BASELINE_UQ_METHODS), "--uq-model", uq_model]
+        from utils.models import split_uq_model_label
+        name, backend = split_uq_model_label(uq_model)
+        cmd += ["--uq-method", ",".join((UQ_METHOD,) + BASELINE_UQ_METHODS), "--uq-model", name,
+                "--uq-backend", backend]
         if belief_source is not None:
             cmd += ["--belief-source", belief_source]
         if cfg.uq_stage.workers is not None:

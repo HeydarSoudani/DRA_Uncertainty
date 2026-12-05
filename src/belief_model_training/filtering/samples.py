@@ -30,7 +30,7 @@ reply, in the prompt example's layout.  The gold beliefs are made from
 the facts, which the init call never sees, so they are no init targets.
 A query with more beliefs than the prompt's cap gives none.
 
-Each sample: ``{set, task, dataset, split, policy_model, qid, step,
+Each sample: ``{set, task, dataset, split, agent_model, qid, step,
 messages, completion, y}`` (``set``: train or val; ``task``: init, update
 or score).
 """
@@ -115,7 +115,7 @@ def replay_teacher(episode: Episode, store: DocumentStore, teacher: str) -> Repl
     if (final or {}).get("certainty") != (result.final or {}).get("certainty"):
         return Replayed(episode, [], "replay_mismatch", None)
 
-    base = {"dataset": episode.dataset, "split": episode.split, "policy_model": episode.policy_model,
+    base = {"dataset": episode.dataset, "split": episode.split, "agent_model": episode.agent_model,
             "qid": episode.qid, "y": episode.y}
     samples = []
     for call in client.calls:
@@ -167,7 +167,7 @@ def init_samples(dataset: str, split: str, teacher: str, counts: Counter) -> Lis
         if cap is not None and len(row["beliefs"]) > cap:
             counts["init_over_cap"] += 1
             continue
-        out.append({"dataset": dataset, "split": split, "policy_model": None, "qid": qid, "y": None,
+        out.append({"dataset": dataset, "split": split, "agent_model": None, "qid": qid, "y": None,
                     "task": INIT, "step": None, "messages": source.messages(row["text"]),
                     "completion": init_completion(row["beliefs"])})
     return out
@@ -180,7 +180,7 @@ def select_train_episodes(cfg: TrainingConfig, episodes: List[Episode], store: D
     teacher's final WEP in its files, then the replay of the episodes
     picked, each one that gives no sample replaced by the next one of its
     cell; returns the episodes taken (replayed) and the grid of each dataset."""
-    teacher = cfg.shared.belief_teacher
+    teacher = cfg.teacher
     by_dataset: Dict[str, Dict[Tuple[str, bool], List[Episode]]] = {}
     for ep, (outcome, wep) in zip(episodes, pool.map(lambda ep: teacher_wep(ep, teacher), episodes)):
         if outcome != "ok":
@@ -229,7 +229,7 @@ def build_samples(cfg: TrainingConfig, paths: RunPaths, episodes: Dict[str, List
     datasets (the init samples' ones among them), *warnings*: the ones
     already found (the datasets not built).  Returns the counts of each
     set, the train set's grid and the warnings."""
-    teacher = cfg.shared.belief_teacher
+    teacher = cfg.teacher
     store = DocumentStore()
     rows: List[Dict[str, Any]] = []
     out: Dict[str, Any] = {}

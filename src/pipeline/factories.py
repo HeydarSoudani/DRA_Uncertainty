@@ -2,9 +2,9 @@
 agent (an uncertainty method builds its own models,
 ``uncertainty_quantification``).
 
-Shared by the main process (one worker) and the GPU workers
-(``pipeline.workers._init_worker``), so each component is built in one
-place.
+Shared by the generate stage (its threads share one retriever and search
+tool, each has its own agent) and the uq stage's sampling methods, so each
+component is built in one place.
 """
 
 import os
@@ -33,6 +33,10 @@ def setup_retriever_from_args(args):
         topk=args.top_k,
     )
     config.retrieval_query_max_length = query_max_length(args.dataset, args.retriever)
+    # The dense index's vectors on the retriever's GPU (pipeline.resources.plan_generate).
+    config.faiss_gpu = getattr(args, "faiss_gpu", False)
+    # FAISS's CPU threads (pipeline.resources.faiss_threads; None: every core).
+    config.faiss_threads = getattr(args, "faiss_threads", None)
     if args.retriever == "bm25":
         return BM25Retriever(config)
     elif args.retriever in ("spladepp", "spladev3"):
@@ -77,25 +81,40 @@ def build_search_tool(retriever, *, post_retrieval_reranker=None, post_fusion_re
 # Agent
 # ===========================================================================
 
-def _openrouter_route(cli_name: str) -> dict:
-    """The agent constructor's OpenRouter settings when *cli_name* is in the
-    OpenRouter registry (0 local GPU); empty otherwise: the agent's local
-    vLLM defaults (registry AGENT_API_BASE).  Resolved on the user-facing
-    CLI name: the registry distinguishes oss_20b / oss_120b, which both
-    collapse to the internal agent name "oss"."""
-    backend, slug = resolve_agent_backend(cli_name)
-    if backend != "api":
-        return {}
-    return {"model_url": OPENROUTER_BASE_URL, "model_name": slug, "api_key": os.getenv("OPENROUTER_API_KEY")}
+def agent_endpoint(cli_name: str, agent_backend: str, llm_model: str):
+    """The :class:`~deep_research_agents.shared.endpoint.AgentEndpoint` of
+    an agent with both backends (oss, glm): OpenRouter with its host pin
+    (``--agent-backend api``; needs ``OPENROUTER_API_KEY``), else the local
+    vLLM server (``$OSS_API_BASE`` / ``$GLM_API_BASE`` or the registry's
+    agent port) with the token logprobs.  Resolved on the user-facing CLI
+    name: the registry distinguishes oss_20b / oss_120b, which both collapse
+    to the internal agent name "oss"."""
+    from deep_research_agents.shared.endpoint import AgentEndpoint
+    from reasoner_component.vllm_server.registry import AGENT_API_BASE
+    from utils.models import AGENT_OPENROUTER_PROVIDER, AGENT_TOP_LOGPROBS, AGENT_MODEL_ALIAS
+
+    agent = AGENT_MODEL_ALIAS.get(cli_name, cli_name)
+    backend, slug = resolve_agent_backend(cli_name, agent_backend)
+    if backend == "api":
+        key = os.getenv("OPENROUTER_API_KEY")
+        if not key:
+            raise SystemExit(f"Agent {cli_name!r} runs on OpenRouter ({slug}): OPENROUTER_API_KEY is not set")
+        return AgentEndpoint(backend="api", base_url=OPENROUTER_BASE_URL, model=slug, api_key=key,
+                             provider=AGENT_OPENROUTER_PROVIDER.get(agent))
+    # The oss agent asks its server for "openai/<llm_model>" (the registry's model id).
+    model = f"openai/{llm_model}" if agent == "oss" else llm_model
+    base_url = os.getenv(f"{agent.upper()}_API_BASE", AGENT_API_BASE)
+    return AgentEndpoint(backend="vllm", base_url=base_url, model=model, top_logprobs=AGENT_TOP_LOGPROBS)
 
 
 def build_agent(
-    policy_model: str,
+    agent_model: str,
     llm_model: str,
     llm_client=None,
     retriever=None,
     *,
-    policy_model_cli: Optional[str] = None,
+    agent_backend: str,
+    agent_model_cli: Optional[str] = None,
     dataset: Optional[str] = None,
     max_iteration: int = 100,
     seen_top_k: int = 5,
@@ -108,53 +127,51 @@ def build_agent(
     max_retries: int = 3,
     hard_mode: bool = True,
     max_passage_tokens: int = MAX_PASSAGE_TOKENS,
+    dp_rank: Optional[int] = None,
 ):
     """Instantiate an agent and attach its search tool.
 
-    Shared by both the main process (one worker) and spawned GPU workers
-    (``pipeline.workers._init_worker``) so the per-agent construction logic
-    lives in one place.
+    Shared by the generate stage's threads and the uq stage's sampling
+    methods (``uncertainty_quantification.shared.resampling``) so the
+    per-agent construction logic lives in one place.  *agent_backend* is the
+    run's ``--agent-backend`` (``utils.models.resolve_agent_backend``).
+    *dp_rank*: the copy of the agent's data-parallel vLLM server that serves
+    every request of this agent (oss, glm on vLLM; None: the server picks).
 
     The agent-specific keyword arguments are assembled into ``agent_kwargs``
-    based on ``policy_model`` and forwarded to the agent constructor.
+    based on ``agent_model`` and forwarded to the agent constructor.
     """
     from deep_research_agents.agents import AGENT_MAP
 
-    model_class = AGENT_MAP[policy_model]
-    cli_name = policy_model_cli or policy_model
+    model_class = AGENT_MAP[agent_model]
+    cli_name = agent_model_cli or agent_model
     # The capped value (utils.models.OUTPUT_TOKEN_CAPS); run_config.json records the same.
-    max_output_tokens = effective_max_output_tokens(policy_model, max_output_tokens_total)
+    max_output_tokens = effective_max_output_tokens(agent_model, max_output_tokens_total)
     agent_kwargs: dict = {}
-    if use_plan and policy_model == "react":
+    if use_plan and agent_model == "react":
         agent_kwargs["use_plan"] = True
-    if policy_model == "glm":
+    if agent_model in ("oss", "glm"):
+        # The same requests on vLLM and OpenRouter, only the endpoint differs
+        # (deep_research_agents.agents.chat_tool_agent); the output tokens
+        # capped so the prompt and history fit the 131072-token context.
         agent_kwargs["max_output_tokens"] = max_output_tokens
-        # OpenRouter when the agent is in the registry, else its vLLM defaults.
-        agent_kwargs.update(_openrouter_route(cli_name))
-    elif policy_model == "oss":
-        # Cap per-call output like GLM so the prompt/history still fits inside
-        # the 131072-token vLLM window (gpt-oss native max = OpenRouter's max).
-        # On the OpenRouter Responses path truncation:"auto" reclaims the full
-        # window regardless of this ceiling.
-        agent_kwargs["max_output_tokens"] = max_output_tokens
-        # OpenRouter (Responses API) when oss_20b / oss_120b is in the
-        # registry; else the local vLLM server's model name.
-        agent_kwargs.update(_openrouter_route(cli_name) or {"model_name": f"openai/{llm_model}"})
-    elif policy_model == "tongyi":
+        endpoint = agent_endpoint(cli_name, agent_backend, llm_model)
+        agent_kwargs["endpoint"] = endpoint.with_rank(dp_rank) if endpoint.backend == "vllm" else endpoint
+    elif agent_model == "tongyi":
         agent_kwargs["max_tokens_per_step"] = max_output_tokens
-    elif policy_model == "cpm_explore":
+    elif agent_model == "cpm_explore":
         agent_kwargs["max_output_tokens"] = max_output_tokens
         # The run's resolved temperature (utils.models.resolve_temperature),
         # not a falsy-guarded default: 0.0 is a temperature a user can ask for.
         agent_kwargs["temperature"] = temperature
-    elif policy_model == "cpm_report":
+    elif agent_model == "cpm_report":
         agent_kwargs["max_extend_steps"] = max_extend_steps
         agent_kwargs["max_retries"] = max_retries
         agent_kwargs["hard_mode"] = hard_mode
         agent_kwargs["model_name"] = llm_model
     # Report datasets get the report prompts (task from the dataset); a
     # report has no length limit.
-    if policy_model in ("oss", "glm") and dataset is not None:
+    if agent_model in ("oss", "glm") and dataset is not None:
         agent_kwargs["task"] = DATASET_SPECS[dataset].task
 
     agent = model_class(

@@ -40,10 +40,7 @@ Functions:
 - ``belief_llm``: the client of a belief model LLM.
 """
 
-import json
 import logging
-import os
-import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -53,7 +50,6 @@ from indexing_corpus_dataset.shared.layout import (
     ANNOTATION_GOLD, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path,
     effective_belief_source, extraction_kind,
 )
-from reasoner_component import create_generator, disable_native_thinking
 from utils.progress import step_iter
 
 from ..core.types import MULTI_MEMBER
@@ -62,17 +58,12 @@ from .sources import BankedBeliefSource, BeliefSource, FallbackBeliefSource, LLM
 logger = logging.getLogger(__name__)
 
 def belief_llm(model: str):
-    """LLM client of a belief model call, native reasoning off.  A ``vllm/``
-    model is served locally at ``$BELIEF_VLLM_API_BASE`` (set by the belief
-    stage to the server it starts, ``reasoner_component.vllm_server.serve``);
-    any other model goes through the API, routed to the hosts of its
-    provider pin (:func:`belief_provider_pin`)."""
-    if model.startswith("vllm/"):
-        return disable_native_thinking(create_generator(model, api_base=belief_vllm_api_base(model)))
-    generator = create_generator(model, backend="api")
-    if pin := belief_provider_pin(model):
-        generator.set_extra_body(provider=pin)
-    return disable_native_thinking(generator)
+    """LLM client of a belief model call, native reasoning off, on the uq
+    model *model*'s backend (``shared.uq_llm.uq_generator``): a ``vllm/``
+    model on the uq stage's local server, any other through the API,
+    routed to the hosts of its provider pin (:func:`belief_provider_pin`)."""
+    from uncertainty_quantification.shared.uq_llm import uq_generator
+    return uq_generator(model, provider=belief_provider_pin(model))
 
 
 def belief_provider_pin(model: str):
@@ -85,34 +76,22 @@ def belief_provider_pin(model: str):
 
 
 def belief_vllm_api_base(model: str) -> str:
-    """The endpoint of the ``vllm/`` belief model *model*:
-    ``$BELIEF_VLLM_API_BASE``, else its registered server
-    (``reasoner_component.vllm_server.SERVERS``)."""
-    from reasoner_component.vllm_server import require_spec
-
-    return (os.getenv("BELIEF_VLLM_API_BASE") or require_spec(model).api_base).rstrip("/")
+    """The local server of the ``vllm/`` belief model *model*
+    (``shared.uq_llm.local_api_base``)."""
+    from uncertainty_quantification.shared.uq_llm import local_api_base
+    return local_api_base(model)
 
 
 def bank_model_id(model: str) -> str:
     """The name of *model* in the bank key.  A ``vllm/`` model is named
-    with the checkpoint its server loaded (``{model}@{path}``, the ``root``
-    of vLLM's ``/models``): every checkpoint of a trained belief model is
-    served under the same name, and must not read another's beliefs."""
+    with the checkpoint its server loads (``{model}@{path}``: the ``root``
+    of vLLM's ``/models`` for a server the uq stage starts,
+    ``reasoner_component.vllm_server.process.served_weights``), so it is
+    known without the server (stages filter and rl read the teacher's bank)."""
     if not model.startswith("vllm/"):
         return model
-    base = belief_vllm_api_base(model)
-    bare = model.removeprefix("vllm/")
-    try:
-        with urllib.request.urlopen(f"{base}/models", timeout=30) as reply:
-            served = json.load(reply).get("data") or []
-    except Exception as e:  # noqa: BLE001 - the key needs the checkpoint
-        raise RuntimeError(f"belief bank: cannot read the checkpoint of {model} from {base}/models ({e}); "
-                           "start its vLLM server ($BELIEF_VLLM_API_BASE) or use an API belief model") from e
-    for entry in served:
-        if entry.get("id") == bare:
-            return f"{model}@{entry.get('root') or bare}"
-    raise RuntimeError(f"belief bank: {bare} is not served at {base} "
-                       f"(served: {[e.get('id') for e in served]})")
+    from reasoner_component.vllm_server.process import served_weights
+    return f"{model}@{served_weights(model.removeprefix('vllm/'))}"
 
 
 def check_max_beliefs(dataset: str, max_beliefs: Optional[int]) -> None:

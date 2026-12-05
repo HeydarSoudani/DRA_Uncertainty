@@ -14,11 +14,11 @@ the PPO clip.
 | | |
 |---|---|
 | Student | `qwen3.5_4b`, Qwen3.5-4B (`shared.belief_student` or `--belief-student`, a local base `--uq-model` of dra_inference), one model for every call |
-| Teacher | `qwen3.6_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) |
+| Teacher | `qwen3.6_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.uq_backend` (`--uq-backend`: `api`, the default, or `vllm`, FP8 weights on the job's GPUs); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.6_27b_api` |
 | Calls trained | belief update and final score; belief init in the own-init RL run (and from the teacher's silver init in SFT) |
 | Prompts | the inference prompts, built by the inference belief model itself |
 | Training data | `infoseek_hard` and `frames` (multi_hop), `webshaper` (multi_clue), `trqa_wiki12_val` and `trqa_ecommerce_val` (multi_member), pooled; `trqa_ecommerce_val` needs the ecommerce corpus, added later, and is skipped (with a warning) until it is built |
-| Agents | `oss_20b` and `glm` (`shared.policy_models`) |
+| Agents | `oss_20b` and `glm` (`shared.agent_models`) |
 | RL reward | gate x Brier of the final score against the correctness of the agent's answer; no reward on belief transitions |
 
 Every training call runs the inference `BeliefModel` (`uncertainty_quantification.methods.belief_model`, built by its
@@ -36,22 +36,22 @@ training code.
 `experiments/training/train_belief_model.py --stage NAME`, one stage per call; settings in
 `experiments/configs/belief_training.yaml` (sections `shared`, `data`, `generate`, `uq_stage`, `filter`, `sft`,
 `rl`); to change a setting, edit the YAML or pass another file with `--config`. The flags `--belief-teacher`
-(`shared.belief_teacher`), `--belief-student` (`shared.belief_student`), `--init-model` (`rl.init_model`) and `--beliefs` (`rl.beliefs`)
+(`shared.belief_teacher`), `--belief-student` (`shared.belief_student`), `--uq-backend` (`shared.uq_backend`), `--init-model` (`rl.init_model`) and `--beliefs` (`rl.beliefs`)
 overwrite their YAML keys. Launcher: `scripts/run_train_belief_model.sh` (one job per stage, `STAGE=...`).
 
 | Stage | Does | Flags | Output |
 |---|---|---|---|
 | `data_prepare` | the questions of a training dataset worth its gold annotation: the source as loaded, then the checks (no LLM) | `--dataset` (required) | `data_raw/training_datasets_raw/{dataset}/` |
 | `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
-| `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val), `--policy-model`, `--limit` | the runs (dra_inference layout), `stats/` |
-| `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val), `--policy-model`, `--limit`, `--workers`, `--belief-teacher` | the runs' `uq/belief_model/{teacher}/`, `eval/metrics.md` |
-| `filter` | what is trained on: SFT samples from the teacher's replies, RL episodes (CPU; the teacher's LLM calls for the gold and silver init beliefs no uq run made) | `--belief-teacher` | `filter/{teacher}/` |
+| `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
+| `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val), `--agent-model`, `--limit`, `--belief-teacher`, `--uq-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
+| `filter` | what is trained on: SFT samples from the teacher's replies, RL episodes (CPU; the teacher's LLM calls for the gold and silver init beliefs no uq run made) | `--belief-teacher`, `--uq-backend` | `filter/{teacher}_{backend}/` |
 | `sft` | LoRA SFT of the student on the filtered samples, merged | `--belief-student` | `{student}/sft/final` |
 | `rl` | GRPO over belief chains of the filtered episodes, from the student's `sft/final` | `--belief-student`, `--init-model`, `--beliefs` | `{student}/rl/final` or `{student}/rl_own_init/final` |
-| `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--policy-model`, `--limit`, `--workers` | the run's `eval/metrics.md` |
+| `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit`, `--uq-backend` (a trained model: `vllm`) | the run's `eval/metrics.md` |
 
 A stage refuses the flags it does not take. `--limit` means the next N prepared questions in `data_relevance` and the queries the
-dra_inference stage runs in `generate`, `teacher` and `evaluate`; `--workers` is dra_inference's `--workers` in `generate` (`generate.workers`) and also in `teacher` and `evaluate`, where it sets the uq stage's threads (`uq_stage.workers`). `sft` and `rl` take no dataset flag: they pool every
+dra_inference stage runs in `generate`, `teacher` and `evaluate`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset flag: they pool every
 training dataset and agent of `shared`, on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split.
 
 A training dataset of `shared.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`; today
@@ -347,9 +347,9 @@ The `split` section of `stats.json` counts the queries per split and source.
 ## Stage generate: Trajectories
 
 Stage generate runs dra_inference `--stage generate` on one split of a training dataset (`--subset sft | rl | val`) for
-each agent of `shared.policy_models` (or `--policy-model`), as a child process with the inference config
+each agent of `shared.agent_models` (or `--agent-model`), as a child process with the inference config
 (`shared.inference_config`): the agent's trajectories, and the evaluation of its answers
-(`eval/generation/accuracy.jsonl`, the correctness y of training). Settings: `generate.workers`, `quiet`.
+(`eval/generation/accuracy.jsonl`, the correctness y of training). Settings: `generate.workers` (`null` = auto), `quiet`.
 
 The stage resumes, and `--limit N` caps the queries it runs. The runs are dra_inference's
 (`{output}/{dataset}_{split}_{retriever}/{agent}_{backend}_{model}/`). The belief does not change what the agent does,
@@ -370,16 +370,16 @@ and the queries left out (gold beliefs not counted: they are banked by stages te
 
 Stage teacher runs dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` (`shared.belief_teacher` or `--belief-teacher`) on the
 `sft` or `val` split (`--subset`; `rl` needs no teacher) for each agent, over the generated trajectories: the
-teacher's beliefs in the run's `uq/belief_model/{teacher}/` (the SFT samples of stage filter), then their evaluation in the run's `eval/metrics.md`
-(`uq_method` `belief_model/{teacher}`: the teacher's s_T against y, the baseline of the trained model), next to the agent's
+teacher's beliefs in the run's `uq/belief_model/{teacher}_{backend}/` (the SFT samples of stage filter), then their evaluation in the run's `eval/metrics.md`
+(`uq_method` `belief_model/{teacher}_{backend}`: the teacher's s_T against y, the baseline of the trained model), next to the agent's
 verbalized confidence (`uq_method` `verbalized_confidence`, no LLM call; `shared/inference.py` `BASELINE_UQ_METHODS`). Training
 trains the belief model (`UQ_METHOD`) and reads its files only. The uq stage gets `--belief-source gold`: the teacher starts
 from the gold beliefs, as every training chain does. It runs only on the queries whose annotation has facts (`runs.gold_annotated`,
 passed as `--query-ids-file`): a query without them would run on silver beliefs, which no training stage uses; the stage prints
 how many it leaves out. Only finished trajectories get beliefs; the stage prints how many
 queries have none yet. The stage resumes, and `--limit N` caps the queries it runs. Settings:
-`uq_stage.workers` (`--workers`), `quiet` (shared with stage evaluate). The stage needs no GPU: the documents are read
-from the corpus by id.
+`uq_stage.workers` (`null` = auto), `quiet` (shared with stage evaluate). On `api` the stage needs no GPU (the documents
+are read from the corpus by id); on `vllm` the teacher's server takes the job's GPUs.
 
 Each query's gold beliefs are made inside the uq stage, right before its updates, and banked in
 `data/training_datasets/belief_bank/gold/{dataset}.jsonl` (read from there by the next run): on infoseek_hard, frames and webshaper written from their facts (see [Rows](#rows)); on the TRQA datasets written from each query's members as
@@ -391,9 +391,9 @@ that failed for good (a hidden name stated or a broken layout) are banked as fai
 
 ## Stage filter: What is trained on
 
-Stage filter decides what the training stages train on, on CPU, and writes it under `filter/{teacher}/` (one folder
-per teacher) for every student: `sft_samples.jsonl` (SFT samples), `rl_episodes.jsonl` (one row per RL episode: set,
-dataset, split, agent, qid, y) and `stats.json` (the teacher, the pool: `shared.training_datasets`, `policy_models`
+Stage filter decides what the training stages train on, on CPU, and writes it under `filter/{teacher}_{backend}/` (one folder
+per teacher and backend) for every student: `sft_samples.jsonl` (SFT samples), `rl_episodes.jsonl` (one row per RL episode: set,
+dataset, split, agent_model, qid, y; files before 2026-12-05 have policy_model, still read) and `stats.json` (the teacher, the pool: `shared.training_datasets`, `agent_models`
 and `retriever`, the datasets not built yet (`not_built`), the `filter` settings, the counts of each set, kept and
 left out by reason, and the warnings: `sft.warnings`, `rl.warnings`). Each split's episodes are read once, without
 beliefs. The RL train set is selected first (it needs no beliefs); then the stage makes, on `filter.workers` threads, the
@@ -471,7 +471,7 @@ here and not in stage filter). A checkpoint every epoch; the one with the lowest
 Each iteration draws `episodes_per_batch` episodes (a new shuffled order every epoch) and runs `group_size` chains per
 episode (the GRPO group), all on the same fixed trajectory, at temperature 0.7. All chains run at once, each in its own
 thread; their pending calls are generated together, one vLLM batch per round. Each chain's final-score call gets
-`scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}/rl_episodes.jsonl`).
+`scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}_{backend}/rl_episodes.jsonl`).
 
 **Reward** (`shared/reward.py`). Per final-score reply $j$, with $p_j$ the probability of its WEP and $y$ the correctness of
 the agent's answer:
@@ -504,15 +504,15 @@ statistics, the log-prob gap to vLLM, entropy), `validation.jsonl`, `step_{n}/`,
 ## Stage evaluate: Evaluation
 
 Stage evaluate runs dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on the generated run of each agent: the belief
-model over the saved trajectories (`uq/belief_model/{M}/`), then its evaluation, added to the run's `eval/metrics.md` next to the
-other uq runs (`uq_method` `belief_model/{M}`), with the agent's verbalized confidence as the baseline (no LLM call, skipped once done). A run whose files of `M` were made from the other belief source stops the stage
+model over the saved trajectories (`uq/belief_model/{M}_{backend}/`), then its evaluation, added to the run's `eval/metrics.md` next to the
+other uq runs (`uq_method` `belief_model/{M}_{backend}`), with the agent's verbalized confidence as the baseline (no LLM call, skipped once done). A run whose files of `M` were made from the other belief source stops the stage
 (`check_belief_source`): the uq stage would replace them. On a training dataset without `--subset` the val split is evaluated (printed); a
 training dataset not built yet is skipped with a warning. The beliefs are pinned with `--belief-source`: gold, the
 beliefs the teacher, SFT and RL run `rl` start from; silver for `{student}_rl_own_init`, whose own init call on the
 question is the silver extraction at inference (the choice matters on trqa_test and the training datasets only).
 `M` is a trained model (`{student}_sft`, `{student}_rl`, `{student}_rl_own_init`,
-served from its checkpoint on local vLLM, one GPU) or a prompted baseline (`qwen3.5_4b`, `qwen3.5_9b`,
-`qwen3.6_27b`). The datasets: the val splits and the test sets
+served from its checkpoint on local vLLM: `--uq-backend vllm`) or a prompted baseline (`qwen3.5_4b` on vLLM only,
+`qwen3.5_9b` and `qwen3.6_27b` on either backend). The datasets: the val splits and the test sets
 (BrowseComp-Plus, trqa_test, the report sets; multi_aspect queries are not in the training data, multi_clue ones
 come from webshaper).
 Headline: s_T AUROC and Brier against y.

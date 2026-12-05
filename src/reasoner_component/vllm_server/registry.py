@@ -23,12 +23,13 @@ LOG_DIR = Path(os.environ.get("DRA_VLLM_LOG_DIR", "/tmp/vllm_server_logs"))
 # Pre-staged weights (for offline nodes): ``<DRA_MODELS_DIR>/<org>--<model>/``.
 MODELS_DIR = Path(os.environ.get("DRA_MODELS_DIR", "/projects/0/prjs0834/heydars/DRA_training/models"))
 
-# One port per role.  The belief port stays outside sshd's X11 forwarding range
-# (6000 + display number, taken on login nodes) and outside ``cleanup_ports``:
-# the uq stage starts its own server after the generate stage.
+# One port per role.  The uq port stays outside sshd's X11 forwarding range
+# (6000 + display number, taken on login nodes) and apart from the agent's:
+# the uq stage starts its own server (the uq model, one per stage), also
+# beside an agent server (the sampling methods run the agent again).
 AGENT_PORT = 6008
 JUDGE_PORT = 6009
-BELIEF_PORT = 7010
+UQ_PORT = 7010
 RERANKER_PORT = 8000
 RANK_R1_PORT = 8001
 
@@ -56,7 +57,7 @@ class ServerSpec:
 
     model: str
     port: int
-    role: str                                   # "agent" | "reranker" | "belief" | "judge"
+    role: str                                   # "agent" | "reranker" | "uq" | "judge"
     label: str
     tp_size: int = 1
     model_gb: Optional[float] = None
@@ -68,6 +69,7 @@ class ServerSpec:
     enable_prefix_caching: bool = False
     dtype: Optional[str] = None
     tool_parser: Optional[str] = None           # --enable-auto-tool-choice --tool-call-parser
+    reasoning_parser: Optional[str] = None      # --reasoning-parser: the reply's reasoning apart from its text
     lora: Optional[Tuple[str, str]] = None      # (alias, adapter): --lora-modules alias=adapter
     max_lora_rank: Optional[int] = None
     extra_args: Tuple[str, ...] = ()
@@ -95,31 +97,56 @@ def _qwen7b_agent(model: str, label: str) -> ServerSpec:
     return _agent(model, label, max_model_len=32768, model_gb=16.0, allowed_tp=(1, 2))
 
 
-def _qwen35_4b_belief(model: str, label: str) -> ServerSpec:
-    # Tuned for throughput: the uq stage sends --workers requests at
-    # once, and every call shares the system prompt.  Paged attention reserves
-    # nothing for max_model_len up front, so it covers the longest belief call.
-    return ServerSpec(
-        model=model, port=BELIEF_PORT, role="belief", label=label,
-        max_model_len=65536, max_num_seqs=128, dtype="bfloat16", enable_prefix_caching=True,
-        model_gb=9.0, allowed_tp=(1,),
-        extra_args=("--language-model-only",),  # text only: the vision tower is not loaded
-    )
+def _uq_model(model: str, label: str, **kw) -> ServerSpec:
+    """A uq model's server (``--uq-backend vllm``): the same requests as its
+    OpenRouter hosts get (``uncertainty_quantification.shared.uq_llm``).
+    Tuned for throughput: the uq stage sends many requests at once, and
+    every call of a method shares its system prompt.  Paged attention
+    reserves nothing for ``max_model_len`` up front.  ``--generation-config
+    vllm``: no sampling default of the model's generation_config.json (its
+    top_k, penalties) is added to a request, as OpenRouter adds none; text
+    only (the vision tower is not loaded); tool calls in Qwen3.5's XML
+    format (CRG)."""
+    kw.setdefault("max_num_seqs", 128)
+    return ServerSpec(model=model, port=UQ_PORT, role="uq", label=label, enable_prefix_caching=True,
+                      tool_parser="qwen3_coder",
+                      extra_args=("--language-model-only", "--generation-config", "vllm"), **kw)
 
 
-_BASE_BELIEF = _qwen35_4b_belief("Qwen/Qwen3.5-4B", "Belief model Qwen3.5-4B")
+_BASE_BELIEF = _uq_model("Qwen/Qwen3.5-4B", "uq model Qwen3.5-4B", max_model_len=65536, dtype="bfloat16",
+                         model_gb=9.0, allowed_tp=(1,))
 
+
+# The search agents' servers serve the generate stage's query threads
+# (--workers, auto 32 per copy) at once, each copy of a data-parallel server up
+# to AGENT_MAX_NUM_SEQS of them; every step of a query extends its previous
+# context, so prefix caching saves re-reading it.
+AGENT_MAX_NUM_SEQS = 64
+
+# The agents' servers run with CUDA graphs (no enforce_eager): measured
+# 2026-12-05 on an H100 (vLLM 0.24, gpt-oss-20b, one sequence), 295 tokens/s
+# with CUDA graphs vs 25 in eager mode, for about 1.5 min more at start.
+#
+# The agents with both backends (oss, glm: utils.models.AGENT_SAMPLING) send
+# the same chat completions requests here as to OpenRouter: their context is
+# OpenRouter's (131072 for gpt-oss and GLM-4.7-Flash), and their tool calls
+# need a tool parser (gpt-oss: "openai", vLLM's Harmony parser).  GLM also
+# needs a reasoning parser: without one vLLM returns its thinking inside the
+# text ("...</think>"), where OpenRouter returns it apart (checked 2026-12-05);
+# gpt-oss's reasoning is split by vLLM's Harmony path itself.
 
 _SPECS: Tuple[ServerSpec, ...] = (
     # ── Agents ────────────────────────────────────────────────────────────────
-    _agent("openai/gpt-oss-20b", "GPT-OSS-20B", max_model_len=131072, max_num_seqs=16,
-           enforce_eager=True, model_gb=13.0, allowed_tp=(1,)),            # mxfp4
-    _agent("openai/gpt-oss-120b", "GPT-OSS-120B", tp_size=2, max_model_len=131072, max_num_seqs=16,
-           enforce_eager=True, model_gb=63.0),                             # mxfp4 MoE
-    _agent("zai-org/GLM-4.7-Flash", "GLM-4.7-Flash", max_model_len=202752, max_num_seqs=16,
-           enable_prefix_caching=True, model_gb=60.0, tool_parser="glm47"),  # 20 heads: TP | 20
+    _agent("openai/gpt-oss-20b", "GPT-OSS-20B", max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS,
+           enable_prefix_caching=True, model_gb=13.0, allowed_tp=(1,), tool_parser="openai"),   # mxfp4
+    _agent("openai/gpt-oss-120b", "GPT-OSS-120B", tp_size=2, max_model_len=131072,
+           max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
+           model_gb=63.0, tool_parser="openai"),                           # mxfp4 MoE
+    _agent("zai-org/GLM-4.7-Flash", "GLM-4.7-Flash", max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS,
+           enable_prefix_caching=True, model_gb=60.0, tool_parser="glm47",
+           reasoning_parser="glm47"),                                      # 20 heads: TP | 20
     _agent("Alibaba-NLP/Tongyi-DeepResearch-30B-A3B", "Tongyi-DeepResearch-30B", tp_size=2,
-           max_model_len=131072, max_num_seqs=16, enable_prefix_caching=True,
+           max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
            model_gb=61.0, tool_parser="hermes"),                           # MoE, kv_heads=4
     _agent("openbmb/AgentCPM-Report", "AgentCPM-Report", model_gb=16.0, allowed_tp=(1, 2)),
     _agent("openbmb/AgentCPM-Explore", "AgentCPM-Explore", max_model_len=32768,
@@ -147,8 +174,15 @@ _SPECS: Tuple[ServerSpec, ...] = (
     # ── Judge (the pipeline's judge runs on OpenRouter; served by hand) ──────
     ServerSpec(model="Qwen/Qwen3-32B", port=JUDGE_PORT, role="judge", label="Qwen3-32B judge",
                max_model_len=16384, max_num_seqs=4, model_gb=64.0),
-    # ── Belief models ─────────────────────────────────────────────────────────
+    # ── uq models (utils.models.UQ_MODEL_ROUTES: their vllm routes) ──────────
+    # The longest prompts of the baselines (cut nothing, as DoG's code) past
+    # max_model_len are saved with a context-window error and no score.
     _BASE_BELIEF,
+    _uq_model("Qwen/Qwen3.5-9B", "uq model Qwen3.5-9B", max_model_len=131072, dtype="bfloat16",
+              model_gb=19.0, allowed_tp=(1, 2)),
+    # FP8, the precision of its OpenRouter hosts; 24 heads / 4 kv heads.
+    _uq_model("Qwen/Qwen3.6-27B-FP8", "uq model Qwen3.6-27B-FP8", max_model_len=131072, max_num_seqs=64,
+              model_gb=30.0, allowed_tp=(1, 2, 4)),
 )
 
 
@@ -160,7 +194,7 @@ def _trained_belief_specs() -> List[ServerSpec]:
     students = {_BASE_BELIEF.model: _BASE_BELIEF}
     return [
         dataclasses.replace(students[student_weights(student)],
-                            model=str(trained_belief_checkpoint(student, run)), label=f"Belief model {name}")
+                            model=str(trained_belief_checkpoint(student, run)), label=f"uq model {name}")
         for name, (student, run) in TRAINED_BELIEF_RUNS.items()
     ]
 
@@ -201,8 +235,19 @@ def require_spec(model: str) -> ServerSpec:
     return spec
 
 
-def cleanup_ports() -> set:
-    """The ports of every agent and reranker server: after the generate stage
-    ``VLLMServerManager.release_gpus`` kills any process bound to one, also a
-    server this process did not start."""
-    return {spec.port for spec in SERVERS.values() if spec.role in ("agent", "reranker")}
+def weights_revision(model: str) -> Optional[str]:
+    """The weights a server of *model* loads, for the run record:
+    ``local:<dir>`` for pre-staged weights (``MODELS_DIR``), else the commit of
+    the Hugging Face cache's ``main`` (``DOWNLOAD_DIR``); None when neither
+    has them (vLLM downloads them at start)."""
+    model = bare_model_name(model)
+    local = MODELS_DIR / model.replace("/", "--")
+    if local.is_dir() and any(local.glob("*.safetensors")):
+        return f"local:{local}"
+    ref = Path(DOWNLOAD_DIR) / f"models--{model.replace('/', '--')}" / "refs" / "main"
+    try:
+        return ref.read_text().strip() or None
+    except OSError:
+        return None
+
+

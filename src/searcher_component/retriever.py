@@ -12,6 +12,7 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("DISABLE_SAFETENSORS_CONVERSION", "1")
 
 import json
+import threading
 import faiss
 import torch
 import warnings
@@ -32,13 +33,17 @@ from sentence_transformers import CrossEncoder
 
 from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
 from indexing_corpus_dataset.shared.layout import index_path
+from searcher_component.shared.batched_search import BatchedIndexSearch
 from searcher_component.shared.pooling import pooling
 
 # pyserini boots the JVM at import time, so this import is the single point
 # where the VM is created -- point pyjnius at the JDK of the `java` on PATH and
-# cap its heap here, before it starts.  Every process (the main one and each
-# generate-stage worker) loads this module on its first retriever
-# (searcher_component.__getattr__), so this is the one place to configure it.
+# cap its heap here, before it starts.  A process loads this module on its
+# first retriever (searcher_component.__getattr__), so this is the one place
+# to configure it.  -Xrs keeps the JVM off SIGTERM/SIGINT: without it the VM
+# takes over those signals, so Python's handler never runs, the process dies
+# without stopping its vLLM servers, and they keep holding the GPUs (measured
+# 2026-12-05).
 _java_bin = shutil.which("java")
 if _java_bin:
     _java_home = os.path.dirname(os.path.dirname(os.path.realpath(_java_bin)))
@@ -54,6 +59,7 @@ try:
             '-Xms512m',
             '-XX:ParallelGCThreads=4',
             '-XX:ConcGCThreads=2',
+            '-Xrs',
         )
 except ImportError:
     pass
@@ -390,8 +396,14 @@ class Encoder:
         return query_emb
 
 class BaseRetriever:
+    #: Whether ``_search`` may run in several threads at once.  False: one
+    #: search at a time (the generate stage's threads share one retriever).
+    #: :class:`DenseRetriever` locks only its encoder.
+    concurrent_search = False
+
     def __init__(self, config):
         self.config = config
+        self._search_lock = threading.Lock()
         self.retriever_name = config.retriever_name
         self.corpus_path = config.corpus_path
         self.topk = config.retrieval_topk
@@ -412,7 +424,10 @@ class BaseRetriever:
         raise NotImplementedError
 
     def search(self, query: str, num: int = None, return_score: bool = False):
-        return self._search(query, num, return_score)
+        if self.concurrent_search:
+            return self._search(query, num, return_score)
+        with self._search_lock:
+            return self._search(query, num, return_score)
 
     def retrieve(self, query: str, num: int = None, return_score: bool = False):
         """Alias for search method to unify interface with endpoint retrievers."""
@@ -711,6 +726,11 @@ def _attach_embeddings(index, idxs: list, results: list) -> None:
 
 
 class DenseRetriever(BaseRetriever):
+    # Thread-safe: the encoder under a lock (one query at a time, as alone),
+    # the index searched in batches (BatchedIndexSearch), by FAISS on the CPU
+    # or on the GPU (GpuFlatIndex, config.faiss_gpu).
+    concurrent_search = True
+
     def __init__(self, config):
         super().__init__(config)
         print('loading index ...')
@@ -727,35 +747,19 @@ class DenseRetriever(BaseRetriever):
         if self.index.ntotal != n_rows:
             raise SystemExit(f"{self.index_path}: {self.index.ntotal:,} rows, its corpus {self.corpus_path} "
                              f"{n_rows:,}; build the index again")
-        # FAISS GPU is only supported for CUDA (not MPS)
-        if config.faiss_gpu and torch.cuda.is_available():
-            # Check if GPU features are available
-            if hasattr(faiss, 'GpuMultipleClonerOptions'):
-                print("Using FAISS with CUDA GPU (Multi-GPU mode)...")
-                # --- Multi-GPUs: Only run with A100 (2 GPUs), H100 leads to an error
-                co = faiss.GpuMultipleClonerOptions()
-                co.useFloat16 = True
-                co.shard = True
-                self.index = faiss.index_cpu_to_all_gpus(self.index, co=co)
-                num_gpus = torch.cuda.device_count()
-                print(f"  → FAISS index sharded across {num_gpus} GPUs")
-            elif hasattr(faiss, 'StandardGpuResources'):
-                # Fall back to single GPU if multi-GPU not available
-                print("Using FAISS with CUDA GPU (Single-GPU mode)...")
-                device_id = torch.cuda.current_device()
-                print(f'  → Using GPU {device_id}')
-                res = faiss.StandardGpuResources()
-                co = faiss.GpuClonerOptions()
-                co.useFloat16 = True
-                self.index = faiss.index_cpu_to_gpu(res, device_id, self.index, co)
-            else:
-                # faiss-cpu package installed, GPU features not available
-                print("WARNING: faiss_gpu=True but faiss-cpu package detected.")
-                print("         Install faiss-gpu for GPU acceleration.")
-                print("         Falling back to CPU index with GPU-accelerated encoder.")
-                print("         To install: pip uninstall faiss-cpu && conda install -c conda-forge faiss-gpu")
-        elif config.faiss_gpu and torch.backends.mps.is_available():
-            print("Note: FAISS GPU not supported on MPS. Using CPU FAISS with MPS-accelerated encoder.")
+        # The index's vectors on the GPU when the run gives it room
+        # (config.faiss_gpu: pipeline.resources.plan_generate), searched
+        # exactly in fp32 (GpuFlatIndex); else FAISS on the CPU.  self.index
+        # stays the CPU index (embeddings are reconstructed from it).
+        searched = self.index
+        threads = None if config.faiss_gpu else getattr(config, "faiss_threads", None)
+        if threads:
+            print(f"  FAISS on the CPU, {threads} OpenMP threads")
+        if config.faiss_gpu:
+            if not torch.cuda.is_available():
+                raise SystemExit("faiss_gpu is set but no CUDA GPU is visible")
+            from searcher_component.shared.gpu_flat_index import GpuFlatIndex
+            searched = GpuFlatIndex(self.index, device="cuda")
 
         # Get device for encoder
         self.device = get_device()
@@ -768,12 +772,15 @@ class DenseRetriever(BaseRetriever):
             device = self.device
         )
         self.topk = config.retrieval_topk
+        self._encode_lock = threading.Lock()
+        self._index_search = BatchedIndexSearch(searched, threads=int(threads) if threads else None)
 
     def _search(self, query: str, num: int = None, return_score: bool = False):
         if num is None:
             num = self.topk
-        query_emb = self.encoder.encode(query)
-        scores, idxs = self.index.search(query_emb, k=num)
+        with self._encode_lock:
+            query_emb = self.encoder.encode(query)
+        scores, idxs = self._index_search.search(query_emb, num)
         idxs = idxs[0].tolist()
         scores = scores[0].tolist()
 

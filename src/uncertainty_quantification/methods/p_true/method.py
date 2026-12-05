@@ -44,13 +44,14 @@ Our setting (``shared.baseline``, as every trajectory baseline):
 Where it departs from DoG, and why:
 * The judge is one backbone for every baseline (``--uq-model``, the belief
   model's LLM), not the agent's own model: every method is compared on the
-  same model, on OpenRouter as every baseline.  Its hosts differ from the
-  others': the fp8 hosts the belief model and the other baselines are
-  pinned to return no logprobs, so P(True) is pinned to the host that
-  returns the model's raw distribution
-  (``utils.models.LOGPROB_OPENROUTER_PROVIDER``: qwen3.6-27b -> Reka, no
-  fallback; Reka does not state its precision).  An LLM without such a pin
-  cannot run the method.
+  same model and backend (``--uq-backend``).  On the local vLLM server
+  (``vllm``) the logprobs come from the same server as every other call.
+  On OpenRouter (``api``) its hosts differ from the others': the fp8 hosts
+  the belief model and the other baselines are pinned to return no
+  logprobs, so P(True) is pinned to the host that returns the model's raw
+  distribution (``utils.models.LOGPROB_OPENROUTER_PROVIDER``: qwen3.6-27b
+  -> Reka, no fallback; Reka does not state its precision).  An OpenRouter
+  LLM without such a pin cannot run the method.
 * The model's own reasoning is off (``enable_thinking`` false) and decoding
   greedy (temperature 0), as for every belief model call
   (``shared.baseline``): the first content token is the verdict.  The
@@ -81,7 +82,6 @@ The hosts (2026-12-03: OpenRouter's Reka, before local vLLM FP8) are a
 setting (``openrouter_provider``): files of other hosts are made again.
 """
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -122,8 +122,8 @@ class PTrueUQ(TrajectoryBaseline):
 
     name = "p_true"
     description = ("P(True) of the agent's answer given its trajectory, from the True/False token "
-                   "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); OpenRouter, pinned to a "
-                   "host that returns logprobs")
+                   "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); the local vLLM server, or "
+                   "OpenRouter pinned to a host that returns logprobs")
     schema_version = 2
     eval_min_schema = 2
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
@@ -133,15 +133,17 @@ class PTrueUQ(TrajectoryBaseline):
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
                      options: Dict[str, Any]) -> None:
         from utils.models import LOGPROB_OPENROUTER_PROVIDER
+
+        from ...shared.uq_llm import is_local
         super().check_inputs(dataset, split, data_path, uq_model, options)
-        if uq_model not in LOGPROB_OPENROUTER_PROVIDER:
+        if not is_local(uq_model) and uq_model not in LOGPROB_OPENROUTER_PROVIDER:
             raise SystemExit(f"p_true reads token logprobs, which {uq_model} has no OpenRouter host pinned for "
-                             f"(utils.models.LOGPROB_OPENROUTER_PROVIDER: {', '.join(LOGPROB_OPENROUTER_PROVIDER)})")
-        if not os.getenv("OPENROUTER_API_KEY"):
-            raise SystemExit("p_true calls OpenRouter: OPENROUTER_API_KEY is not set")
+                             f"(utils.models.LOGPROB_OPENROUTER_PROVIDER: {', '.join(LOGPROB_OPENROUTER_PROVIDER)}); "
+                             f"the local server returns them: --uq-backend vllm")
 
     def openrouter_provider(self) -> Optional[Dict[str, Any]]:
-        """The host that returns logprobs (``LOGPROB_OPENROUTER_PROVIDER``)."""
+        """The OpenRouter host that returns logprobs
+        (``LOGPROB_OPENROUTER_PROVIDER``); None on the local server."""
         from utils.models import LOGPROB_OPENROUTER_PROVIDER
         pin = LOGPROB_OPENROUTER_PROVIDER.get(self.call_llm())
         return dict(pin) if pin else None
@@ -181,16 +183,9 @@ class PTrueScorer(UQScorer):
     """One call per query on its own client (its own token count)."""
 
     def __init__(self, model: str, provider: Optional[Dict[str, Any]], max_passage_tokens: Optional[int]) -> None:
-        from reasoner_component.providers.routing import get_openai_client
-        from utils.models import OPENROUTER_BASE_URL
-        self.client = get_openai_client(OPENROUTER_BASE_URL, os.environ["OPENROUTER_API_KEY"],
-                                        timeout=API_REQUEST_TIMEOUT)
-        self.model = model.removeprefix("openrouter/")
-        # Reasoning off both ways: OpenRouter's switch and the chat template's.
-        self.extra_body: Dict[str, Any] = {"reasoning": {"enabled": False},
-                                           "chat_template_kwargs": {"enable_thinking": False}}
-        if provider:
-            self.extra_body["provider"] = provider
+        from ...shared.uq_llm import openai_route
+        # The local server or OpenRouter (pinned to *provider*), reasoning off (shared.uq_llm).
+        self.client, self.model, self.extra_body = openai_route(model, provider, API_REQUEST_TIMEOUT)
         self.max_passage_tokens = max_passage_tokens
 
     def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
