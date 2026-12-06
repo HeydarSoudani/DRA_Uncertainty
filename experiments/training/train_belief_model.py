@@ -53,7 +53,8 @@ Settings: --config (YAML; sections shared, data (stages data_prepare and
 data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
-keys; --agent-backend overwrites shared.agent_backend (stages generate, teacher, filter, rl, evaluate);
+keys; --retriever overwrites shared.retriever and --agent-backend overwrites shared.agent_backend
+(stages generate, teacher, filter, rl, evaluate: they name the runs these stages read);
 --teacher-backend overwrites shared.teacher_backend (stages teacher, filter, sft, rl: the teacher's
 backend labels its runs and filter files); --uq-backend overwrites uq_stage.eval_backend (stage
 evaluate: the evaluated model's backend);
@@ -83,14 +84,14 @@ STAGES = ("data_prepare", "data_relevance", "generate", "teacher", "filter", "sf
 STAGE_FLAGS = {
     "data_prepare":   {"dataset"},
     "data_relevance": {"dataset", "limit", "judge_model", "fact_model"},
-    "generate": {"dataset", "subset", "agent_model", "agent_backend", "limit", "quiet"},
-    "teacher":  {"dataset", "subset", "agent_model", "agent_backend", "teacher_backend", "limit", "quiet",
-                 "belief_teacher"},
-    "filter":   {"agent_backend", "teacher_backend", "belief_teacher"},
+    "generate": {"dataset", "subset", "retriever", "agent_model", "agent_backend", "limit", "quiet"},
+    "teacher":  {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_teacher",
+                 "teacher_backend", "limit", "quiet"},
+    "filter":   {"retriever", "agent_backend", "belief_teacher", "teacher_backend"},
     "sft":      {"teacher_backend", "belief_student"},
-    "rl":       {"agent_backend", "teacher_backend", "belief_student", "init_model", "beliefs"},
-    "evaluate": {"dataset", "subset", "agent_model", "agent_backend", "uq_backend", "limit", "quiet",
-                 "belief_model"},
+    "rl":       {"retriever", "agent_backend", "teacher_backend", "belief_student", "init_model", "beliefs"},
+    "evaluate": {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_model", "uq_backend",
+                 "limit", "quiet"},
 }
 REQUIRED = {
     "data_prepare":   {"dataset"},
@@ -101,6 +102,7 @@ REQUIRED = {
 }
 #: The flags that overwrite a key of the YAML.
 CONFIG_KEYS = {
+    "retriever": "shared.retriever",
     "agent_backend": "shared.agent_backend",
     "teacher_backend": "shared.teacher_backend",
     "uq_backend": "uq_stage.eval_backend",
@@ -123,29 +125,32 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Belief model training, one stage per call.",
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__,
                                      allow_abbrev=False)
-    # ── Run ─────────────────────────────────────────────────────────────────
-    parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="YAML settings (default: experiments/configs/belief_training.yaml).")
+    # ── Stage ───────────────────────────────────────────────────────────────
     parser.add_argument("--stage", type=str, required=True, choices=STAGES, help="Stage to run (see the stages below).")
-    # ── Stages data_prepare, data_relevance, generate, teacher, evaluate ────
+    parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="YAML settings (default: experiments/configs/belief_training.yaml).")
+    # ── Data ────────────────────────────────────────────────────────────────
     parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; evaluate (required): also any dra_inference --dataset.")
     parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset (a training dataset: default val).")
-    parser.add_argument("--agent-model", type=str, default="oss_20b", help="generate, teacher, evaluate: the agent (default: oss_20b).")
-    parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
-    parser.add_argument("--teacher-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl: where the teacher runs, as dra_inference --uq-backend: vllm (its server on the job's GPUs) or api (OpenRouter, no GPU); it labels the teacher's runs and filter files ({model}_{backend}), so filter, sft and rl read the files of that teacher (default: shared.teacher_backend).")
-    parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
-    parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
-    # ── Stage data_relevance ────────────────────────────────────────────────
+    parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl, evaluate: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
+    # ── Data relevance (stage data_relevance) ───────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page) and webshaper (the gold pages of each fact), one call per question (default: {DEFAULT_FACT_MODEL}).")
-    # ── Stages teacher, filter ──────────────────────────────────────────────
+    # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
+    parser.add_argument("--agent-model", type=str, default="oss_20b", help="generate, teacher, evaluate: the agent (default: oss_20b).")
+    parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
+    # ── Teacher (stages teacher, filter, sft, rl) ───────────────────────────
     parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher belief model, a --uq-model of dra_inference (default: shared.belief_teacher).")
-    # ── Stages sft, rl ──────────────────────────────────────────────────────
+    parser.add_argument("--teacher-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl: where the teacher runs, as dra_inference --uq-backend: vllm (its server on the job's GPUs) or api (OpenRouter, no GPU); it labels the teacher's runs and filter files ({model}_{backend}), so filter, sft and rl read the files of that teacher (default: shared.teacher_backend).")
+    # ── Training (stages sft, rl) ───────────────────────────────────────────
     parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
     parser.add_argument("--init-model", type=str, default=None, help="rl: the checkpoint RL starts from (default: the student's sft/final).")
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
-    # ── Stage evaluate ──────────────────────────────────────────────────────
+    # ── Evaluation (stage evaluate) ─────────────────────────────────────────
     parser.add_argument("--belief-model", type=str, default=None, help="evaluate (required): a trained or baseline belief model, a --uq-model of dra_inference (run as --uq-method belief_model).")
     parser.add_argument("--uq-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="evaluate: where the evaluated belief model runs, as dra_inference --uq-backend: vllm (its server on the job's GPUs; a trained model: vllm only) or api (OpenRouter, no GPU) (default: uq_stage.eval_backend).")
+    # ── Shared ──────────────────────────────────────────────────────────────
+    parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
+    parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
     return parser.parse_args(), parser
 
 

@@ -7,7 +7,8 @@
 # src/indexing_corpus_dataset/training_datasets/config.py.
 #
 # Precedence (lowest -> highest):
-#   dataclass defaults  <  this file  <  the flags --belief-teacher (shared.belief_teacher),
+#   dataclass defaults  <  this file  <  the flags --retriever (shared.retriever),
+#   --agent-backend (shared.agent_backend), --belief-teacher (shared.belief_teacher),
 #   --teacher-backend (shared.teacher_backend), --belief-student (shared.belief_student),
 #   --init-model (rl.init_model), --beliefs (rl.beliefs), --uq-backend (uq_stage.eval_backend)
 #
@@ -23,7 +24,7 @@
 shared:
   training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
   agent_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
-  retriever: qwen3_emb_4b
+  retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
   belief_teacher: qwen3.6_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
   teacher_backend: api                # vllm | api: where the teacher runs (dra_inference --uq-backend; vllm: its server on the job's GPUs); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl; --teacher-backend overrides
