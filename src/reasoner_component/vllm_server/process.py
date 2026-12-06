@@ -19,8 +19,10 @@ the ids those positions stand for (``gpu_ids``).
 from __future__ import annotations
 
 import atexit
+import fcntl
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -46,7 +48,7 @@ _TP_MEM_SAFETY = 1.2
 AGENT_MIN_KV_GB = 24.0
 
 #: The least headroom an agent server sharing its GPU with the retriever must
-#: keep when it holds no more (``plan_layout`` step 3): the alternative is a
+#: keep when it holds no more (``plan_layout`` step 5): the alternative is a
 #: dense encoder on the CPU, far slower than a smaller KV cache.
 SHARED_MIN_KV_GB = 8.0
 
@@ -55,6 +57,16 @@ SHARED_MIN_KV_GB = 8.0
 #: retriever's share.  Measured 2026-12-04 (H100, gpt-oss-20b at 0.71 + the
 #: qwen3_emb_4b encoder): 78.8 of 93.6 GB used, the server at 0.73.
 SHARED_GPU_SHARE = 0.95
+
+#: The largest agent (weights, GB) that gives up a GPU to the retriever and
+#: its dense index when the index does not fit beside the agent
+#: (``plan_layout`` step 2): a small agent's copies search often, a large
+#: one is held back by its KV cache.  Measured 2026-12-06 (2x H100, vLLM
+#: 0.34, TRQA wiki2, 61 GB index): gpt-oss-20b (13 GB) sends ~3.5 searches/s
+#: per copy, FAISS on 16 CPU threads serves 8.6/s, on a GPU 100-150/s; one
+#: copy + the retriever's GPU beat two copies + FAISS on the CPU (128
+#: queries: 9.6 vs 11.1 min).  GLM-4.7-Flash (60 GB) sent ~0.9/s.
+RETRIEVER_GPU_AGENT_MAX_GB = 20.0
 
 
 def visible_gpus() -> List[str]:
@@ -186,11 +198,18 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
        retriever's share, at most the server's own); with the index too
        (*index_gb* more, ``index_gpu``) when that still fits, e.g. the 1 GB
        BrowseComp-Plus index beside gpt-oss-20b;
-    2. on a GPU of its own when there are several and the weights fit on the
+    2. on a GPU of its own with the index (*index_gb* > 0) when the index
+       did not fit beside the agent in 1 but fits that GPU, the agent is
+       small (``model_gb`` at most :data:`RETRIEVER_GPU_AGENT_MAX_GB`), there
+       are several GPUs and *agent_dp* is not set, e.g. gpt-oss-20b with the
+       61 GB TRQA wiki index on 2+ H100s: FAISS on the CPU cannot keep up
+       with several copies;
+    3. on its last GPU, shared, as in 1 without the index (FAISS on the CPU);
+    4. on a GPU of its own when there are several and the weights fit on the
        others (also when the GPU size is unknown);
-    3. on its last GPU, shared, when the weights and :data:`SHARED_MIN_KV_GB`
+    5. on its last GPU, shared, when the weights and :data:`SHARED_MIN_KV_GB`
        of KV cache fit (e.g. a 60 GB model on one 94 GB GPU);
-    4. on the CPU otherwise (slow for a dense encoder).
+    6. on the CPU otherwise (slow for a dense encoder).
 
     Raises when no TP of the GPUs left holds the agent's weights with
     :data:`SHARED_MIN_KV_GB` (GPU size and ``model_gb`` known, no
@@ -274,6 +293,22 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
         if with_index is not None and with_index[0].shared is not None and with_index[1] == plain[1]:
             with_index[0].index_gpu = True
             return chosen(with_index)
+    # 2. A small agent: a GPU of its own for the retriever and the index,
+    # the copies on the others.
+    if (index_gb > 0 and retriever_gb > 0 and left > 1 and agent_dp is None and gpu_gb
+            and agent.model_gb is not None and agent.model_gb <= RETRIEVER_GPU_AGENT_MAX_GB
+            and retriever_gb + index_gb <= gpu_gb * SHARED_GPU_SHARE):
+        budget = left - 1
+        if agent_tp is not None:
+            tp = agent_tp if agent_tp <= budget and _fits(agent, agent_tp, gpu_gb) else None
+        else:
+            tp = fitting_tp(agent, gpu_gb, max_tp=budget)
+        if tp is not None:
+            dp = max(1, budget // tp)
+            print(f"[vLLM] {agent.label}: TP={tp} x DP={dp}, the retriever and its {index_gb:.0f} GB index on "
+                  f"a GPU of their own (FAISS on the CPU would hold back the copies)")
+            return layout((agent, tp, dp), shared=False)
+    # 3. Shared, FAISS on the CPU.
     if plain is not None:
         return chosen(plain)
     if (agent_tp is None and gpu_gb and agent.model_gb is not None
@@ -286,7 +321,7 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
             "Use a node with more or larger GPUs, run the agent on the API (--agent-backend api), "
             "or force a layout with --agent-tp.")
 
-    # 2. A GPU of its own for the retriever, the weights on the others.
+    # 4. A GPU of its own for the retriever, the weights on the others.
     if retriever_gb > 0 and left > 1:
         budget = left - 1
         if agent_tp is not None:
@@ -300,12 +335,12 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
             print(f"[vLLM] {agent.label}: TP={tp} x DP={dp}, the retriever on a GPU of its own")
             return layout((agent, tp, dp), shared=False)
 
-    # 3. Shared, the weights with a smaller KV cache.
+    # 5. Shared, the weights with a smaller KV cache.
     small = shared(SHARED_MIN_KV_GB)
     if small is not None:
         return chosen(small)
 
-    # 4. The agent on every GPU left: the retriever on the CPU.
+    # 6. The agent on every GPU left: the retriever on the CPU.
     if retriever_gb > 0:
         cause = ("--agent-tp takes every GPU" if agent_tp is not None
                  else "the weights need every GPU" if gpu_gb else "the GPU memory is unknown")
@@ -431,6 +466,8 @@ class VLLMServer:
         self.dp = max(1, len(self.gpus) // self.tp)
         self._proc: Optional[subprocess.Popen] = None
         self._log = None
+        # The open lock file of this server's port (_take_port_lock); None: not held.
+        self._lock_fd: Optional[int] = None
         # The process group of the server this object started (its own
         # session: the server's PID), kept after stop; None: it started none.
         self.group: Optional[int] = None
@@ -440,7 +477,56 @@ class VLLMServer:
         job = os.environ.get("SLURM_JOB_ID")
         return LOG_DIR / (f"vllm_{self.spec.port}_job{job}.log" if job else f"vllm_{self.spec.port}.log")
 
+    def kv_cache_tokens(self) -> Optional[int]:
+        """The KV cache of one copy in tokens, as the server logged it
+        (:func:`kv_cache_tokens_in`); None for a server this object did not
+        start or a log without the line."""
+        if self.group is None:
+            return None
+        try:
+            return kv_cache_tokens_in(self.log_path.read_text(errors="replace"))
+        except OSError:
+            return None
+
     def start(self) -> None:
+        self._take_port_lock()
+        try:
+            self._start()
+        except BaseException:
+            self._release_port_lock()
+            raise
+        if self.reused:
+            self._release_port_lock()
+
+    def _take_port_lock(self) -> None:
+        """Hold a lock on this server's port (a file next to its log) until
+        :meth:`stop`: a second run of the job starting a server on the same
+        port stops at once, also before the first one has bound the port
+        (seen 2026-12-06: two runs 19 s apart both started GLM-4.7-Flash on
+        the same GPUs, the second with almost no KV cache).  With
+        ``DRA_REUSE_VLLM=1`` a held lock is not an error: the port checks
+        decide (:meth:`_start`)."""
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        path = self.log_path.with_suffix(".lock")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            if reuse_allowed():
+                return
+            raise VLLMServerError(
+                f"{self.spec.label}: another run of this job is starting or running a server on port "
+                f"{self.spec.port} (lock {path} held). Wait for it to end, or stop it.")
+        self._lock_fd = fd
+
+    def _release_port_lock(self) -> None:
+        fd, self._lock_fd = self._lock_fd, None
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def _start(self) -> None:
         spec = self.spec
         if port_in_use(spec.port):
             names = [m.get("id") for m in served_models(spec.api_base)]
@@ -497,15 +583,33 @@ class VLLMServer:
             except subprocess.TimeoutExpired:
                 _kill_group(proc, signal.SIGKILL)
                 proc.wait(timeout=5)
+        if proc is not None and self.group is not None:
+            # Also when the API process was already gone (a failed start):
+            # its engine and workers, in its group, can outlive it and keep
+            # the GPUs (seen 2026-12-06, GLM-4.7-Flash TP=2: after a failed
+            # start, and after a normal stop).
+            _kill_group_id(self.group)
         if self._log is not None:
             self._log.close()
             self._log = None
+        self._release_port_lock()
 
     def _log_tail(self, lines: int = 80) -> str:
         try:
             return "\n".join(self.log_path.read_text(errors="replace").splitlines()[-lines:])
         except OSError:
             return "(no log)"
+
+
+_KV_TOKENS_LINE = re.compile(r"GPU KV cache size: ([\d,]+) tokens")
+
+
+def kv_cache_tokens_in(log_text: str) -> Optional[int]:
+    """The KV cache of one copy in tokens from a vLLM server's log: its
+    ``GPU KV cache size: 906,560 tokens`` line (one per data-parallel
+    engine: the smallest); None without one."""
+    found = [int(m.group(1).replace(",", "")) for m in _KV_TOKENS_LINE.finditer(log_text)]
+    return min(found) if found else None
 
 
 def _kill_group(proc: subprocess.Popen, sig: int) -> None:
@@ -572,6 +676,12 @@ class VLLMServerManager:
         for server in self._servers:
             server.wait_healthy(timeout)
 
+    def agent_kv_tokens(self) -> Optional[int]:
+        """The KV cache of one copy of the agent's server this manager
+        started, in tokens (:meth:`VLLMServer.kv_cache_tokens`); None
+        without one or when its log lacks it."""
+        return next((server.kv_cache_tokens() for server in self._servers if server.spec.role == "agent"), None)
+
     def start_on(self, spec: ServerSpec, gpus: Sequence[str], tp: int, *,
                  health_timeout: float = 900) -> VLLMServer:
         """Start *spec*'s server on the GPUs *gpus* (real ids), TP *tp*, one
@@ -595,15 +705,12 @@ class VLLMServerManager:
             server.stop()
 
     def release_gpus(self, ids: Sequence[str], *, timeout: float = 120) -> None:
-        """Stop the servers, kill what is left of the process group of each
-        server this manager started (its engine processes, which can outlive
-        it), and wait until the GPUs *ids* (real ids) are free for the next
-        stage.  Nothing this manager did not start is killed: a server it
-        reused is left running."""
+        """Stop the servers (with what is left of the process group of each
+        server this manager started: :meth:`VLLMServer.stop`) and wait until
+        the GPUs *ids* (real ids) are free for the next stage.  Nothing this
+        manager did not start is killed: a server it reused is left running."""
         started = [s.group for s in self._servers if s.group is not None]
         self.shutdown()
-        for group in started:
-            _kill_group_id(group)
         _free_torch_memory()
         if started:
             # Only after servers of its own: GPUs it started nothing on may

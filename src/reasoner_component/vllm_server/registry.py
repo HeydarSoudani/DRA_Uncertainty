@@ -110,6 +110,12 @@ class ServerSpec:
     lora: Optional[Tuple[str, str]] = None      # (alias, adapter): --lora-modules alias=adapter
     max_lora_rank: Optional[int] = None
     extra_args: Tuple[str, ...] = ()
+    # An agent's KV cache tokens per generate thread: the auto thread count
+    # of a copy is its KV cache (tokens, from the server's log) over this
+    # (pipeline.resources.auto_workers); None: scaled by the planned KV
+    # cache in GB.  Set for an agent whose contexts were measured to fill
+    # the cache at the default thread count.
+    kv_tokens_per_thread: Optional[int] = None
 
     @property
     def name(self) -> str:
@@ -188,7 +194,11 @@ _SPECS: Tuple[ServerSpec, ...] = (
            model_gb=63.0, tool_parser="openai"),                           # mxfp4 MoE
     _agent("zai-org/GLM-4.7-Flash", "GLM-4.7-Flash", max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS,
            enable_prefix_caching=True, model_gb=60.0, tool_parser="glm47",
-           reasoning_parser="glm47"),                                      # 20 heads: TP | 20
+           reasoning_parser="glm47",                                       # 20 heads: TP | 20
+           # Measured 2026-12-06 (2 H100, TP 2, 906k KV tokens, trqa wiki2):
+           # 32 threads filled the cache (requests ~47k tokens each, ~130
+           # tok/s), 16 threads ran at ~450 tok/s: 16 at TP 2, 9 at TP 1.
+           kv_tokens_per_thread=55_000),
     _agent("Alibaba-NLP/Tongyi-DeepResearch-30B-A3B", "Tongyi-DeepResearch-30B", tp_size=2,
            max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
            model_gb=61.0, tool_parser="hermes"),                           # MoE, kv_heads=4

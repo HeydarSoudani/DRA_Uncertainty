@@ -71,6 +71,7 @@ GENERATE_AUTO_WORKERS = 32
 GENERATE_REF_KV_GB = 48.0
 GENERATE_MIN_WORKERS = 8
 
+
 #: The same for an API agent (no local server), also for an agent server
 #: this run did not start (reused, or yours at ``$<AGENT>_API_BASE``: its
 #: copies unknown): kept at 16 for the providers' rate limits.
@@ -154,16 +155,24 @@ def resolve_workers(requested: int, auto: int, note: str = "") -> int:
     return auto
 
 
-def auto_workers(layout, gpu_gb: Optional[float]) -> Tuple[int, str]:
+def auto_workers(layout, gpu_gb: Optional[float], kv_tokens: Optional[int] = None) -> Tuple[int, str]:
     """The generate stage's auto thread count and how it was chosen: per copy
-    of an agent server this run started, :data:`GENERATE_AUTO_WORKERS`
-    scaled down by its planned KV cache below :data:`GENERATE_REF_KV_GB`
-    (at least :data:`GENERATE_MIN_WORKERS`; 32 when the GPU size or the
-    weights are unknown); :data:`API_AUTO_WORKERS` without one."""
+    of an agent server this run started, for an agent with
+    ``kv_tokens_per_thread`` its KV cache in tokens (*kv_tokens*, from its
+    server's log) over that (GLM-4.7-Flash: its long contexts fill the cache
+    at 32 threads); else :data:`GENERATE_AUTO_WORKERS` scaled down by its
+    planned KV cache (GB) below :data:`GENERATE_REF_KV_GB` (32 when the GPU
+    size or the weights are unknown); either way between
+    :data:`GENERATE_MIN_WORKERS` and :data:`GENERATE_AUTO_WORKERS`.
+    :data:`API_AUTO_WORKERS` without one."""
     agent = _agent_entry(layout)
     if agent is None or layout.agent_reused:
         return API_AUTO_WORKERS, "no agent server of this run: the API default"
     spec, tp, dp = agent
+    if kv_tokens and spec.kv_tokens_per_thread:
+        per_copy = max(GENERATE_MIN_WORKERS, min(GENERATE_AUTO_WORKERS, kv_tokens // spec.kv_tokens_per_thread))
+        return per_copy * dp, (f"{per_copy} per agent copy x {dp}, {kv_tokens:,} KV cache tokens per copy "
+                               f"(vLLM) / {spec.kv_tokens_per_thread:,} per thread")
     per_copy, kv = GENERATE_AUTO_WORKERS, None
     if gpu_gb and spec.model_gb is not None:
         kv = tp * gpu_gb * spec.gpu_memory_utilization - spec.model_gb
@@ -455,7 +464,8 @@ def _plan_gpus(args, vllm_manager, prompt_date: Optional[str], load_models: Opti
     # Requests are pinned to the copies of a server this run started (a
     # reused server's copies are unknown).
     pinned = layout.agent_copies if layout is not None and not layout.agent_reused else 0
-    auto, note = auto_workers(layout, per_gpu_gb() if layout is not None else None)
+    auto, note = auto_workers(layout, per_gpu_gb() if layout is not None else None,
+                              vllm_manager.agent_kv_tokens() if layout is not None else None)
     return GeneratePlan(workers=0, gpu_ids=stage_gpus, visible_before=visible_before, agent_copies=pinned,
                         auto_workers=auto, auto_note=note, models=loaded,
                         session=_session(args, layout, stage_gpus, retriever_gpu, shared, external))

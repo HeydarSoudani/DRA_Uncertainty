@@ -37,7 +37,8 @@
 #   STAGE=all: the larger of the generate and uq requests.
 # The run decides the rest from the job it gets (pipeline.resources.plan_generate, plan_uq_gpus): the servers'
 # copies, the retriever's GPU, the dense index on a GPU when it fits (else FAISS on the CPU: every CPU but 2 on an
-# API job, half of them beside a vLLM server), the query threads.
+# API job, half of them beside a vLLM server), the query threads.  oss_20b on TRQA / ragtime with 2+ GPUs: one GPU
+# for the retriever and its index, the agent's copies on the others (FAISS on the CPU caps the searches).
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     BACKEND=${AGENT_BACKEND:-vllm}
     UQ_BE=${UQ_BACKEND:-api}
@@ -92,8 +93,8 @@ LIMIT=${LIMIT:-200}                 # generate stage only: new queries to genera
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence}
 UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}
 UQ_BACKEND=${UQ_BACKEND:-api}
-# Queries at once are automatic (generate: up to 32 per agent server copy, fewer with a small KV cache, 16 on
-# the API; uq: 64 per copy of the uq model's server, 16 on OpenRouter; a sampling method: the generate stage's
+# Queries at once are automatic (generate: up to 32 per agent server copy, fewer with a small KV cache (glm: 16
+# per copy at TP 2), 16 on the API; uq: 64 per copy of the uq model's server, 16 on OpenRouter; a sampling method: the generate stage's
 # divided by its samples per query); WORKERS=N overrides both stages (sweeps, debugging).
 WORKERS_FLAG=(${WORKERS:+--workers "$WORKERS"})
 

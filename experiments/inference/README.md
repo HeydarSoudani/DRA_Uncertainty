@@ -139,13 +139,22 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
   1. on the agent's last GPU, shared, when the weights still fit with their usual headroom (1.2x the weights, for
      an agent at least 24 GB of KV cache): every copy then runs with `gpu_memory_utilization` 0.95 minus that
      memory of the GPU (qwen3_emb_4b alone: 0.82 on a 94 GB H100, 0.65 on a 40 GB A100);
-  2. on a GPU of its own when there are several and the weights fit on the others (also when the GPU size is
+  2. on a GPU of its own with the flat dense index when the index does not fit beside the agent in 1 but fits that
+     GPU, the agent is small (weights at most 20 GB, `RETRIEVER_GPU_AGENT_MAX_GB`: `oss_20b`, the 7-8B agents),
+     there are several GPUs and `agent_dp` is not set: the agent's copies on the other GPUs (e.g. `oss_20b` on the
+     61 GB TRQA wiki or 42 GB ragtime index with 2+ H100s). Measured 2026-12-06 (2 H100, vLLM 0.34, TRQA wiki2): a
+     fully loaded `oss_20b` copy sends about 3.5 searches/s; FAISS on 16 CPU threads serves 8.6/s whatever the
+     load, the index on a GPU 100-150/s; 128 queries took 11.1 min with 2 copies and FAISS on the CPU, 9.6 min with
+     1 copy and the retriever's GPU. A large agent (`glm`, `oss_120b`, Tongyi) keeps its GPUs: it is held back by
+     its KV cache and searches less (`glm` about 0.9/s);
+  3. as 1 without the index (FAISS on the CPU);
+  4. on a GPU of its own when there are several and the weights fit on the others (also when the GPU size is
      unknown);
-  3. on the agent's last GPU, shared, with at least 8 GB of KV cache per copy (e.g. a 60 GB model on one H100);
-  4. on the CPU otherwise (slow for a dense encoder).
+  5. on the agent's last GPU, shared, with at least 8 GB of KV cache per copy (e.g. a 60 GB model on one H100);
+  6. on the CPU otherwise (slow for a dense encoder).
 
   A model that does not fit the GPUs even with 8 GB of KV cache stops the run before its server starts (e.g.
-  `oss_120b` or `glm` on one or two 40 GB A100s). Step 3 prints a warning: its small KV cache may preempt the
+  `oss_120b` or `glm` on one or two 40 GB A100s). Step 5 prints a warning: its small KV cache may preempt the
   threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's:
   `AGENT_BACKEND=api scripts/run_dra_inference.sh` asks for one. A GPU that no server or retriever of the run uses
   gets a warning (it stays idle).
@@ -160,7 +169,9 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
   server uses (an API run, or a retriever GPU of its own), or on the GPU shared with the agent when the plan can keep
   room for them beside the agent's usual KV cache and the same agent copies (TP x DP) as without them (layout
   step 1: e.g. the 1 GB BrowseComp-Plus index beside `oss_20b`; not the 41 to 115 GB indexes of ragtime, TRQA and
-  the training datasets); both checked against the GPU's free memory once the servers run. Searched exactly in fp32.
+  the training datasets, which get a GPU of their own with a small agent: layout step 2); both checked against the
+  GPU's free memory once the servers run. Searched exactly in fp32. The 103 GB NeuCLIR news and 116 GB wiki_web
+  (training datasets) indexes fit no 94 GB GPU in fp32: FAISS on the CPU, which caps the searches of every layout.
   Otherwise it stays on the CPU (memory-mapped), searched with every CPU of the job but
   2 in an API run (every CPU on a job of 8 or fewer) and half of them beside a vLLM server (`faiss_threads`,
   `src/pipeline/resources.py`; recorded in the session's `faiss_threads`), set once on the one thread that runs
@@ -185,16 +196,31 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
 
 The layouts on Snellius (`plan_layout`, retriever `qwen3_emb_4b`):
 
-| GPUs | `oss_20b` | `oss_120b` | `glm` |
-|---|---|---|---|
-| 1 H100 (94 GB) | 1 copy, shared | 1 copy, shared (~14 GB KV) | 1 copy, shared (~17 GB KV) |
-| 2 H100 | 2 copies (TP 1), shared | 1 copy (TP 2), shared | 1 copy (TP 2), shared |
-| 4 H100 | 4 copies (TP 1), shared | 2 copies (TP 2), shared | 2 copies (TP 2), shared |
-| 4 A100 (40 GB) | 4 copies (TP 1), shared (~13 GB KV) | 1 copy (TP 4), shared | 1 copy (TP 4), shared |
+| GPUs | `oss_20b`, TRQA / ragtime | `oss_20b`, BrowseComp-Plus | `oss_20b`, NeuCLIR / wiki_web | `oss_120b` | `glm` |
+|---|---|---|---|---|---|
+| 1 H100 (94 GB) | 1 copy, shared | 1 copy, shared, index on GPU | 1 copy, shared | 1 copy, shared (~14 GB KV) | 1 copy, shared (~17 GB KV) |
+| 2 H100 | 1 copy + retriever GPU (index on it) | 2 copies, shared, index on GPU | 2 copies, shared | 1 copy (TP 2), shared | 1 copy (TP 2), shared |
+| 3 H100 | 2 copies + retriever GPU | 3 copies, shared, index on GPU | 3 copies, shared | 1 copy (TP 2) + retriever GPU | 1 copy (TP 2) + retriever GPU |
+| 4 H100 | 3 copies + retriever GPU | 4 copies, shared, index on GPU | 4 copies, shared | 2 copies (TP 2), shared | 2 copies (TP 2), shared |
+| 4 A100 (40 GB) | 4 copies (TP 1), shared (~13 GB KV) | 4 copies, shared | 4 copies, shared | 1 copy (TP 4), shared | 1 copy (TP 4), shared |
+
+"shared": the retriever on the agent's last GPU, FAISS on the CPU unless noted. `glm` on 2 H100 (TP 2, 0.82): 47 GB
+of KV cache per GPU (906k tokens, 2026-12-06); at `agent_tp: 1` one GPU per copy holds only 25 GB (0.9), and the
+copy is KV-bound (cache full, about 230 generated tok/s). Each H100 setup measured or derived from these runs:
+`oss_20b` 1 GPU shared (measured), 2 GPUs 1 copy + retriever GPU (measured), 3 and 4 GPUs 2 and 3 copies + retriever
+GPU (estimated); `glm` 2 GPUs TP 2 with 16 threads (measured), 4 GPUs 2 copies of TP 2 with 16 each (estimated).
 
 Auto threads: 32 per copy at 48 GB or more of KV cache per copy as planned, scaled down below it (at least 8; e.g.
-`oss_120b` or `glm` on one H100 at about 14 to 17 GB), 16 for an API agent (not measured yet) or an agent server
-this run did not start. On 1 H100 with `oss_20b`, 64 queries took 8.2 min with 32 threads and 6.8 min with 64 (2026-12-05); more threads add little, and the tail queries set the end.
+`oss_120b` on one H100 at about 14 GB), 16 for an API agent (not measured yet) or an agent server this run did not
+start. An agent whose long contexts fill the cache sooner has `kv_tokens_per_thread` in its server spec
+(`src/reasoner_component/vllm_server/registry.py`): its threads per copy are the KV cache in tokens, read from the
+server's log (`GPU KV cache size: ... tokens`), over that, between 8 and 32. Only `glm` has it (55k): 16 per copy at
+TP 2 (906k tokens), 9 at TP 1. Measured 2026-12-06 (2 H100, TP 2, 64 queries): 32 threads filled the cache (requests
+~47k tokens each, prefix hits 0.94 to 0.53, generation ~700 to ~130 tok/s), 16 threads took 22 min at ~450 tok/s
+with the cache under 78%. `oss_20b` on TRQA wiki2, vLLM 0.34, active time (2026-12-06): 1 H100, 32 threads, 64 queries
+7.4 min (812 tok/s); 2 H100, 1 copy + retriever GPU, 32 threads, 64 queries 4.8 min, 64 threads, 128 queries 9.6 min
+(~1200 tok/s: one copy saturates its GPU; 32 or 64 threads give the same time per query). The last third of a
+run has fewer than 8 queries left (the long ones set the end): more queries per run use the GPUs better.
 
 The stages:
 
