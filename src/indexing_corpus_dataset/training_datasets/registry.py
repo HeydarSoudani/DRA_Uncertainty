@@ -20,7 +20,7 @@ module per stage, imported when the stage runs:
 
 A new dataset is a package with these modules, listed in ``DATASETS`` and
 in ``layout.BUILT_DATASETS`` (its folders and corpus).  Its modules may
-call a shared package (``datasets/trqa`` for the TRQA datasets; not a
+call a shared package of this folder (``trqa_val/`` for the TRQA datasets; not a
 dataset itself), named in the source module's ``SHARED_PACKAGES``."""
 
 import importlib

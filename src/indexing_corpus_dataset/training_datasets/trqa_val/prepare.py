@@ -20,10 +20,10 @@ from indexing_corpus_dataset.shared.layout import (
 )
 from utils.io import iter_jsonl
 
-from ....shared.doc_lookup import CorpusLookup
-from ...pipeline.checks import answer_check, duplicate_check, no_gold_check, question_key
-from ...pipeline.funnel import Funnel
-from .trqa import require_corpus
+from ...shared.doc_lookup import CorpusLookup
+from ..pipeline.checks import answer_check, duplicate_check, no_gold_check, question_key
+from ..pipeline.funnel import Funnel
+from .files import require_corpus
 
 
 def _test_texts() -> set:

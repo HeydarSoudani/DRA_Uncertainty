@@ -327,7 +327,7 @@ The TRQA datasets are built from the validation files of TRQA's release as downl
 queries, intermediate info, qrels): trqa_wiki12_val merges wiki1 and wiki2, trqa_ecommerce_val takes ecommerce. A
 query becomes one row of `queries/{dataset}.jsonl` and its members (values and documents), `property` (the label) and
 `aggregation` one line of `annotations/{dataset}.jsonl`; the qrels are TRQA's. Both search trqa_test's corpus
-(`wiki_partial`, `ecommerce`). The shared code is `training_datasets/datasets/trqa/`; its `trqa.annotation_line`
+(`wiki_partial`, `ecommerce`). The shared code is `training_datasets/trqa_val/`; its `files.annotation_line`
 also writes trqa_test's annotations (`src/indexing_corpus_dataset/trqa_test/build_trqa_test.py`), so the gold beliefs
 of training and inference are made from the same lines (`trqa_gold.MemberGoldBeliefs`; the member beliefs are
 given, the writer adds the query's qualifiers to the property and the aggregate, `fact_gold.member_beliefs`). The members are named by

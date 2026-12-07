@@ -1,10 +1,10 @@
-"""trqa_wiki12_val's source (``datasets/trqa/source.py``)."""
+"""trqa_wiki12_val's source (``training_datasets/trqa_val/source.py``)."""
 
-from ..trqa import source as _trqa
+from ...trqa_val import source as _trqa
 
 DATASET = "trqa_wiki12_val"
 # The shared package whose code makes the records (``pipeline/prepare.source_code_hash``).
-SHARED_PACKAGES = ("trqa",)
+SHARED_PACKAGES = ("trqa_val",)
 
 
 def info() -> dict:

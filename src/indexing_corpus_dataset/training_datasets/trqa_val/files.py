@@ -10,8 +10,8 @@ import html
 from pathlib import Path
 from typing import Dict, Iterable, List
 
-from ....shared.doc_lookup import CorpusLookup
-from ...annotation import facts as annotation_facts
+from ...shared.doc_lookup import CorpusLookup
+from ..annotation import facts as annotation_facts
 
 
 def qrels_lines(path: Path) -> Dict[str, List[str]]:

@@ -40,8 +40,8 @@ from .stats import write_dropped, write_stats
 STAGE = "prepare"
 
 
-# The package folder and the modules besides ``datasets/{dataset}/`` that
-# make the records of a source (``source_code_hash``).
+# The package folder and the modules besides the dataset's package (and its
+# shared packages) that make the records of a source (``source_code_hash``).
 _PACKAGE = Path(__file__).resolve().parents[1]
 _SHARED_SOURCE_CODE = ("pipeline/source.py", "corpus/pages.py", "annotation/names.py", "annotation/rows.py")
 
@@ -51,16 +51,22 @@ def file_hash(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+def _package_dir(name: str) -> Path:
+    """The folder of package *name*: a dataset's (``datasets/{name}``) or
+    a shared package of this folder (``{name}``, e.g. ``trqa_val``)."""
+    return _PACKAGE / "datasets" / name if name in registry.DATASETS else _PACKAGE / name
+
+
 def source_code_hash(dataset: str) -> str:
     """The hash of the code that turns the source into records: the
     dataset's package and the shared modules it builds them with.  A
     change of any of them (a change of the annotation, the gold entries)
     rebuilds the raw file (``load_raw``); one of the package's other
     modules rebuilds it too, at no cost but the source read.  A package
-    that delegates to a shared one (the TRQA datasets to ``datasets/trqa``)
-    names it in its source module's ``SHARED_PACKAGES``."""
+    that delegates to a shared package of this folder (the TRQA datasets
+    to ``trqa_val/``) names it in its source module's ``SHARED_PACKAGES``."""
     packages = (dataset, *getattr(registry.source(dataset), "SHARED_PACKAGES", ()))
-    files = [f for name in packages for f in sorted((_PACKAGE / "datasets" / name).glob("*.py"))]
+    files = [f for name in packages for f in sorted(_package_dir(name).glob("*.py"))]
     files += [_PACKAGE / p for p in _SHARED_SOURCE_CODE]
     digest = hashlib.sha256()
     for path in files:

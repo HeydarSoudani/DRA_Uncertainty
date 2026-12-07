@@ -11,7 +11,7 @@ from indexing_corpus_dataset.shared.layout import trqa_raw_files
 from utils.io import iter_jsonl
 
 from . import VAL_SUBSETS
-from .trqa import docs_of, qrels_lines
+from .files import docs_of, qrels_lines
 
 SPLIT = "validation"
 

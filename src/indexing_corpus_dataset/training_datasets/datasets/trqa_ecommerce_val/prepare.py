@@ -1,3 +1,3 @@
-"""trqa_ecommerce_val: the checks of stage data_prepare (``datasets/trqa/prepare.py``)."""
+"""trqa_ecommerce_val: the checks of stage data_prepare (``training_datasets/trqa_val/prepare.py``)."""
 
-from ..trqa.prepare import run  # noqa: F401
+from ...trqa_val.prepare import run  # noqa: F401

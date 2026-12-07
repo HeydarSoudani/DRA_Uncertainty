@@ -76,7 +76,7 @@ a page without a fact on every fact); binary qrels.
 trqa_wiki12_val, trqa_ecommerce_val: the TRQA wiki1 + wiki2 (ecommerce)
 validation questions of DATA_ROOT/trqa_raw with their members from the
 intermediate info (as facts in the annotations file), TRQA's qrels and the
-split sft / rl / val (no LLM call; the shared code in ``datasets/trqa``);
+split sft / rl / val (no LLM call; the shared code in ``trqa_val/``);
 they search trqa_test's corpus.
 
 ``stats.json`` holds one section per stage (``prepare`` with the funnel of
@@ -101,9 +101,12 @@ Layout (each layer imports only the ones above it; nothing imports
                     API key check (also used by TRQA's gold beliefs)
     gold_passages/  the fact LLM (facts), the judge (judge), the gold
                     passages of every judged dataset (select); prompts/
-    datasets/       one package per dataset: source, prepare, relevance
-                    (+ its facts, tree or formalization, fact prompts);
-                    trqa/ the shared code of the TRQA datasets
+    trqa_val/       the shared code of the TRQA datasets: their source,
+                    prepare and relevance, and TRQA's files (files, also
+                    read by the trqa_test build)
+    datasets/       one package per registered dataset: source, prepare,
+                    relevance (+ its facts, tree or formalization, fact
+                    prompts)
 
 The TRQA gold beliefs of the belief model (made from the members of the
 annotation lines: trqa_test's at inference, the TRQA datasets' in

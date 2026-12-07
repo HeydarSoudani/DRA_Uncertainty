@@ -10,7 +10,7 @@ the folder of the training datasets:
     qrels/{dataset}.txt         TRQA's qrels rows, unchanged (the query ids
                                 of the collections do not collide)
     annotations/{dataset}.jsonl one line per question (``annotation/facts.py``,
-                                ``member_line``; ``trqa.annotation_line``):
+                                ``member_line``; ``files.annotation_line``):
                                 one fact per member of the intermediate
                                 info (its entity, documents and value), the property label and the
                                 aggregation
@@ -19,7 +19,7 @@ The rows and lines (``rows.member_row``) come from the intermediate info:
 the set with the members and their values and each member's documents
 (``entity_values[].passage_ids``), each member named by the page title (the
 first line) of its first document in trqa_test's corpus
-(``trqa.member_titles``, read by id with ``CorpusLookup``).  No judge: the
+(``files.member_titles``, read by id with ``CorpusLookup``).  No judge: the
 qrels are TRQA's.  No corpus and no index of its own: the dataset searches
 trqa_test's (``layout._CORPUS_OF``).  No LLM call: the gold belief texts are made
 by the belief model when it first needs them (stage teacher,
@@ -29,11 +29,11 @@ The split: ``pipeline/relevance.finish``.
 
 from typing import List
 
-from ....shared.doc_lookup import CorpusLookup
-from ...annotation import rows as annotation_rows
-from ...config import BuildConfig, DatasetPaths
-from ...pipeline.relevance import Built
-from .trqa import annotation_line, docs_of, member_titles, require_corpus
+from ...shared.doc_lookup import CorpusLookup
+from ..annotation import rows as annotation_rows
+from ..config import BuildConfig, DatasetPaths
+from ..pipeline.relevance import Built
+from .files import annotation_line, docs_of, member_titles, require_corpus
 
 FACTS = None
 JUDGE = False

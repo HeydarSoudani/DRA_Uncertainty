@@ -14,7 +14,7 @@ banked (the producer of a ``BankedBeliefSource`` over the gold bank,
 
 The annotation lines of trqa_test and of the training datasets are made
 the same way from TRQA's intermediate info
-(``training_datasets/datasets/trqa/trqa.annotation_line``): one fact per
+(``training_datasets/trqa_val/files.annotation_line``): one fact per
 member, named by the page title of its first document.  Each member is
 one fact, "the <property> of <member> is [___]" with its value, a list
 value with its items (``member_facts``; the annotation line keeps no

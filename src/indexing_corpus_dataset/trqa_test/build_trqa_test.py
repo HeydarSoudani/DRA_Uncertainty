@@ -8,7 +8,7 @@ files in the canonical layout, the subset as the split::
                                                       queries' order
 
 An annotation line is the one the TRQA training datasets write
-(``training_datasets/datasets/trqa/trqa.annotation_line``): one fact per
+(``training_datasets/trqa_val/files.annotation_line``): one fact per
 member of the query's intermediate info (entity, documents, value), the property label and
 the aggregation; a member is named by the page title of its first document
 in ``{out_dir}/corpus`` (``member_titles``).  A subset whose corpus is not
@@ -33,7 +33,7 @@ from indexing_corpus_dataset.shared.layout import (  # noqa: E402
 )
 from indexing_corpus_dataset.training_datasets.annotation import facts as annotation_facts  # noqa: E402
 from indexing_corpus_dataset.training_datasets.annotation.rows import member_row  # noqa: E402
-from indexing_corpus_dataset.training_datasets.datasets.trqa.trqa import (  # noqa: E402
+from indexing_corpus_dataset.training_datasets.trqa_val.files import (  # noqa: E402
     annotation_line, docs_of, member_titles, qrels_lines,
 )
 from utils.io import read_jsonl, write_jsonl  # noqa: E402
