@@ -27,6 +27,11 @@ from typing import Dict, Iterable, List, Tuple
 import numpy as np
 from tqdm import tqdm
 
+# The read buffer of a fetch (a seek, then one line).  Python's default is
+# the file system block size, 16 MiB on GPFS: every fetched row of ~2 KB
+# would read 16 MiB.
+_FETCH_BUFFER = 1 << 16
+
 # The string id at the start of a corpus line, read without parsing the line.
 _ID_RE = re.compile(rb'^\{\s*"id"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
@@ -115,7 +120,7 @@ class CorpusLookup:
             return {}
         self._load_index()
         found: Dict[str, str] = {}
-        with open(self.corpus_path, "rb") as f:
+        with open(self.corpus_path, "rb", buffering=_FETCH_BUFFER) as f:
             for doc_id in wanted:
                 h = np.uint64(_id_hash(doc_id))
                 i = int(np.searchsorted(self._hashes, h))
@@ -142,7 +147,7 @@ class CorpusLookup:
         their order; a row out of range raises IndexError."""
         offsets = self.row_offsets()
         out = []
-        with open(self.corpus_path, "rb") as f:
+        with open(self.corpus_path, "rb", buffering=_FETCH_BUFFER) as f:
             for i in row_idxs:
                 i = int(i)
                 if not 0 <= i < len(offsets):
