@@ -37,8 +37,10 @@ Stages (--stage):
                (comma-separated, in order; src/uncertainty_quantification,
                UQ_METHODS) over the finished trajectories without a file of
                their own, each in its folder uq/{run}/ (run: {method}/{model}_{backend}
-               for a method calling the LLM --uq-model on --uq-backend, {method} for one
-               calling none; the uq model's vLLM server, --uq-backend vllm, one for the stage; pipeline.uq_stage: document text from the
+               for a method calling the LLM --uq-model, {method} for one
+               calling none; the backend is the method's: api for a few calls
+               per query, vllm, one server for the stage, for many;
+               pipeline.uq_stage: document text from the
                corpus by id; no agent and no retrieval, except the sampling
                methods self_consistency, reasoning_consistency,
                rrr_consistency and r2c, which run the run's agent again
@@ -79,8 +81,7 @@ from uncertainty_quantification import UQ_METHODS, parse_methods
 from utils.paths import OUTPUT_ROOT
 
 from utils.models import (
-    AGENT_BACKENDS, DEFAULT_BELIEF_MODEL, DEFAULT_UQ_BACKEND, AGENT_MODEL_TO_LLM, AGENT_MODEL_ALIAS, UQ_BACKENDS,
-    UQ_MODEL_ROUTES, resolve_temperature, resolve_uq_model, uq_model_label,
+    AGENT_BACKENDS, DEFAULT_BELIEF_MODEL, AGENT_MODEL_TO_LLM, AGENT_MODEL_ALIAS, UQ_MODEL_ROUTES, resolve_temperature,
 )
 from pipeline import (
     STAGES,
@@ -122,21 +123,15 @@ def _resolve_args(args, extras):
         args.belief_source = cli_belief_source
 
     # ── The uq methods (--uq-method, comma-separated) and their LLM: --uq-model
-    # on --uq-backend maps to its full id (what the belief bank and run_config
-    # record); their label names the run's folder (uq/{method}/{model}_{backend}/)
-    # and run_config entry ──
+    # on each method's backend (uq_llm.method_route; the uq stage resolves it
+    # per method: its full id, and its label naming the run's folder
+    # uq/{method}/{model}_{backend}/ and run_config entry) ──
     if args.workers < 0:
         raise SystemExit(f"workers {args.workers}: must be 0 (auto) or more")
     try:
         args.uq_methods = parse_methods(args.uq_method)
     except ValueError as exc:
         raise SystemExit(str(exc))
-    try:
-        uq_llm = resolve_uq_model(args.uq_model, args.uq_backend)
-    except ValueError as exc:
-        raise SystemExit(f"--uq-model {args.uq_model} --uq-backend {args.uq_backend}: {exc}")
-    args.uq_model_name = uq_model_label(args.uq_model, args.uq_backend)
-    args.uq_model = uq_llm
 
     # ── Derive --llm-model from --agent-model ────────────────────────────-
     args.llm_model = AGENT_MODEL_TO_LLM[args.agent_model]
@@ -179,7 +174,7 @@ def main():
     # Threads and GPUs of the generate stage, set below when there are
     # queries to generate; nothing here touches torch or CUDA for the uq and
     # eval stages (the uq stage plans its own GPUs: the uq model's server
-    # with --uq-backend vllm, the sampling methods' retriever and agent
+    # for the methods on vllm, the sampling methods' retriever and agent
     # server, pipeline.resources).
     workers = 1
     stage_gpus = []
@@ -292,7 +287,7 @@ def parse_args():
     )
 
     # ── Stage ───────────────────────────────────────────────────────────────
-    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories without a file of their own (uq/{run}/{qid}.jsonl, and .md for a method writing a readable view; one folder per run: {method}/{model} or {method}; the documents' text is read from the corpus by id; no agent and no retrieval, except the sampling methods self_consistency, reasoning_consistency, rrr_consistency and r2c, which run the run's agent again from saved prefixes with the run's retriever, loaded on a GPU when one is visible), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
+    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories not saved by them yet (one folder per run, {method}/{model} or {method}: uq/{run}/queries.jsonl, one line per query appended as it ends; the belief model: uq/{run}/{qid}.jsonl and {qid}.md per query; the documents' text is read from the corpus by id; no agent and no retrieval, except the sampling methods self_consistency, reasoning_consistency, rrr_consistency and r2c, which run the run's agent again from saved prefixes with the run's retriever, loaded on a GPU when one is visible), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
     parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="Path to the YAML file holding the mostly-fixed pipeline variables. Any value in it can be overridden by passing the matching --flag on the CLI.")
     # ── Generation (the uq and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")
@@ -302,8 +297,7 @@ def parse_args():
     parser.add_argument("--agent-backend", type=str, default="vllm", choices=list(AGENT_BACKENDS), help="Where the agent runs: vllm (a local vLLM server on the job's GPUs, shared with the retriever; the token logprobs of every call saved in logprobs/) or api (OpenRouter, the same requests and sampling, hosts pinned; the job's GPU serves the retriever only: ask for one). Both for oss_20b, oss_120b and glm; api on an agent without an OpenRouter route stops (other agents run where they run). Part of the run folder's name ({agent}_{backend}_{model}): the uq and eval stages of a run need its value.")
     # ── Uncertainty quantification ─────────────────────────────────────────
     parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
-    parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(UQ_MODEL_ROUTES), help="The LLM of the uq methods that call one, on --uq-backend (their runs uq/{method}/{model}_{backend}/, one per model and backend; src/utils/models.py UQ_MODEL_ROUTES): qwen3.6_27b (vllm: Qwen/Qwen3.6-27B-FP8; api: openrouter/qwen/qwen3.6-27b, fp8 hosts), qwen3.5_9b (vllm: Qwen/Qwen3.5-9B; api: openrouter/qwen/qwen3.5-9b, bf16 hosts), qwen3.5_4b and the trained belief models (vllm only). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score; every baseline uses it too. p_true reads token logprobs: from the local server on vllm; on api from the host pinned in src/utils/models.py LOGPROB_OPENROUTER_PROVIDER (qwen3.6_27b -> Reka; qwen3.5_9b has none).")
-    parser.add_argument("--uq-backend", type=str, default=DEFAULT_UQ_BACKEND, choices=list(UQ_BACKENDS), help="Where the uq model runs, the same requests on both: vllm (one server for the uq stage on the job's GPUs, a copy per GPU; beside the run's agent server and retriever for the sampling methods of a vllm run, which then need 2 or more GPUs; token logprobs from it) or api (OpenRouter, hosts pinned by the code; no GPU, except for the sampling methods' retriever, tracer's and tracer_text's embedder and saup's distance model). A model without the route stops.")
+    parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(UQ_MODEL_ROUTES), help="The LLM of the uq methods that call one (their runs uq/{method}/{model}_{backend}/, one per model and backend; src/utils/models.py UQ_MODEL_ROUTES): qwen3.6_27b (vllm: Qwen/Qwen3.6-27B-FP8; api: openrouter/qwen/qwen3.6-27b, fp8 hosts), qwen3.5_9b (vllm: Qwen/Qwen3.5-9B; api: openrouter/qwen/qwen3.5-9b, bf16 hosts), qwen3.5_4b and the trained belief models (vllm only). The backend is the method's: vllm (one server for the stage on the job's GPUs, a copy per GPU) for belief_model and crg (many calls per query), api (OpenRouter, hosts pinned, no GPU) for the others (one or a few calls per query); the other one when the model has no such route (qwen3.5_4b, the trained models: vllm), and vllm for p_true when the model has no OpenRouter host returning token logprobs (src/utils/models.py LOGPROB_OPENROUTER_PROVIDER: qwen3.6_27b -> Reka; qwen3.5_9b has none). The inference config's hidden uq_backend (auto | vllm | api) puts every method on one backend, e.g. a short debug run of belief_model on api. The belief model uses the LLM for its three calls: belief init (banked under the LLM id), belief update and final score; every baseline uses it too.")
     parser.add_argument("--belief-source", type=str, default=GOLD_BELIEFS, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default gold.")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, each uq method's trajectories left without a file of its own. The evaluation still scores every finished query of the run (as with --query-ids-file).")
@@ -344,13 +338,16 @@ if __name__ == "__main__":
 #     │   └── {qid}.md          the same trajectory, human-readable, written live
 #     ├── uq/                   uq stage (pipeline.uq_stage), one folder per uq run
 #     │   ├── verbalized_confidence/           a method calling no LLM: uq/{method}/
-#     │   │   └── {qid}.jsonl   meta line + final line (the stated confidence)
-#     │   └── belief_model/{model}_{backend}/   a method calling --uq-model on --uq-backend:
-#     │       │                 uq/{method}/{model}_{backend}/ (e.g. qwen3.6_27b_api; runs
-#     │       │                 before 2026-12-05 are uq/{method}/{model}/, all api)
-#     │       ├── {qid}.jsonl   meta line + the method's step lines + final line
-#     │       │                 (utils.run_files.uq); written last: marks the query as done
-#     │       └── {qid}.md      the method's readable view, when it writes one
+#     │   │   └── queries.jsonl one line per query: meta, steps, final (the stated
+#     │   │                     confidence); appended as each query ends, compacted to
+#     │   │                     one line per query at the end (utils.run_files.uq)
+#     │   ├── p_true/{model}_{backend}/        a method calling --uq-model on its backend:
+#     │   │   │                 uq/{method}/{model}_{backend}/ (e.g. qwen3.6_27b_api)
+#     │   │   └── queries.jsonl the same, one line per query
+#     │   └── belief_model/{model}_{backend}/   the belief model: one file per query
+#     │       ├── {qid}.jsonl   meta line + one line per search iteration + final line;
+#     │       │                 written last: marks the query as done
+#     │       └── {qid}.md      the same belief, human-readable
 #     └── eval/                 the evaluation (evaluation.runner): generate scores the
 #         │                     generation's rows, uq its runs' rows, eval and all every row
 #         ├── metrics.md        one table: group | uq_method | metric | value | ci_low |
@@ -370,11 +367,12 @@ if __name__ == "__main__":
 #   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 64 --quiet
 #   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki1 --limit 64 --quiet
 
-#   Need LLM:   belief_model, p_true, verb_1s, hedging, dog, crg, sufficient_context (--uq-model; no GPU with --uq-backend api, GPUs for the uq model's server with --uq-backend vllm);
-#               self_consistency, reasoning_consistency, rrr_consistency, r2c        (rerun the agent: always a GPU for the retriever, + the agent's server on a vllm run: 2+ GPUs)
-#   No LLM:     verbalized_confidence, sp, perplexity, mte, self_certainty, rupa (CPU only);
-#               tracer, tracer_text (embedder), saup (RoBERTa distance model): 1 GPU
+#   The stage runs its methods in this order, whatever the --uq-method order (pipeline.uq_stage):
+#   CPU:        verbalized_confidence, sp, perplexity, mte, self_certainty, rupa, saup (RoBERTa distance model: a GPU when visible, else the CPU)
+#   API:        p_true, verb_1s, hedging, dog, sufficient_context (--uq-model on OpenRouter, no GPU)
+#   GPU:        tracer, tracer_text (embedder, 1 GPU), then belief_model, crg (--uq-model on one vLLM server, every GPU)
+#   Sampling:   self_consistency, reasoning_consistency, rrr_consistency, r2c (rerun the agent: always a GPU for the retriever, + the agent's server on a vllm run; their judge calls on OpenRouter)
 #   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset browsecomp_plus --limit 1
-#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 47 --quiet # p_true verb_1s hedging dog crg sufficient_context
+#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 47 --quiet
 
 #   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet

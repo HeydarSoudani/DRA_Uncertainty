@@ -19,17 +19,18 @@ covers how to run it, the uncertainty methods (the belief model in detail), how 
 ## Running
 
 On Slurm, edit `DATASET` / `SUBSET` / `RETRIEVER` / `AGENT_MODEL` / `STAGE` at the top of the wrapper and run it:
-outside a job it submits itself with the resources of `AGENT_BACKEND` (generate) or `UQ_BACKEND` and `UQ_METHOD`
-(uq) (inside a job, e.g. an interactive node, it
+outside a job it submits itself with the resources of `AGENT_BACKEND` (generate) or `UQ_METHOD` (uq: each method's
+backend, see [uq model backends](#uq-model-backends-vllm-and-api)) (inside a job, e.g. an interactive node, it
 runs in place on that job's resources):
 
 ```bash
 AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS H100s (default 4): agent server + retriever
 AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm and oss_120b want 2 or more
 AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 H100 (the retriever's) and its 16 CPUs
-STAGE=uq scripts/run_dra_inference.sh                    # no GPU (rome): UQ_BACKEND=api, UQ_METHOD=verbalized_confidence
-STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: a sampling method, tracer, tracer_text or saup on the API
-STAGE=uq UQ_BACKEND=vllm scripts/run_dra_inference.sh    # GPUS H100s (default 4): the uq model's server
+STAGE=uq scripts/run_dra_inference.sh                    # no GPU (rome): UQ_METHOD=verbalized_confidence
+STAGE=uq UQ_METHOD=rupa,saup,p_true,dog scripts/run_dra_inference.sh  # no GPU (rome): CPU and OpenRouter methods
+STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: tracer, tracer_text or a sampling method
+STAGE=uq UQ_METHOD=belief_model,crg scripts/run_dra_inference.sh  # GPUS H100s (default 4): the uq model's vLLM server
 STAGE=eval scripts/run_dra_inference.sh                  # no GPU (rome)
 ```
 
@@ -52,7 +53,6 @@ python experiments/inference/dra_inference.py \
 | `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |
 | `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
 | `--uq-model` | the LLM of the methods that call one, one of `UQ_MODEL_ROUTES` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default), the trained belief models; see [uq model backends](#uq-model-backends-vllm-and-api) |
-| `--uq-backend` | `api` (default) or `vllm`: where the uq model runs, OpenRouter or one vLLM server for the uq stage on the job's GPUs; the same requests on both; see [uq model backends](#uq-model-backends-vllm-and-api) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--agent-backend` | `vllm` (default) or `api`: where `oss_20b`, `oss_120b` and `glm` run, the local vLLM server or OpenRouter (`OPENROUTER_API_KEY`); see [Agent backends](#agent-backends-vllm-and-api). Part of the run folder's name (`{agent}_{backend}_{model}`): the uq and eval stages of an API run need `--agent-backend api` too. `api` on an agent without an OpenRouter route stops; other agents run where they run |
 | `--limit N` | each stage runs at most N queries |
@@ -276,10 +276,10 @@ One generation, many uq runs: a run is one method, with its LLM on its backend f
 (`{method}/{model}_{backend}`, e.g. `belief_model/qwen3.6_27b_api`; `{method}` otherwise, e.g. `verbalized_confidence`;
 the runs made before 2026-12-05 as `{method}/{model}`, all on the API, were renamed `{method}/{model}_api`). Each run has its own folder
 `uq/{run}/` and its own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another
-method, `--uq-model` or `--uq-backend` adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
+method, `--uq-model` or backend adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
 differ from that run's saved entry removes that run's files only (`uq/{run}/`), then saves the new settings, and runs
 every query again; copy them first to keep them. The evaluation reports every uq run of the run directory (see
-Evaluation). Every method calling the LLM runs on either backend (see [uq model backends](#uq-model-backends-vllm-and-api)).
+Evaluation). Every method calling the LLM runs on its own backend (see [uq model backends](#uq-model-backends-vllm-and-api)).
 
 ### vLLM server ports
 
@@ -295,8 +295,23 @@ another port is not reachable.
 
 ## uq model backends (vllm and api)
 
-`--uq-backend` sets where the uq model runs; `--uq-model` names only the model, and the code picks its route
-(`UQ_MODEL_ROUTES` and `resolve_uq_model` in `src/utils/models.py`). A model without the route asked for stops.
+`--uq-model` names only the model; each method picks its backend (`method_route` in
+`src/uncertainty_quantification/shared/uq_llm.py`, `UQMethod.uq_backend`), by its load:
+
+| methods | backend | resources |
+|---|---|---|
+| `verbalized_confidence`, `sp`, `perplexity`, `mte`, `self_certainty`, `rupa`, `saup` | none (no LLM) | CPU (`saup`'s distance model on a GPU when one is visible) |
+| `p_true`, `verb_1s`, `hedging`, `dog`, `sufficient_context` (one call per query) | `api` | none |
+| `tracer`, `tracer_text` | none (no LLM) | 1 GPU (the embedder) |
+| `belief_model` (calls per search iteration), `crg` (a tool conversation) | `vllm` | one server for the stage, a copy per GPU |
+| `self_consistency`, `reasoning_consistency`, `rrr_consistency`, `r2c` (their judge calls) | `api` | the run's retriever, and a `vllm` run's agent server |
+
+A method takes the other backend when the model has no such route (`qwen3.5_4b` and the trained models: `vllm`
+only), and `p_true` takes `vllm` when the model has no OpenRouter host returning token logprobs (`qwen3.5_9b`); the
+stage prints each method's route and why. The inference config's hidden `uq_backend` (`auto`, the default; `vllm` or
+`api`, also as `--uq-backend X`) puts every method on one backend, e.g. a short debug run of `belief_model` on `api`
+(`scripts/run_dra_inference_cpu.sh` does so); a model without that route stops. The routes are in
+`UQ_MODEL_ROUTES` and `resolve_uq_model` (`src/utils/models.py`):
 
 | `--uq-model` | `vllm` (local) | `api` (OpenRouter) | precision |
 |---|---|---|---|
@@ -316,23 +331,24 @@ runs the method again; a server this run did not start is recorded as `{"reused"
 `DRA_REUSE_VLLM=1`) or `{"external": true}` (`$UQ_VLLM_API_BASE`), its settings unknown. The context window is 131072 tokens on vLLM (65536 for the 4B models); a longer prompt is saved
 with a context-window error and no score, as on OpenRouter.
 
-GPUs (`plan_uq_gpus` in `src/pipeline/resources.py`). `api`: none, except for what a method loads itself (the sampling
-methods' retriever, tracer's and tracer_text's embedder, saup's distance model: 1 GPU). `vllm`: one server (the uq port, see
-[Ports](#vllm-server-ports)), laid out only for the methods with queries to run: started before the first of them,
-stopped after the last, so `--stage all` starts it once the generate stage released its GPUs; one copy per GPU (TP
-group) of the job. On a `vllm` run the sampling methods run after the other methods, under a second server of one
-copy beside the run's agent server:
+Order and GPUs (`run_uq` in `src/pipeline/uq_stage.py`, `plan_uq_gpus` in `src/pipeline/resources.py`). The stage
+runs its methods in phases, whatever the `--uq-method` order: the methods needing no GPU (no LLM, or the LLM on
+`api`), then `tracer` and `tracer_text` (their embedder on a GPU, nothing else on it), then the methods on `vllm` under
+one server (the uq port, see [Ports](#vllm-server-ports)) on every GPU, one copy per GPU (TP group), then the sampling
+methods. A phase's server is started only for its methods with queries to run and stopped after the last of them, so
+`--stage all` starts it once the generate stage released its GPUs. A method needing a GPU (`tracer`, `tracer_text`, a
+method on `vllm`) in a job without one stops the stage before any query runs. The sampling methods' LLM is on `api`;
+on a model with `vllm` only they run under a server of their own:
 
-| methods | layout |
+| sampling methods | layout |
 |---|---|
-| no method loading a model itself | the uq model on every GPU |
-| a sampling method on an `api` run, tracer, tracer_text or saup | the uq model on every GPU, each copy keeping free the largest memory a method of the group loads itself (a sampling method: the retriever's encoder and in-process rerankers, e.g. 20 GB for qwen3_emb_8b; tracer's and tracer_text's embedder 12 GB; saup's distance model 2 GB); those models on the last GPU |
-| a sampling method on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
+| on an `api` run | the uq model on every GPU, each copy keeping free the retriever's encoder and in-process rerankers (e.g. 20 GB for qwen3_emb_8b), those on the last GPU |
+| on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
 
-`scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_BACKEND`, `UQ_METHOD`, `GPUS`). Weights
+`scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_METHOD`, `UQ_MODEL`, `GPUS`). Weights
 come from `$DRA_MODELS_DIR/<org>--<model>/` when pre-staged there, else from the Hugging Face cache.
 `$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server, and the script requests
-GPUs as for `api`. A vLLM model's belief bank key names the weights its server loads (`{model}@{path}`), so a bank is read without
+no GPU for it. A vLLM model's belief bank key names the weights its server loads (`{model}@{path}`), so a bank is read without
 the server.
 
 ## Uncertainty quantification methods
@@ -344,13 +360,13 @@ answer is correct. Adding a method is a new package with its `method.py`, listed
 
 | `--uq-method` | Confidence | Calls | Tasks | Files |
 |---|---|---|---|---|
-| `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/{qid}.jsonl` |
+| `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/queries.jsonl` |
 | `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}_{backend}/{qid}.jsonl`, `.md` |
-| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) = the mean -logprob of the agent's tokens at the step (as RUPA's code), propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation (AUROC only: the confidence 1/(1+τ) is a ranking); needs the agent's logprobs (a `vllm` agent run) | none | QA | `uq/rupa/{qid}.jsonl` |
-| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; needs a GPU), and the uniform RMS; confidence 1/(1+U_agent), AUROC only; needs the agent's logprobs | none | QA | `uq/saup/{qid}.jsonl` |
-| `tracer` | TRACER (ported from sinatayebati/agent-tracer): per step max(U_i, Da, Do_agent), U_i TRACER's Eq. 7 (the mean -logprob of the step's content tokens), Da/Do from Qwen3-Embedding-4B (needs a GPU); default configuration, confidence = -risk (AUROC only); needs the agent's logprobs | none | QA | `uq/tracer/{qid}.jsonl` |
-| `tracer_text` | TRACER text-only as DoG App. K.4 (U = 0): default configuration, and DoG's grid picked by Brier out of fold in the evaluation (needs a GPU) | none | QA | `uq/tracer_text/{qid}.jsonl` |
-| `sp`, `perplexity`, `mte`, `self_certainty` | white-box baselines (arXiv 2611.35777 App. B.1) on the agent's tokens per step: sequence probability, perplexity, mean token entropy (top-20 renormalized), self-certainty (raw top-20); the last step (headline), mean and max over the trajectory; confidence -u, AUROC only; need the agent's logprobs | none | QA | `uq/{method}/{qid}.jsonl` |
+| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) = the mean -logprob of the agent's tokens at the step (as RUPA's code), propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation (AUROC only: the confidence 1/(1+τ) is a ranking); needs the agent's logprobs (a `vllm` agent run) | none | QA | `uq/rupa/queries.jsonl` |
+| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; a GPU when one is visible, else the CPU), and the uniform RMS; confidence 1/(1+U_agent), AUROC only; needs the agent's logprobs | none | QA | `uq/saup/queries.jsonl` |
+| `tracer` | TRACER (ported from sinatayebati/agent-tracer): per step max(U_i, Da, Do_agent), U_i TRACER's Eq. 7 (the mean -logprob of the step's content tokens), Da/Do from Qwen3-Embedding-4B (needs a GPU); default configuration, confidence = -risk (AUROC only); needs the agent's logprobs | none | QA | `uq/tracer/queries.jsonl` |
+| `tracer_text` | TRACER text-only as DoG App. K.4 (U = 0): default configuration, and DoG's grid picked by Brier out of fold in the evaluation (needs a GPU) | none | QA | `uq/tracer_text/queries.jsonl` |
+| `sp`, `perplexity`, `mte`, `self_certainty` | white-box baselines (arXiv 2611.35777 App. B.1) on the agent's tokens per step: sequence probability, perplexity, mean token entropy (top-20 renormalized), self-certainty (raw top-20); the last step (headline), mean and max over the trajectory; confidence -u, AUROC only; need the agent's logprobs | none | QA | `uq/{method}/queries.jsonl` |
 
 A method not for the dataset's task (`verbalized_confidence` on a report dataset) is skipped by the uq stage.
 
@@ -365,7 +381,7 @@ passage supports yet. All beliefs and belief
 calls are LLM calls on one backbone, the LLM of `--uq-model` (`uq_methods["belief_model/{model}_{backend}"].uq_model` in `run_config.json`, the full id): the belief init, the belief update
 (`src/uncertainty_quantification/methods/belief_model/update/updater.py`) and the final score.
 
-The backbone is chosen by `--uq-model` on `--uq-backend` (see [uq model backends](#uq-model-backends-vllm-and-api));
+The backbone is chosen by `--uq-model`, on `vllm` (see [uq model backends](#uq-model-backends-vllm-and-api));
 the models differ in size only (same prompts, temperature, token caps, passage cut, reasoning off), for the model size
 study. The OpenRouter models are pinned to the hosts of one precision (`BELIEF_OPENROUTER_PROVIDER` in
 `src/utils/models.py`, OpenRouter's `provider.quantizations`), so every call of a model runs the same weights;
@@ -710,7 +726,7 @@ src/utils/run_files/
 ├── generation.py    generation/{qid}.md
 ├── trajectory.py    trajectory/{qid}.jsonl, scan_queries (finished queries)
 ├── trajectory_logger.py  streamed trajectory lines, AGENT_META_KEYS and the step shaping both writers share
-├── uq.py            uq/{run}/{qid}.jsonl of every uq method: save/read/load, uq_runs, uq_done_queries
+├── uq.py            uq/{run}/queries.jsonl (belief model: {qid}.jsonl): save/append/read/load, uq_runs, uq_done_queries
 └── run_config.py    run_config.json as the stages read it
 
 src/evaluation/
@@ -773,8 +789,9 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 │   │                               iteration), then the meta line (counts, agent data, agent_generation)
 │   └── {qid}.md                    the same trajectory, human-readable, written live
 ├── uq/                             uq stage, one folder per uq run
-│   ├── verbalized_confidence/{qid}.jsonl          meta line + final line (the stated confidence)
-│   └── belief_model/{model}_{backend}/  one folder per --uq-model on --uq-backend
+│   ├── verbalized_confidence/queries.jsonl        one line per query: meta, steps, final (the stated confidence)
+│   ├── p_true/{model}_{backend}/queries.jsonl     one folder per --uq-model and backend, one line per query
+│   └── belief_model/{model}_{backend}/  the belief model: one file per query
 │       ├── {qid}.jsonl             meta line (beliefs) + one line per search iteration + final line
 │       └── {qid}.md                the same belief, human-readable
 └── eval/                           the evaluation, written by every stage
@@ -792,6 +809,9 @@ evaluation output, rebuilt by every evaluation and never read by inference or tr
 `summary.json` of earlier code.
 
 A query is generated when its `trajectory/{qid}.jsonl` ends with the meta line, which is written after every other
-file of the query; a uq run of it is done when `uq/{run}/{qid}.jsonl` exists with the method's schema (written last,
-atomically). The meta line's `agent_generation` is the generation as the agent returned it, the answer the uq stage reads; `generation/{qid}.md`
+file of the query; a uq run of it is done when it is saved with the method's schema: its line of `uq/{run}/queries.jsonl`
+(appended as the query ends; the last line of a query counts, an unfinished last line left by a killed job is skipped,
+and the stage rewrites the file with one line per query before and after a method runs), or for the belief model its
+`uq/{run}/{qid}.jsonl` (written last, atomically). Runs saved before 2026-12-07 (one file per query for every method)
+are read as they are by the evaluation; the next uq stage runs their queries again into `queries.jsonl`. The meta line's `agent_generation` is the generation as the agent returned it, the answer the uq stage reads; `generation/{qid}.md`
 has the References section the pipeline appends, with docid citations renumbered `[N]`.

@@ -5,7 +5,7 @@ of their calls, their final-line fields and their method class, as DoG
 
 * :class:`TrajectoryBaseline`: the method class they derive from: QA
   datasets, the documents' text read (the observations of τ), the LLM of
-  the calls (``call_llm``: ``--uq-model`` on ``--uq-backend``) and the
+  the calls (``call_llm``: ``--uq-model`` on the method's backend, ``uq_llm.method_route``) and the
   settings every baseline records (its prompts' hash among them).
 * :class:`BaselineInput`: one query's input, built the same way for every
   baseline (:func:`baseline_input`): the whole question, τ as DoG's code
@@ -86,12 +86,17 @@ def context_window_error(exc: BaseException) -> Optional[str]:
     return None
 
 
-def baseline_llm(model: str):
+_PRECISION_PIN = object()
+
+
+def baseline_llm(model: str, provider: Any = _PRECISION_PIN):
     """The generator of a baseline's calls on the uq model *model* (its full
-    id: the local server or OpenRouter, routed to its provider pin;
-    ``shared.uq_llm``); greedy, reasoning off."""
+    id: the local server or OpenRouter, routed to *provider*, by default its
+    precision pin; ``shared.uq_llm``); greedy, reasoning off."""
     from .uq_llm import precision_pin, uq_generator
-    return uq_generator(model, provider=precision_pin(model), temperature=TEMPERATURE)
+    if provider is _PRECISION_PIN:
+        provider = precision_pin(model)
+    return uq_generator(model, provider=provider, temperature=TEMPERATURE)
 
 
 def last_finish_reason(llm) -> Optional[str]:

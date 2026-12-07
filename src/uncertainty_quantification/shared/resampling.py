@@ -49,7 +49,7 @@ generate stage lays it out (``pipeline.resources.plan_gpus``: the retriever
 beside the agent, the dense index on a GPU when it fits, else FAISS on the
 CPU), and stops it after.
 
-Per-query file ``uq/{method}/{model}/{query_id}.jsonl``::
+Records of a query (its line of ``uq/{method}/{model}/queries.jsonl``, read back by ``utils.run_files.uq``)::
 
     line 1  {"record": "meta", "schema_version": 1, ..., "iterations": 23,
              "tokens": {...}, "agent_tokens": {...}, "uq_tokens": {...}}

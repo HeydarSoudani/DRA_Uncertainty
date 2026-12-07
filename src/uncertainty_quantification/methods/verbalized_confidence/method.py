@@ -6,7 +6,7 @@ The agents whose answer format asks for it (glm, oss) end their answer with
 the saved generation (``generation/{qid}.md``).  QA datasets only (a report
 states none).
 
-Per-query file ``uq/verbalized_confidence/{query_id}.jsonl``, schema_version 1::
+Records of a query (its line of ``uq/verbalized_confidence/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 1::
 
     line 1  {"record": "meta", "schema_version": 1, "query_id": "q1", "question": "..."}
     last    {"record": "final", "query_id": "q1", "confidence": 0.85, "stated": true}

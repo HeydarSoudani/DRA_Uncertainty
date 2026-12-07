@@ -51,6 +51,12 @@ class APIGenerator(BaseGenerator):
         self._client.set_extra_body(**fields)
         return self
 
+    def set_context_limit(self, limit: Any) -> "APIGenerator":
+        """Apply *limit* to every call (``LiteLLMClient.set_context_limit``);
+        returns the generator."""
+        self._client.set_context_limit(limit)
+        return self
+
     def disable_thinking(self) -> "APIGenerator":
         self._client.disable_thinking()
         return self

@@ -290,6 +290,9 @@ class LiteLLMClient:
         self.config: Dict[str, Any] = {**(config or {}), **kwargs}
         self.metadata = metadata or {}
         self.token_meter = TokenMeter()  # cumulative usage of every call
+        # A limit on prompt + output tokens applied before each request
+        # (``set_context_limit``); None: the provider's own.
+        self.context_limit: Optional[Any] = None
         # The finish reason of the last reply (``complete``, ``complete_tool_turn``),
         # None before any; one client per scorer, so it is the caller's own.
         self.last_finish_reason: Optional[str] = None
@@ -299,6 +302,15 @@ class LiteLLMClient:
     def set_extra_body(self, **fields: Any) -> "LiteLLMClient":
         """Merge *fields* into the ``extra_body`` sent with every call; returns the client."""
         self.config["extra_body"] = {**(self.config.get("extra_body") or {}), **fields}
+        return self
+
+    def set_context_limit(self, limit: Any) -> "LiteLLMClient":
+        """Apply *limit* to every request (an object with ``fit(messages,
+        max_tokens, tools) -> max_tokens``, e.g.
+        ``uncertainty_quantification.shared.uq_llm.ContextLimit``: a
+        prompt past it raises before the request is sent, the output cap is
+        lowered to what is left); returns the client."""
+        self.context_limit = limit
         return self
 
     def disable_thinking(self) -> "LiteLLMClient":
@@ -475,6 +487,9 @@ class LiteLLMClient:
         if "request_timeout" in request:
             request["timeout"] = request.pop("request_timeout")
         resolve_token_cap(request, overrides)
+        if self.context_limit is not None:
+            key = next((k for k in ("max_completion_tokens", "max_tokens") if request.get(k) is not None), "max_tokens")
+            request[key] = self.context_limit.fit(messages, request.get(key), request.get("tools"))
         # Claude rejects a request that sets both temperature and top_p.
         model = str(request["model"]).lower()
         if ("claude" in model or "anthropic" in model) and "temperature" in request:

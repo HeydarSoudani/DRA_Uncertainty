@@ -119,6 +119,9 @@ class BeliefModelUQ(UQMethod):
     description = ("a belief state over the query's beliefs, updated per search iteration, "
                    "then a final score of the answer (--uq-model, --belief-source)")
     reads_documents = True
+    #: Calls per search iteration (init, update, final score): the stage's server.
+    uq_backend = "vllm"
+    per_query_files = True
     schema_version = SCHEMA_VERSION
     eval_min_schema = EVAL_MIN_SCHEMA
     #: The rule-based score is the mean status probability of the final

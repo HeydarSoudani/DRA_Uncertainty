@@ -58,8 +58,8 @@ Where it departs from TRACER's code, and why:
   DoG's exact step cut is not public).  A trajectory without steps scores
   0 risk, as TRACER's ``calculate_tracer_score``.
 
-Per-query file ``uq/tracer_text/{query_id}.jsonl``, schema_version 1, and
-``uq/tracer/{query_id}.jsonl``, schema_version 2 (``tokens_scored``,
+Records of a query (its line of ``uq/tracer_text/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 1, and
+``uq/tracer/queries.jsonl``, schema_version 2 (``tokens_scored``,
 ``markup_tokens`` and ``dropped_calls`` in the meta line, ``u`` and
 ``tokens`` per step, ``u`` in the final line, its confidence
 ``-tracer_score``)::
@@ -105,6 +105,8 @@ class TracerTextUQ(UQMethod):
     tasks = ("qa",)
     uses_llm = False
     reads_documents = True
+    #: Its embedder (a 4B model on long step texts): too slow on a CPU.
+    needs_gpu = True
     schema_version = 1
     eval_min_schema = 1
     scores = (Score("TRACER text-only (default)", "tracer_text_default", "confidence", headline=True),)
@@ -116,26 +118,12 @@ class TracerTextUQ(UQMethod):
         super().__init__(ctx)
         self.embedder: Optional[Embedder] = None
 
-    @classmethod
-    def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
-                     options: Dict[str, Any]) -> None:
-        # Not torch's view: CUDA started now would keep every GPU before the
-        # stage's plan restricts them.
-        from pipeline.resources import count_gpus
-        if not count_gpus():
-            raise SystemExit(f"{cls.name} embeds with Qwen3-Embedding-4B on a GPU: none is visible")
-
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "embedder": EMBEDDER_NAME, "embedder_path": EMBEDDER_PATH,
                 "embed_dtype": EMBED_DTYPE, "embed_device": EMBED_DEVICE, "embed_max_chars": MAX_CHARS,
                 "embed_truncation": "left", "max_passage_tokens": self.max_passage_tokens(),
                 "default_config": vars(TracerConfig()), "history": {"text": TEXT_HISTORY, "tool": TOOL_HISTORY},
                 "message_content": "turn reasoning", "user_steps": False, "code": CODE, "u": self.u_source}
-
-    def local_gpu_gb(self) -> float:
-        """Its embedder's (``pipeline.resources.encoder_gpu_gb``)."""
-        from pipeline.resources import encoder_gpu_gb
-        return encoder_gpu_gb(EMBEDDER_NAME)
 
     def serve(self):
         import contextlib

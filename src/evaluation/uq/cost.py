@@ -1,8 +1,8 @@
 """The cost of a uq run: the tokens and LLM calls its method spent per query.
 
 Every uq run of a method calling an LLM.  Per query: ``tokens`` (the total
-tokens) and ``calls`` (the LLM calls) its method recorded in the meta line
-of ``uq/{run}/{qid}.jsonl`` (``tokens``: ``total_tokens``, ``num_calls``; the
+tokens) and ``calls`` (the LLM calls) its method recorded in the meta
+record of the query (``utils.run_files.uq``; ``tokens``: ``total_tokens``, ``num_calls``; the
 convention of ``uncertainty_quantification.UQOutput``).  A run whose files
 record no tokens (a method calling none, e.g. ``verbalized_confidence``) adds nothing.
 

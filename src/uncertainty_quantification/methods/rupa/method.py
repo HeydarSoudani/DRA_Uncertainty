@@ -61,7 +61,7 @@ recomputes are kept per query; the values are the port's, checked equal).
 
 Run: ``uq/rupa/``.
 
-Per-query file ``uq/rupa/{query_id}.jsonl``, schema_version 3::
+Records of a query (its line of ``uq/rupa/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
 
     line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
              "agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160, "dropped_calls": 0}

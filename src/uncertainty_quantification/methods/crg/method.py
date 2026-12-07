@@ -33,8 +33,8 @@ conversation (``trajectory``).
 
 Where it departs from CRG's code, and why:
 * The model is one backbone for every baseline (``--uq-model`` on
-  ``--uq-backend``: the local vLLM server, or OpenRouter with its provider
-  pin; ``shared.uq_llm``): every method is
+  its backend, ``shared.uq_llm.method_route``: the stage's local vLLM server,
+  CRG making several calls per query, or OpenRouter with its provider pin): every method is
   compared on the same model (CRG: Qwen3.8-27B-FP8, separate from the agent, as here).
 * Reasoning off and temperature 0, as for every baseline call.  CRG's
   construction conversation runs with reasoning "medium", top_p 0.95 and
@@ -54,7 +54,7 @@ Where it departs from CRG's code, and why:
   stage runs the query again, as for every method.
 * Output cap 16,000 tokens per call (CRG sets none).
 
-Per-query file ``uq/crg/{model}/{query_id}.jsonl``, schema_version 2::
+Records of a query (its line of ``uq/crg/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
 
     line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
              "responses": 12, "action_steps": 13, "trajectory_chars": 98234,
@@ -120,10 +120,22 @@ class CrgUQ(TrajectoryBaseline):
     description = ("the product of leaf-goal confidences of a success-claim tree an LLM builds with tools over the "
                    "trajectory and grounds in cited steps (Confidence Reasoning Graphs, King et al. 2026, ported "
                    "from its code)")
+    #: A tool conversation of several calls per query: the stage's server.
+    uq_backend = "vllm"
     schema_version = 2
     eval_min_schema = 2
     scores = (Score("CRG", "crg", "confidence", headline=True),)
     prompt_dir = _PROMPTS
+
+    def openrouter_provider(self) -> Optional[Dict[str, Any]]:
+        """The precision pin, with OpenRouter's ``require_parameters``: only
+        a host that takes every parameter of the request (the tools of the
+        construction, the JSON schema of the leaf estimates) serves it, so
+        the replies are constrained as on the local server (vLLM's tool
+        parser and guided decoding).  None on the local server."""
+        from ...shared.uq_llm import precision_pin
+        pin = precision_pin(self.call_llm())
+        return {**pin, "require_parameters": True} if pin else None
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "max_tokens": MAX_TOKENS, "max_steps": MAX_STEPS,
@@ -133,7 +145,7 @@ class CrgUQ(TrajectoryBaseline):
                 "domain_success_criteria": DOMAIN_CRITERIA, "code": "megagonlabs/crg_ce@7523d2b"}
 
     def new_scorer(self) -> "CrgScorer":
-        llm = baseline_llm(self.call_llm())
+        llm = baseline_llm(self.call_llm(), self.openrouter_provider())
         return CrgScorer(llm, self.max_passage_tokens())
 
 

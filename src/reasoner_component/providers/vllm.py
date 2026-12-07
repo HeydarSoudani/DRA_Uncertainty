@@ -29,6 +29,20 @@ _OPENAI_PARAMS = frozenset({
 })
 
 
+def _response_format(value: Any) -> Any:
+    """A Pydantic model class given as ``response_format`` turned into the
+    JSON schema format the server takes, exactly as LiteLLM sends it on the
+    API backend (``litellm.utils.type_to_response_format_param``: a strict
+    schema), so both backends constrain a reply alike; any other value as it
+    is.  The OpenAI SDK's ``create`` refuses a model class."""
+    from pydantic import BaseModel
+
+    if isinstance(value, type) and issubclass(value, BaseModel):
+        from litellm.utils import type_to_response_format_param
+        return type_to_response_format_param(value)
+    return value
+
+
 def _merge_extra_body(defaults: Optional[Dict[str, Any]], call: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The call's ``extra_body`` over the defaults'; ``chat_template_kwargs``
     merged key by key (a per-call one keeps ``disable_thinking``'s switch)."""
@@ -202,6 +216,8 @@ class VLLMGenerator(BaseGenerator):
             overrides["timeout"] = overrides.pop("request_timeout")
         merged = {**self._params, **overrides}
         merged.pop("metadata", None)  # LiteLLM cost-tracking tag: not a request field
+        if merged.get("response_format") is not None:
+            merged["response_format"] = _response_format(merged["response_format"])
         resolve_token_cap(merged, overrides)
         extra_body = _merge_extra_body(self._params.get("extra_body"), overrides.get("extra_body"))
         merged.pop("extra_body", None)

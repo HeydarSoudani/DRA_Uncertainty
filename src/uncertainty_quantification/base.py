@@ -8,8 +8,8 @@ the evaluation scores them.  A method is:
 
 * a :class:`UQMethod` subclass, registered by its ``name`` in
   ``uncertainty_quantification.UQ_METHODS``: its class attributes say what
-  it needs (an LLM, the documents' text, the agent's token logprobs, a GPU of the job for a model of
-  its own, the tasks it applies to), the
+  it needs (an LLM and the backend it runs on, the documents' text, the agent's token logprobs, a GPU
+  of the job for a model of its own, the tasks it applies to), the
   schema of its files and which fields of its final line are scores
   (:class:`Score`); an instance is built per stage from a
   :class:`UQContext` and gives the settings recorded in ``run_config.json``,
@@ -18,7 +18,9 @@ the evaluation scores them.  A method is:
 * a :class:`UQScorer` per worker thread (``new_scorer``), whose ``score``
   turns one saved query into a :class:`UQOutput`.
 
-The files: ``uq/{run}/{qid}.jsonl`` (``utils.run_files.uq``), *run* being
+The files (``utils.run_files.uq``): ``uq/{run}/queries.jsonl``, one line
+per query, or for a method saving per query (``per_query_files``: the
+belief model) ``uq/{run}/{qid}.jsonl`` and ``{qid}.md``; *run* being
 ``{method}/{model}`` for a method calling an LLM and ``{method}`` for one
 calling none (:meth:`UQMethod.run_name`).
 """
@@ -84,8 +86,9 @@ class UQContext:
         uq_model:       The LLM of the method's calls (its full id:
                         ``vllm/...`` on the stage's local server or
                         ``openrouter/...``), None for a method calling none.
-        uq_model_name:  Its label in the run, ``{--uq-model}_{--uq-backend}``
-                        (``utils.models.uq_model_label``; the run's folder).
+        uq_model_name:  Its label in the run, ``{--uq-model}_{backend}``
+                        (``utils.models.uq_model_label``; the run's folder;
+                        the backend: ``shared.uq_llm.method_route``).
         workers:        Queries run at once (``--workers``).
         verbose:        Print each query's output.
         options:        The method-specific CLI settings (e.g. the belief
@@ -116,8 +119,8 @@ class UQContext:
 
 @dataclass
 class UQOutput:
-    """One query's output: the lines of its file (``utils.run_files.uq``),
-    its readable view (None: none) and ``failed``: what failed for a reason
+    """One query's output: its records (``utils.run_files.uq``), its
+    readable view (None: none; only a method with ``per_query_files``) and ``failed``: what failed for a reason
     other than the method's own reply (an API error, an exception); the
     query is then not saved and the next uq stage runs it again.
 
@@ -154,6 +157,17 @@ class UQMethod(ABC):
     tasks: ClassVar[Tuple[str, ...]] = ("qa", "report")
     #: It calls an LLM (``--uq-model``): its runs are ``{method}/{model}``.
     uses_llm: ClassVar[bool] = True
+    #: Where that LLM runs (``shared.uq_llm.method_route``): ``api``
+    #: (OpenRouter, no GPU) for a few calls per query, ``vllm`` (the stage's
+    #: server on the job's GPUs) for many; the other one when the model has
+    #: no such route.
+    uq_backend: ClassVar[str] = "api"
+    #: It reads the uq model's token logprobs (an OpenRouter route needs a
+    #: host returning them, ``utils.models.LOGPROB_OPENROUTER_PROVIDER``).
+    reads_uq_logprobs: ClassVar[bool] = False
+    #: It loads a model of its own that needs a GPU of the job (an embedder):
+    #: the stage stops before any query runs when none is visible.
+    needs_gpu: ClassVar[bool] = False
     #: It reads the text of the documents the agent was shown (the corpus).
     reads_documents: ClassVar[bool] = False
     #: It runs the run's agent again: on a ``vllm`` run, the agent's server
@@ -163,7 +177,12 @@ class UQMethod(ABC):
     #: on vLLM; ``shared.agent_logprobs``): a run without them stops the
     #: stage before any query runs (``pipeline.run_plan``).
     needs_logprobs: ClassVar[bool] = False
-    #: The schema of its files; a file of another schema is run again.
+    #: Its output is saved one file per query (``uq/{run}/{qid}.jsonl``, and
+    #: ``{qid}.md`` for a readable view, ``UQOutput.md``), not as one line
+    #: per query of ``uq/{run}/queries.jsonl``: large step records read per
+    #: query (the belief model).
+    per_query_files: ClassVar[bool] = False
+    #: The schema of its output; a query saved with another schema is run again.
     schema_version: ClassVar[int] = 1
     #: The oldest schema the evaluation still reads.
     eval_min_schema: ClassVar[int] = 1
@@ -200,9 +219,10 @@ class UQMethod(ABC):
         and run every query again).  Subclasses extend it."""
         if not self.uses_llm:
             return {"method": self.name, "uq_model": None}
-        from .shared.uq_llm import backend_of, server_record
+        from .shared.uq_llm import backend_of, request_record, server_record
         llm = self.ctx.uq_model or ""
-        return {"method": self.name, "uq_model": llm, "uq_backend": backend_of(llm), "uq_server": server_record(llm)}
+        return {"method": self.name, "uq_model": llm, "uq_backend": backend_of(llm), "uq_server": server_record(llm),
+                "uq_request": request_record(llm)}
 
     def max_passage_tokens(self) -> Optional[int]:
         """The run's passage cut (its agent section): a method reading the
@@ -211,9 +231,10 @@ class UQMethod(ABC):
 
     def local_gpu_gb(self) -> float:
         """The GPU memory (GB) of the models it loads itself on a GPU of the
-        job (an embedder, the run's retriever): the uq model's server keeps
-        that much room for them (``pipeline.resources.plan_uq_gpus``); 0:
-        none (the default)."""
+        job while the uq model's server runs (a sampling method's retriever):
+        the server keeps that much room for them
+        (``pipeline.resources.plan_uq_gpus``); 0: none (the default; a method
+        with a model of its own and no LLM runs before the server starts)."""
         return 0.0
 
     def serve(self) -> ContextManager:

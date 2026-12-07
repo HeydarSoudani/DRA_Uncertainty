@@ -20,10 +20,13 @@ saved prefixes; the generation itself is never changed.
 (``uq_methods``; other saved settings remove the run's files and run every
 query again), the queries left, then :func:`run_uq_method`.
 
-Each query's output goes to ``uq/{run}/{qid}.jsonl``
-(``utils.run_files.save_uq_file``), its readable view, when the method
-writes one, to ``uq/{run}/{qid}.md``.  A query whose file exists with the
-method's schema is done: the stage resumes.  A query whose output failed for
+Each query's output is appended as one line to ``uq/{run}/queries.jsonl``
+(``utils.run_files.append_uq_query``) as soon as the query ends; a method
+saving per query (``UQMethod.per_query_files``: the belief model) writes
+``uq/{run}/{qid}.jsonl`` (``utils.run_files.save_uq_file``) and its readable
+view ``uq/{run}/{qid}.md``.  ``queries.jsonl`` is rewritten with one line
+per query before and after a method runs (``compact_uq_queries``).  A query
+saved with the method's schema is done: the stage resumes.  A query whose output failed for
 a reason other than the method's own reply (an API error, an exception) is
 not saved, so the next call runs it again; the stage lists these queries at
 its end.  Parallel threads take the queries from one queue, each thread
@@ -34,12 +37,17 @@ Ctrl-C or SIGTERM stops the method as the generate stage stops
 in flight end; one ending once a vLLM server of the stage is being stopped
 (SIGTERM stops them first), or after a second interrupt, is not saved.
 
-The uq model (``--uq-model`` on ``--uq-backend``): on ``vllm`` one server
-for the methods with queries to run (:func:`uq_server`; its GPUs:
-``pipeline.resources.plan_uq_gpus``), and one more, of one copy beside the
-run's agent server, for the sampling methods of a ``vllm`` run; none at
-``$UQ_VLLM_API_BASE`` (a server of your own); on ``api``, OpenRouter (no
-GPU).
+The uq model (``--uq-model``) runs on each method's backend
+(``uncertainty_quantification.shared.uq_llm.method_route``: ``api`` for a
+few calls per query, ``vllm`` for many).  The methods run in phases
+(:func:`method_phase`), whatever the ``--uq-method`` order: those needing no
+GPU (no LLM, or the LLM on OpenRouter), then those loading a model of their
+own on a GPU (TRACER's embedder; nothing else on the GPUs), then those on
+the ``vllm`` uq model, under one server on every GPU (:func:`uq_server`;
+its GPUs: ``pipeline.resources.plan_uq_gpus``), then the sampling methods
+(the run's agent again; a server of one copy beside the run's agent server
+when their LLM is on ``vllm``).  No server at ``$UQ_VLLM_API_BASE`` (a
+server of your own).
 """
 
 import contextlib
@@ -55,7 +63,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS
 from utils.io import atomic_write_text
 from utils.progress import WorkerBars
-from utils.run_files import save_uq_file, scan_queries, uq_dir, uq_done_queries
+from utils.run_files import append_uq_query, compact_uq_queries, save_uq_file, scan_queries, uq_dir, uq_done_queries
 from utils.run_files.run_config import read_run_config
 
 from .run_config import set_uq_config, uq_config_diffs
@@ -100,55 +108,73 @@ class MethodWork:
     stale: Set[str]
 
 
+#: The phases of the stage (:func:`method_phase`), run in this order.
+PHASES = ("no GPU", "own GPU model", "vllm uq model", "sampling")
+
+
+def method_phase(cls, route) -> int:
+    """The phase of the method class *cls* with its LLM's *route*
+    (``uq_llm.method_route``): 0 needs no GPU (no LLM, or the LLM on
+    OpenRouter), 1 loads a model of its own on a GPU (``needs_gpu``), 2 calls
+    the uq model on the stage's vLLM server, 3 runs the run's agent again
+    (``runs_agent``)."""
+    if cls.runs_agent:
+        return 3
+    if route is not None and route.backend == "vllm":
+        return 2
+    return 1 if cls.needs_gpu else 0
+
+
 def run_uq(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
-    """Run every method of ``kwargs["uq_methods"]`` (in order) over the
-    run's finished trajectories without a file of their own; the other uq
-    runs of the run directory are left as they are.  A method that does not
-    apply to the dataset's task is skipped.
+    """Run every method of ``kwargs["uq_methods"]`` over the run's finished
+    trajectories without a file of their own, phase by phase
+    (:func:`method_phase`; the ``--uq-method`` order within a phase); the
+    other uq runs of the run directory are left as they are.  A method that
+    does not apply to the dataset's task is skipped.
 
     Each method's work (:func:`method_work`) is settled first; the uq
-    model's server is laid out for the methods with queries to run only.
-    The sampling methods of a ``vllm`` run (the run's agent server beside
-    the uq model, which keeps one copy) run under a server of their own,
-    after the other methods, which run under the full-GPU layout (no
-    method reuses a sampling method's files)."""
+    model's server is started for the methods on ``vllm`` with queries to
+    run only.  The sampling methods run last, under a server of their own
+    when their LLM is on ``vllm`` (one copy beside a ``vllm`` run's agent
+    server); no method reuses a sampling method's files."""
     from uncertainty_quantification import UQContext, method_class
-    from uncertainty_quantification.shared.uq_llm import is_local
+    from uncertainty_quantification.shared.uq_llm import method_route
 
     run_dir = Path(plan.run_dir)
     saved = read_run_config(run_dir)
     task = DATASET_SPECS[plan.dataset].task
-    uq_model = kwargs["uq_model"]
-    if uq_model and is_local(uq_model):
-        # Before any settings are read: they record a server not started here.
-        _note_running_server(uq_model)
     finished = scan_queries(run_dir)[0]
-    works = []
+    works, noted = [], set()
     for name in kwargs["uq_methods"]:
         cls = method_class(name)
         if task not in cls.tasks:
             print(f"\n[UQ] {name}: not for {task} datasets ({plan.dataset}); skipped")
             continue
+        route = method_route(cls, kwargs["uq_model"], kwargs["uq_backend"])
+        if route is not None:
+            print(f"[UQ] {name}: {route.model} ({route.backend}"
+                  + (f", not {cls.uq_backend}: {route.why}" if route.why else "") + ")")
+            if route.backend == "vllm" and route.model not in noted:
+                # Before any settings are read: they record a server not started here.
+                _note_running_server(route.model)
+                noted.add(route.model)
         method = cls(UQContext(
             dataset=plan.dataset, split=plan.split, run_dir=run_dir, run_config=saved, qrels=plan.qrels,
             corpus_path=kwargs["corpus_path"], data_path=kwargs.get("data_path"),
-            uq_model=uq_model if cls.uses_llm else None,
-            uq_model_name=kwargs["uq_model_name"] if cls.uses_llm else None,
+            uq_model=route.model if route else None, uq_model_name=route.label if route else None,
             verbose=verbose, options=uq_options(kwargs), index_dir=kwargs.get("index_dir"),
         ))
-        works.append(method_work(plan, method, finished))
-    for work in works:
+        works.append((method_phase(cls, route), method_work(plan, method, finished)))
+    for _phase, work in works:
         if not work.todo:
             _record_settings(run_dir, work)
             print(f"[UQ] {work.run}: no finished trajectory without a file")
     agent_vllm = (saved.get("agent") or {}).get("backend") == "vllm"
-    pending = [w for w in works if w.todo]
-    groups = ([w for w in pending if not (w.method.runs_agent and agent_vllm)],
-              [w for w in pending if w.method.runs_agent and agent_vllm])
-    for group, agent_server in zip(groups, (False, True)):
+    for phase in range(len(PHASES)):
+        group = [w for p, w in works if p == phase and w.todo]
         if not group:
             continue
-        with uq_server(uq_model, [w.method for w in group], agent_server) as gpus:
+        with uq_server([w.method for w in group], agent_server=phase == 3 and agent_vllm) as gpus:
             for work in group:
                 work.method.ctx.gpu_ids = gpus.method_gpus if gpus is not None else None
                 _run_method(plan, work, saved, kwargs["uq_workers"], gpus.dp if gpus is not None else 0,
@@ -192,20 +218,25 @@ def _note_running_server(uq_model: str) -> None:
 
 
 @contextlib.contextmanager
-def uq_server(uq_model: Optional[str], methods: List[Any], agent_server: bool) -> Iterator[Optional[Any]]:
-    """The uq model's local server (a ``vllm/`` *uq_model*) for *methods*
-    (those with queries to run) when one of them calls it, laid out on the
-    job's GPUs (``pipeline.resources.plan_uq_gpus``: room, or GPUs of their
-    own, for what the methods load themselves; *agent_server*: the run's
-    agent server beside it); yields that plan, None without a server (an
-    API uq model, or no method calling it).  Stopped at the end, its GPUs
-    checked free.  At ``$UQ_VLLM_API_BASE`` no server is started: yields a
-    plan of one copy on no GPU of the job."""
+def uq_server(methods: List[Any], agent_server: bool) -> Iterator[Optional[Any]]:
+    """The uq model's local server for *methods* (one phase's, with queries
+    to run) when one of them calls it on ``vllm`` (every method has the same
+    ``--uq-model``), laid out on the job's GPUs
+    (``pipeline.resources.plan_uq_gpus``: room, or GPUs of their own, for
+    what the methods load themselves; *agent_server*: the run's agent server
+    beside it); yields that plan, None without a server (no method calling
+    the ``vllm`` uq model).  Stopped at the end, its GPUs checked free.  At
+    ``$UQ_VLLM_API_BASE`` no server is started: yields a plan of one copy on
+    no GPU of the job."""
     from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, is_local, local_api_base
 
-    if not (uq_model and is_local(uq_model) and any(m.uses_llm for m in methods)):
+    local = {m.ctx.uq_model for m in methods if m.ctx.uq_model and is_local(m.ctx.uq_model)}
+    if not local:
         yield None
         return
+    if len(local) > 1:
+        raise ValueError(f"one uq model per stage, got {sorted(local)}")
+    uq_model = local.pop()
     from .resources import UQGpuPlan, serve_uq_model
 
     if external_server():
@@ -221,7 +252,7 @@ def uq_server(uq_model: Optional[str], methods: List[Any], agent_server: bool) -
 def method_work(plan: RunPlan, method, finished: Set[str]) -> MethodWork:
     """*method*'s work in the run (:class:`MethodWork`): its settings against
     the saved ones, and the queries of the run (*finished*: those with a
-    finished trajectory) without a file of its schema."""
+    finished trajectory) not saved with its schema."""
     run_dir = Path(plan.run_dir)
     run = method.run_name(method.ctx.uq_model_name)
     section = method.settings()
@@ -248,9 +279,17 @@ def _record_settings(run_dir: Path, work: MethodWork) -> None:
 
 
 def uq_run_names(kwargs: dict) -> List[str]:
-    """The uq runs of ``kwargs["uq_methods"]`` (``UQMethod.run_name``)."""
+    """The uq runs of ``kwargs["uq_methods"]`` (``UQMethod.run_name``, the
+    label of each method's route, ``uq_llm.method_route``)."""
     from uncertainty_quantification import method_class
-    return [method_class(n).run_name(kwargs["uq_model_name"]) for n in kwargs["uq_methods"]]
+    from uncertainty_quantification.shared.uq_llm import method_route
+
+    names = []
+    for name in kwargs["uq_methods"]:
+        cls = method_class(name)
+        route = method_route(cls, kwargs["uq_model"], kwargs["uq_backend"])
+        names.append(cls.run_name(route.label if route else None))
+    return names
 
 
 def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers: int, copies: int,
@@ -266,9 +305,9 @@ def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers:
     with method.serve():
         _record_settings(run_dir, work)
         if work.done:
-            print(f"[UQ] {run}: found {len(work.done)} queries with a file: skipping them")
+            print(f"[UQ] {run}: found {len(work.done)} queries saved: skipping them")
         if work.stale:
-            print(f"[UQ] {run}: {len(work.stale)} files of an older schema: running those queries again")
+            print(f"[UQ] {run}: {len(work.stale)} queries saved with an older schema: running them again")
         method.ctx.workers = resolve_uq_workers(workers, copies, method)
         method.prepare()
         print(f"\n[UQ] Running {run} on {len(work.todo)} queries, saving to {uq_dir(run_dir, run)}/...")
@@ -283,7 +322,8 @@ def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers:
 def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever_name: str,
                   agent_model: str, stopping: Tuple[Optional[threading.Event], ...] = ()) -> int:
     """Run *method* over the saved runs of *qids* and save each query's
-    files; returns the number of queries saved.
+    output as it ends (``append_uq_query``, or ``save_uq_file`` for a method
+    with ``per_query_files``); returns the number of queries saved.
 
     Args:
         run_dir: The run directory (its ``trajectory/`` and ``generation/``).
@@ -291,7 +331,7 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
         method: The ``UQMethod`` (prepared); one scorer per worker thread,
             built here before the threads start (only the first prints its
             settings).
-        qids: The finished queries without a file.
+        qids: The finished queries not saved with the method's schema.
         retriever_name: The run's retriever (``corpus_doc``).
         agent_model: The run's agent (``shared.NO_TURN_AGENTS``).
         stopping: The ``stopping`` events of the vLLM servers the method
@@ -304,6 +344,11 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
     run_dir = Path(run_dir)
     out_dir = uq_dir(run_dir, run)
     out_dir.mkdir(parents=True, exist_ok=True)
+    per_query = method.per_query_files
+    if not per_query:
+        # One line per query before appending (a stale query's line is
+        # replaced by its new one at the end).
+        compact_uq_queries(run_dir, run)
     docs_of: Optional[Callable[[List[str]], List[Dict[str, Any]]]] = None
     if method.reads_documents:
         from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
@@ -338,6 +383,11 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
         if out.failed:
             logger.warning("%s of %s not saved (%s failed); the next uq stage runs it again", run, qid, out.failed)
             return out.failed
+        if not per_query:
+            if out.md is not None:
+                raise ValueError(f"{method.name} returned a readable view: only a method with per_query_files writes one")
+            append_uq_query(run_dir, run, qid, saved.question, method.schema_version, out.meta, out.steps, out.final)
+            return None
         # The .jsonl last: it marks the query as done.
         if out.md is not None:
             atomic_write_text(out_dir / f"{qid}.md", out.md)
@@ -370,6 +420,8 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
         run_query_threads(workers, run_worker, todo, flags, name="uq")
     finally:
         bars.close()
+        if not per_query:
+            compact_uq_queries(run_dir, run)
     if not_saved:
         shown = sorted(not_saved)[:20]
         print(f"[UQ] {run}: {len(not_saved)} queries not saved (run again by the next uq stage): "

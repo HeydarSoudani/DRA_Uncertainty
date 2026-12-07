@@ -33,7 +33,7 @@ BASELINE_UQ_METHODS = ("verbalized_confidence",)
 
 def belief_uq_run(model: str) -> str:
     """The uq run of the belief model on *model* (a uq model label,
-    ``{--uq-model}_{--uq-backend}``):
+    ``{--uq-model}_{backend}``):
     its folder under the run's ``uq/``, its key in ``run_config.json``'s
     ``uq_methods`` and its ``uq_method`` in ``eval/metrics.md``."""
     from uncertainty_quantification import method_class
@@ -81,8 +81,9 @@ def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: 
     of *dataset* with *agent_model*'s run.  The uq stage runs
     ``--uq-method belief_model,verbalized_confidence`` (:data:`UQ_METHOD`
     and :data:`BASELINE_UQ_METHODS`), the belief model on *uq_model* (a
-    label: ``--uq-model`` and ``--uq-backend`` of
-    ``utils.models.split_uq_model_label``), with ``--belief-source {belief_source}`` when given, so
+    label: ``--uq-model`` and the backend of
+    ``utils.models.split_uq_model_label``, passed as dra_inference's hidden
+    ``uq_backend`` override, so every method of the call runs there), with ``--belief-source {belief_source}`` when given, so
     the inference config's ``belief_source`` does not decide it.  The
     generate stage takes the ``generate`` settings, the uq stage the
     ``uq_stage`` ones.  *query_ids*: only these queries (``--query-ids-file``,

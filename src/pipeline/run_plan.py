@@ -33,6 +33,27 @@ def uq_options(kwargs: dict) -> dict:
     return {k: kwargs.get(k) for k in UQ_OPTION_KEYS}
 
 
+def _check_uq_gpus(classes, routes) -> None:
+    """Stop before any query runs when a uq method needs a GPU of the job
+    and none is visible: one loading a model of its own
+    (``UQMethod.needs_gpu``) or calling its LLM on the stage's vLLM server
+    (*routes*: ``uq_llm.method_route`` by method; none at
+    ``$UQ_VLLM_API_BASE``).  The sampling methods check theirs in their
+    ``serve``."""
+    from uncertainty_quantification.shared.uq_llm import external_server
+
+    from .resources import count_gpus
+
+    need = [cls.name for cls in classes if cls.needs_gpu]
+    need += [cls.name for cls in classes if routes[cls.name] is not None and routes[cls.name].backend == "vllm"
+             and not cls.runs_agent and not external_server()]
+    # Not torch's view: CUDA started now would keep every GPU before the
+    # stage's plan restricts them.
+    if need and not count_gpus():
+        raise SystemExit(f"{', '.join(need)}: a GPU of the job is needed (an embedder, or the uq model's vLLM server), "
+                         "none is visible (run the uq stage in a GPU job: scripts/run_dra_inference.sh)")
+
+
 def _check_logprobs(run_dir: str, run_config: dict, methods, task: str) -> None:
     """Stop when a method reading the agent's token logprobs
     (``UQMethod.needs_logprobs``) is asked of a run whose agent saved none
@@ -173,15 +194,19 @@ def prepare_run(data_path: str, output_path: str, agent_model: str, subset: Opti
     stage = kwargs["stage"]
     if stage in QUANTIFIES:
         # Each method's inputs, before any query runs: the corpus for a
-        # method that reads the documents, then the method's own checks.
+        # method that reads the documents, its LLM's route, the method's own
+        # checks, then the GPUs the methods need.
         from uncertainty_quantification import method_class
-        classes = [method_class(name) for name in kwargs["uq_methods"]]
+        from uncertainty_quantification.shared.uq_llm import method_route
+        task = DATASET_SPECS[dataset].task
+        classes = [cls for cls in (method_class(name) for name in kwargs["uq_methods"]) if task in cls.tasks]
         if any(cls.reads_documents for cls in classes):
             check_search_inputs(dataset, file_data_set, kwargs["corpus_path"])
+        routes = {cls.name: method_route(cls, kwargs["uq_model"], kwargs["uq_backend"]) for cls in classes}
         for cls in classes:
-            if DATASET_SPECS[dataset].task in cls.tasks:
-                cls.check_inputs(dataset, file_data_set, data_path, kwargs["uq_model"] if cls.uses_llm else None,
-                                 uq_options(kwargs))
+            route = routes[cls.name]
+            cls.check_inputs(dataset, file_data_set, data_path, route.model if route else None, uq_options(kwargs))
+        _check_uq_gpus(classes, routes)
 
     # ==================== Resume: skip already-generated queries ====================
     # Named and recorded by the CLI --agent-model name (oss_20b, not oss).

@@ -48,7 +48,7 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
 }
 
 
-# CLI --uq-model value + --uq-backend → the LLM of the uq methods' calls (the
+# CLI --uq-model value + the method's backend (choose_uq_backend) → the LLM of the uq methods' calls (the
 # belief model: belief init, belief update, final score; every baseline); the
 # models differ in size (the belief model size study), all run with the same
 # prompts and settings.  The full id is what the belief bank and run_config.json
@@ -77,9 +77,12 @@ def trained_belief_checkpoint(student: str, run: str) -> Path:
     return BELIEF_TRAINING_ROOT / student / run / "final"
 
 
-#: ``--uq-backend`` values: where the uq model runs (``resolve_uq_model``).
+#: Where the uq model runs (``resolve_uq_model``): each method's own
+#: (``UQMethod.uq_backend``, :func:`choose_uq_backend`), or every method's
+#: with the inference config's hidden ``uq_backend`` override.
 UQ_BACKENDS = ("vllm", "api")
-DEFAULT_UQ_BACKEND = "api"
+#: The values of that override: ``auto`` = each method's own.
+UQ_BACKEND_CHOICES = ("auto",) + UQ_BACKENDS
 
 #: Each uq model's routes, by backend.  The local weights are those of its
 #: OpenRouter hosts' precision (BELIEF_OPENROUTER_PROVIDER): qwen3.5-9b bf16;
@@ -98,7 +101,8 @@ if _remote_students:
 
 def resolve_uq_model(name: str, backend: str) -> str:
     """The full id of the uq model *name* (``--uq-model``) on *backend*
-    (``--uq-backend``): ``vllm/<weights>`` or ``openrouter/<slug>``.  A
+    (:func:`choose_uq_backend`, or the ``uq_backend`` override):
+    ``vllm/<weights>`` or ``openrouter/<slug>``.  A
     model without that route raises ValueError (never moved to the other
     backend silently)."""
     if backend not in UQ_BACKENDS:
@@ -108,8 +112,45 @@ def resolve_uq_model(name: str, backend: str) -> str:
         raise ValueError(f"uq model {name!r}: one of {', '.join(UQ_MODEL_ROUTES)}")
     if backend not in routes:
         raise ValueError(f"uq model {name!r} runs on {' or '.join(routes)} only, not {backend} "
-                         f"(--uq-backend {next(iter(routes))})")
+                         f"(uq_backend: {next(iter(routes))})")
     return routes[backend]
+
+
+def choose_uq_backend(name: str, preferred: str, *, logprobs: bool = False) -> Tuple[str, Optional[str]]:
+    """The backend of the uq model *name* for a method that runs on
+    *preferred* (``UQMethod.uq_backend``), and why another one when it is
+    not *preferred* (None: it is): *preferred* when *name* has that route,
+    else its other route.  *logprobs*: the method reads the uq model's token
+    logprobs, which an OpenRouter route returns only from a host of
+    :data:`LOGPROB_OPENROUTER_PROVIDER`.  Raises ValueError when *name* has
+    no usable route."""
+    routes = UQ_MODEL_ROUTES.get(name)
+    if routes is None:
+        raise ValueError(f"uq model {name!r}: one of {', '.join(UQ_MODEL_ROUTES)}")
+
+    def unusable(backend: str) -> Optional[str]:
+        if backend not in routes:
+            return f"{name} has no {backend} route"
+        if backend == "api" and logprobs and routes["api"] not in LOGPROB_OPENROUTER_PROVIDER:
+            return f"{name} has no OpenRouter host returning token logprobs"
+        return None
+
+    why = unusable(preferred)
+    if why is None:
+        return preferred, None
+    other = next(b for b in UQ_BACKENDS if b != preferred)
+    if unusable(other) is not None:
+        raise ValueError(f"{why}, and {unusable(other)}")
+    return other, why
+
+
+def uq_local_route(model: str) -> Optional[str]:
+    """The ``vllm/`` route of the uq model whose route is *model* (a full
+    id, e.g. the OpenRouter one), None when it has none."""
+    for routes in UQ_MODEL_ROUTES.values():
+        if model in routes.values():
+            return routes.get("vllm")
+    return None
 
 
 def uq_model_label(name: str, backend: str) -> str:

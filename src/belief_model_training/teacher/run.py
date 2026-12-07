@@ -3,7 +3,7 @@
 Per agent (``shared.agent_models``, or the one given),
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
 --uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
-``shared.teacher_backend`` or --teacher-backend) on the ``sft`` or ``val``
+``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft`` or ``val``
 split: the teacher belief model over the saved trajectories (the uq run
 ``belief_model/{teacher}``, ``uq/belief_model/{teacher}/`` of the run;
 *teacher*: its label ``{name}_{backend}``, ``TrainingConfig.teacher``), the

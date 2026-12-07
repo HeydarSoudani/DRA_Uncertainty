@@ -56,7 +56,7 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
     try:
         resolve_uq_model(belief_model, backend)
     except ValueError as exc:
-        raise SystemExit(f"--belief-model {belief_model} on --uq-backend {backend}: {exc}")
+        raise SystemExit(f"--belief-model {belief_model} on uq_stage.eval_backend {backend}: {exc}")
     label = uq_model_label(belief_model, backend)
     if belief_model in TRAINED_BELIEF_RUNS:
         checkpoint = trained_belief_checkpoint(*TRAINED_BELIEF_RUNS[belief_model])

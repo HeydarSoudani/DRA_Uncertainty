@@ -13,9 +13,9 @@ GPUs are named by their real ids (``CUDA_VISIBLE_DEVICES`` / ``nvidia-smi
 ones: with ``CUDA_VISIBLE_DEVICES=2,3`` the first GPU is ``"2"``.
 
 The uq stage's GPUs (:func:`plan_uq_gpus`): the uq model's server
-(``--uq-backend vllm``), one per stage, beside what its methods load on a
-GPU of their own (the sampling methods' retriever and agent server,
-TRACER's embedder).  With an API uq model (and no such method) the uq and
+(for the methods on ``vllm``), one per stage phase, beside what its methods
+load on a GPU of their own (the sampling methods' retriever and agent
+server; TRACER's embedder runs before the server starts).  With an API uq model (and no such method) the uq and
 eval stages use no GPU.
 """
 
@@ -611,8 +611,7 @@ def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGp
       them stops;
     * else *local_gpu_gb* > 0 (the GPU memory of the largest model a method
       loads itself: the sampling methods' retriever and rerankers on an
-      API run, TRACER's embedder, SAUP's distance model;
-      ``UQMethod.local_gpu_gb``): the uq model on every GPU (one copy per
+      API run; ``UQMethod.local_gpu_gb``): the uq model on every GPU (one copy per
       TP group), each copy keeping that much free, those models on the
       last GPU;
     * else: the uq model on every GPU, one copy per TP group.
@@ -626,13 +625,13 @@ def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGp
     spec = require_spec(model)
     ids = visible_gpus()
     if not ids:
-        raise SystemExit(f"--uq-backend vllm serves {spec.model} on the job's GPUs: none is visible "
-                         "(run the uq stage in a GPU job: scripts/run_dra_inference.sh, or --uq-backend api)")
+        raise SystemExit(f"the uq stage serves {spec.model} (vllm) on the job's GPUs: none is visible "
+                         "(run the uq stage in a GPU job: scripts/run_dra_inference.sh)")
     gpu_gb = per_gpu_gb()
     if agent_server:
         if len(ids) < 2:
             raise SystemExit(f"a sampling method runs the run's vLLM agent again beside the uq model {spec.model}: "
-                             f"each needs GPUs of its own, the job has 1 (ask for 2 or more, or --uq-backend api)")
+                             f"each needs GPUs of its own, the job has 1 (ask for 2 or more)")
         # At most every GPU but one (fit_tp says when the weights may not fit so).
         tp = fit_tp(spec, gpu_gb, max_tp=len(ids) - 1)
         print(f"[GPU Plan] uq model   : {spec.label} TP={tp} x DP=1 on GPUs {','.join(ids[:tp])}; "

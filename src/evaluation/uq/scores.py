@@ -6,8 +6,8 @@ QA datasets, once per uq run, every method.  Per query: y is the correctness
 of the final answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``;
 a judge error leaves the query out).  The scores are those the run's method
 declares (``UQMethod.scores``, :class:`uncertainty_quantification.Score`),
-each read from the field it names in the query's final line
-(``uq/{run}/{qid}.jsonl``), in [0, 1] (a score with ``probability`` False:
+each read from the field it names in the query's final record
+(``utils.run_files.uq``), in [0, 1] (a score with ``probability`` False:
 any scale, higher = more likely correct; AUROC only):
 
 * ``headline``: the method's main score; the queries measured are the judged

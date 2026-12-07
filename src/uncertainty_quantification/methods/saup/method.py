@@ -11,7 +11,7 @@ Code:   none released by its authors (``NOTICE.md``); this follows the
         distances; RUPA's GAIA evaluation has no Da/Do and so scores the
         uniform RMS, our "RMS (uniform)".  Not run here.
 
-What it does (no LLM call; the distance model on a GPU).  Each agent step
+What it does (no LLM call; the distance model on a GPU when one is visible, else the CPU).  Each agent step
 (``shared.agent_steps``: one per search iteration, all its searches in it,
 then the answer turn) has its step uncertainty U_i and a situational weight
 W_i; the agent's uncertainty is their weighted root mean square, U_agent =
@@ -57,7 +57,7 @@ Where it departs from the paper, and why:
 Run: ``uq/saup/``.  The distance model is recorded in the run's settings:
 another one runs every query again.
 
-Per-query file ``uq/saup/{query_id}.jsonl``, schema_version 2::
+Records of a query (its line of ``uq/saup/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
 
     line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
              "agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160,
@@ -100,7 +100,7 @@ class SaupUQ(UQMethod):
 
     name = "saup"
     description = ("SAUP-P and SAUP-D: weighted RMS of the agent's step token uncertainty (mean -logprob, Eq. 3) "
-                   "with position or question/observation distance weights (RoBERTa SQuAD v2, on a GPU), and "
+                   "with position or question/observation distance weights (RoBERTa SQuAD v2, on a GPU when one is visible, else the CPU), and "
                    "the uniform RMS")
     tasks = ("qa",)
     uses_llm = False
@@ -133,10 +133,6 @@ class SaupUQ(UQMethod):
                 "weights": {"position": "i / N", "distance": "D_a + D_o (D_o: mean over searches with documents; "
                                                              "0 when none, answer step 0)", "uniform": 1},
                 "confidence": "1 / (1 + U_agent)", "distance": distance.settings()}
-
-    def local_gpu_gb(self) -> float:
-        """Its distance model's (``distance.GPU_GB``)."""
-        return distance.GPU_GB
 
     def serve(self):
         import contextlib

@@ -6,8 +6,8 @@ settings of the training dataset build (stages data_prepare and
 data_relevance), whose sub-sections are those of
 ``indexing_corpus_dataset.training_datasets.config``.  An unknown section
 or key is an error.  The command line's flags overwrite
-their keys (``load_config`` overrides: --belief-teacher, --teacher-backend,
---belief-student, --init-model, --beliefs, --uq-backend).
+their keys (``load_config`` overrides: --belief-teacher, --belief-student,
+--init-model, --beliefs).
 
 Hyperparameters follow Agent-BRACE (arXiv 2605.11436): SFT LoRA r 64 /
 alpha 128, lr 2e-5, 5 epochs; RL lr 1e-5, PPO clip 0.2, dual-clip 3.0,
@@ -57,8 +57,7 @@ class SharedConfig:
     # Teacher belief model (a --uq-model short name of dra_inference, run as --uq-method belief_model):
     # its replies on the sft and val splits are the SFT samples (--belief-teacher).
     belief_teacher: str = "qwen3.6_27b"
-    # Where the teacher runs (dra_inference --uq-backend: vllm | api; --teacher-backend
-    # overrides); with its name it labels the teacher's runs and files
+    # Where the teacher runs (dra_inference's hidden uq_backend: vllm | api); with its name it labels the teacher's runs and files
     # (TrainingConfig.teacher: uq/belief_model/{label}/, filter/{label}/), which
     # the stages filter, sft and rl read.
     teacher_backend: str = "api"
@@ -93,8 +92,8 @@ class UQStageConfig:
     # Queries the uq stage runs at once (dra_inference's workers override); null = auto.
     workers: Optional[int] = None
     quiet: bool = False
-    # Where stage evaluate runs the evaluated belief model (dra_inference
-    # --uq-backend: vllm | api; a trained model: vllm only; --uq-backend overrides).
+    # Where stage evaluate runs the evaluated belief model (dra_inference's
+    # hidden uq_backend: vllm | api; a trained model: vllm only).
     # The teacher's is shared.teacher_backend.
     eval_backend: str = "vllm"
 

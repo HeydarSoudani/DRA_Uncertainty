@@ -49,7 +49,7 @@ files changes that date, so a query run again after it gets another prompt
 
 Where it departs from the paper, and why:
 * The autorater is one backbone for every baseline (``--uq-model`` on
-  ``--uq-backend``: local vLLM, or OpenRouter with its provider pin), reasoning off,
+  its backend, ``shared.uq_llm.method_route``: OpenRouter with its provider pin, or local vLLM), reasoning off,
   temperature 0 (paper: Gemini 1.5 Pro 1-shot for its analysis, FLAMe on
   1,600-token chunks for selective generation).
 * The context is every document the agent saw, in one call when it fits
@@ -73,7 +73,7 @@ Where it departs from the paper, and why:
   no label, its reason saved in ``error``; any other API error is not saved
   and the next uq stage runs the query again.
 
-Per-query file ``uq/sufficient_context/{model}/{query_id}.jsonl``, schema 2::
+Records of a query (its line of ``uq/sufficient_context/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema 2::
 
     line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
              "documents": 63, "context_chars": 121034,

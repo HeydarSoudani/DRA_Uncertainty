@@ -11,11 +11,13 @@
 #               --uq-model  (qwen3.6_27b | qwen3.5_9b: vllm or api; qwen3.5_4b and the trained belief models
 #                            qwen3.5_4b_sft | qwen3.5_4b_rl | qwen3.5_4b_rl_own_init: vllm only;
 #                            src/utils/models.py UQ_MODEL_ROUTES)
-#               --uq-backend  (api, the default: OpenRouter; vllm: one server for the stage on the job's GPUs)
 #               --belief-source   (default below)
 #   shared:     --limit  --quiet
-#   The uq and eval stages need no GPU with --uq-backend api (except the sampling methods' retriever and
-#   tracer's and tracer_text's embedder, saup's distance model: 1 GPU): run them on a CPU node.
+#   Each uq method runs its LLM on its own backend (uq_backend below): belief_model and crg on one vLLM
+#   server for the stage on the job's GPUs, the other LLM methods on OpenRouter (no GPU).  The CPU methods
+#   (verbalized_confidence, sp, perplexity, mte, self_certainty, rupa, saup) and the OpenRouter ones run on
+#   a CPU node; tracer and tracer_text (their embedder) and the sampling methods (the run's retriever) need
+#   1 GPU; the eval stage none.
 #
 # Precedence (lowest -> highest):
 #   built-in fallback  <  this file  <  explicit CLI flag
@@ -80,6 +82,7 @@ max_retries: 3                  # Max retries when output format fails (all agen
 verbose: true                   # Print detailed logs
 gpu_ids: null                   # Comma-separated GPU IDs of the generate stage, among the visible ones (CUDA_VISIBLE_DEVICES, else nvidia-smi), e.g. '4,5,6,7' (null = every visible GPU)
 workers: 0                      # Queries at once (threads); 0 = auto: generate 32 per copy of the local agent server started by the run (fewer, at least 8, when its planned KV cache is under 48 GB; glm: its KV cache tokens / 55k, 16 per copy at TP 2), 16 for an API agent or a server not started by the run; uq 64 per method with a local vLLM uq model, 16 with an OpenRouter one. An override for sweeps and debugging (--workers N)
+uq_backend: auto                # Where the uq methods' LLM runs: auto = each method's own (belief_model, crg: vllm, one server for the stage on the job's GPUs; the other LLM methods: api, OpenRouter; the other one when --uq-model has no such route, and vllm for p_true when it has no OpenRouter host returning logprobs); vllm or api puts every method there. An override for debugging (--uq-backend api|vllm), e.g. a short belief_model run on api
 agent_tp: null                  # The agent's vLLM server: tensor parallel size of one copy (null = the smallest that holds the weights)
 agent_dp: null                  # The agent's vLLM server: copies (data parallel, one port; null = as many as the GPUs hold, the retriever sharing the last one when the weights leave it room; a small agent (oss_20b, 7-8B) with a dense index too big to share (TRQA, ragtime) on 2+ GPUs: the retriever and the index on a GPU of their own, the copies on the others; a set value turns that off)
 faiss_device: auto              # auto | cpu: auto puts a flat dense index's vectors (fp32) on the retriever's GPU when they fit (an API run; a vLLM run: its own GPU, or the agent's when room is left beside its usual KV cache, e.g. browsecomp_plus 1 GB); else FAISS on the CPU with every CPU but 2 (API) or half of them (vLLM)

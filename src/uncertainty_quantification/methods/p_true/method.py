@@ -44,7 +44,8 @@ Our setting (``shared.baseline``, as every trajectory baseline):
 Where it departs from DoG, and why:
 * The judge is one backbone for every baseline (``--uq-model``, the belief
   model's LLM), not the agent's own model: every method is compared on the
-  same model and backend (``--uq-backend``).  On the local vLLM server
+  same model (its backend: ``shared.uq_llm.method_route``, OpenRouter
+  when the model has a host returning logprobs, else vllm).  On the local vLLM server
   (``vllm``) the logprobs come from the same server as every other call.
   On OpenRouter (``api``) its hosts differ from the others': the fp8 hosts
   the belief model and the other baselines are pinned to return no
@@ -63,7 +64,7 @@ Where it departs from DoG, and why:
   score; a reply without logprobs (a host fault) and any other error are
   not saved, and the next uq stage runs the query again.
 
-Per-query file ``uq/p_true/{model}/{query_id}.jsonl``, schema_version 2::
+Records of a query (its line of ``uq/p_true/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
 
     line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 61234,
@@ -124,6 +125,7 @@ class PTrueUQ(TrajectoryBaseline):
     description = ("P(True) of the agent's answer given its trajectory, from the True/False token "
                    "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); the local vLLM server, or "
                    "OpenRouter pinned to a host that returns logprobs")
+    reads_uq_logprobs = True
     schema_version = 2
     eval_min_schema = 2
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
@@ -139,7 +141,7 @@ class PTrueUQ(TrajectoryBaseline):
         if not is_local(uq_model) and uq_model not in LOGPROB_OPENROUTER_PROVIDER:
             raise SystemExit(f"p_true reads token logprobs, which {uq_model} has no OpenRouter host pinned for "
                              f"(utils.models.LOGPROB_OPENROUTER_PROVIDER: {', '.join(LOGPROB_OPENROUTER_PROVIDER)}); "
-                             f"the local server returns them: --uq-backend vllm")
+                             f"the local server returns them (uq_backend: vllm in the inference config)")
 
     def openrouter_provider(self) -> Optional[Dict[str, Any]]:
         """The OpenRouter host that returns logprobs
@@ -179,9 +181,11 @@ class PTrueScorer(UQScorer):
     """One call per query on its own client (its own token count)."""
 
     def __init__(self, model: str, provider: Optional[Dict[str, Any]], max_passage_tokens: Optional[int]) -> None:
-        from ...shared.uq_llm import openai_route
+        from ...shared.uq_llm import context_limit, openai_route
         # The local server or OpenRouter (pinned to *provider*), reasoning off (shared.uq_llm).
         self.client, self.model, self.extra_body = openai_route(model, provider, API_REQUEST_TIMEOUT)
+        # On OpenRouter, the local server's context window (None: local).
+        self.context_limit = context_limit(model)
         self.max_passage_tokens = max_passage_tokens
 
     def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
@@ -213,8 +217,9 @@ class PTrueScorer(UQScorer):
         it), its tokens recorded in *meter* (``utils.token_meter.TokenMeter``)."""
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
         try:
+            max_tokens = MAX_TOKENS if self.context_limit is None else self.context_limit.fit(messages, MAX_TOKENS)
             response = self.client.chat.completions.create(
-                model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=MAX_TOKENS,
+                model=self.model, messages=messages, temperature=TEMPERATURE, max_tokens=max_tokens,
                 logprobs=True, top_logprobs=TOP_LOGPROBS, extra_body=self.extra_body,
             )
         except Exception as exc:  # noqa: BLE001

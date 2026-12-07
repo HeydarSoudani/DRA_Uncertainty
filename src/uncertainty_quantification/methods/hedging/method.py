@@ -60,7 +60,7 @@ Where it departs from Tao et al. and DoG, and why:
   query is not saved and the next uq stage runs it again (DoG: missing), as
   for every uq method.
 
-Per-query file ``uq/hedging/{model}/{query_id}.jsonl``, schema_version 3::
+Records of a query (its line of ``uq/hedging/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
 
     line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 61234,

@@ -14,6 +14,7 @@ from indexing_corpus_dataset.shared.layout import (
 )
 from utils.documents import MAX_PASSAGE_TOKENS
 from pipeline.resources import FAISS_DEVICES
+from utils.models import UQ_BACKEND_CHOICES
 from utils.yaml_config import apply_config_to_args, validate_choices
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,12 @@ FILE_BACKED_DEFAULTS = {
     # layout divided by its samples per query (pipeline.uq_stage.resolve_uq_workers).
     # An override for sweeps and debugging (--workers N), not a CLI flag.
     "workers": 0,
+    # Where the uq methods' LLM runs: auto = each method's own backend
+    # (uncertainty_quantification.shared.uq_llm.method_route: api for a few
+    # calls per query, vllm for many); vllm or api puts every method there
+    # (e.g. a short debug run of belief_model on api).  An override for
+    # debugging and the training stages (--uq-backend X), not a CLI flag.
+    "uq_backend": "auto",
     # The agent's vLLM server (null: auto, pipeline.resources.plan_generate)
     "agent_tp": None,
     "agent_dp": None,
@@ -102,6 +109,7 @@ FILE_BACKED_CHOICES = {
                                    "original_query+reasoning", "reasoning+subqueries"],
     "belief_source": ["gold", "silver"],
     "faiss_device": list(FAISS_DEVICES),
+    "uq_backend": list(UQ_BACKEND_CHOICES),
 }
 
 
@@ -215,8 +223,10 @@ def assemble_pipeline_kwargs(args, llm_client_factory, workers: int, verbose: bo
     pipeline_kwargs["request_timeout"] = args.request_timeout
 
     pipeline_kwargs["uq_methods"] = args.uq_methods
+    # The --uq-model name; each method's route (full id, backend, label) is
+    # resolved from it and uq_backend (uq_llm.method_route).
     pipeline_kwargs["uq_model"] = args.uq_model
-    pipeline_kwargs["uq_model_name"] = args.uq_model_name
+    pipeline_kwargs["uq_backend"] = args.uq_backend
     # workers: the uq stage's query threads (0 = auto, set per method once
     # its servers are planned: the uq model's, and a sampling method's agent
     # server in its serve; pipeline.uq_stage.resolve_uq_workers).

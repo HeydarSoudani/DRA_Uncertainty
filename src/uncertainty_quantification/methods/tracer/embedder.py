@@ -82,8 +82,7 @@ class Embedder:
         self._lock = threading.Lock()
 
     def load(self, gpu: Optional[str] = None) -> "Embedder":
-        """Load the model on the GPU *gpu* (a real id, ``UQContext.gpu_ids``:
-        the one the uq stage's uq model server left room on), else on
+        """Load the model on the GPU *gpu* (a real id, ``UQContext.gpu_ids``), else on
         torch's current device."""
         import torch
         from transformers import AutoModel, AutoTokenizer

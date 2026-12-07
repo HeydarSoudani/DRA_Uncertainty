@@ -149,7 +149,7 @@ def _qwen7b_agent(model: str, label: str) -> ServerSpec:
 
 
 def _uq_model(model: str, label: str, **kw) -> ServerSpec:
-    """A uq model's server (``--uq-backend vllm``): the same requests as its
+    """A uq model's server (a uq method on ``vllm``): the same requests as its
     OpenRouter hosts get (``uncertainty_quantification.shared.uq_llm``).
     Tuned for throughput: the uq stage sends many requests at once, and
     every call of a method shares its system prompt.  Paged attention

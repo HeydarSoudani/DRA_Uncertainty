@@ -40,7 +40,7 @@ it on the saved features (``evaluation.uq.dog``); a cell is one uq run
 
 Where it departs from DoG's code, and why:
 * The builder is one backbone for every baseline (``--uq-model`` on
-  ``--uq-backend``: local vLLM, or OpenRouter with its provider pin), not the agent's own model:
+  its backend, ``shared.uq_llm.method_route``: OpenRouter with its provider pin, or local vLLM), not the agent's own model:
   every method is compared on the same model.
 * Reasoning off and temperature 0, as for every baseline call (DoG: the
   provider's default temperature, ``reasoning_effort`` low).
@@ -52,7 +52,7 @@ Where it departs from DoG's code, and why:
   any other API error is not a missing DAG: the query is not saved and the
   next uq stage runs it again, as for every uq method.
 
-Per-query file ``uq/dog/{model}/{query_id}.jsonl``, schema_version 2::
+Records of a query (its line of ``uq/dog/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
 
     line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 25120,
