@@ -23,82 +23,37 @@ Layout:
 Code outside the package imports from here, never from a module path.
 """
 
-from .core.certainty import certainty, counted
-from .core.issues import EFFECTS, GATE_ISSUES, ISSUES, NOTE_CODES, UNCLEAN_REPLY, issue_effect
-from .core.state import BeliefState
-from .core.types import (
-    AGGREGATE,
-    ASPECT,
-    BELIEF_STATUSES,
-    CLOSED,
-    MULTI_ASPECT,
-    STATUS_LEVEL,
-    STATUS_PROBABILITY,
-    UNKNOWN,
-    Candidate,
-    Belief,
-    Observation,
-    Support,
-    exclusive,
-    is_computed,
-    is_target,
-    parse_status,
-    status_probability,
-)
+from .core.issues import GATE_ISSUES, ISSUES, UNCLEAN_REPLY, issue_effect
+from .core.types import STATUS_PROBABILITY, UNKNOWN, Belief, status_probability
 from .init.factory import (
+    bank_beliefs,
     bank_model_id,
     belief_llm,
     build_belief_source,
     check_belief_inputs,
-    check_max_beliefs,
     dataset_gold_beliefs,
     gold_producer,
-    bank_beliefs,
 )
 from .init.parsing import belief_kinds
-from .init.sources import (
-    BANK_ONLY,
-    FINAL,
-    GOLD_BELIEF_MODEL,
-    INIT_CALL_ERRORS,
-    BankedBeliefSource,
-    BeliefSource,
-    FallbackBeliefSource,
-    LLMBeliefSource,
-    beliefs_call_failed,
-)
-from .text.passages import Passage, span_in_passage, split_span
-from .update.final_score import (
-    build_final_scorer,
-    parse_final_score,
-)
-from .update.signal import BeliefUpdateSignal, CallPlan
-from .update.updater import LLMBeliefUpdater, build_belief_updater
-from .views.log_view import belief_lines, belief_md, init_lines, init_md, verbose_print_belief, verbose_print_init
-from .belief_model import BeliefModel, build_belief_model, call_failed
+from .init.sources import BankedBeliefSource, BeliefSource, LLMBeliefSource, beliefs_call_failed
+from .update.final_score import parse_final_score
+from .views.log_view import belief_md, init_md, verbose_print_belief, verbose_print_init
+from .belief_model import build_belief_model, call_failed
 
+# The names code outside the package uses (and ``method.py``, through
+# ``from . import``).
 __all__ = [
     # core
-    "AGGREGATE", "ASPECT", "BELIEF_STATUSES", "CLOSED", "MULTI_ASPECT",
-    "STATUS_LEVEL", "STATUS_PROBABILITY", "UNKNOWN",
-    "Candidate", "Belief", "Observation", "Support",
-    "exclusive", "is_computed", "is_target", "parse_status", "status_probability",
-    "EFFECTS", "GATE_ISSUES", "ISSUES", "NOTE_CODES", "UNCLEAN_REPLY",
-    "issue_effect",
-    "BeliefState",
-    "certainty", "counted",
+    "STATUS_PROBABILITY", "UNKNOWN", "Belief", "status_probability",
+    "GATE_ISSUES", "ISSUES", "UNCLEAN_REPLY", "issue_effect",
     # beliefs
-    "BANK_ONLY", "FINAL", "GOLD_BELIEF_MODEL", "INIT_CALL_ERRORS", "beliefs_call_failed",
-    "BeliefSource", "LLMBeliefSource", "BankedBeliefSource", "FallbackBeliefSource",
-    "belief_kinds",
-    "bank_model_id", "belief_llm", "build_belief_source", "check_belief_inputs", "dataset_gold_beliefs", "gold_producer", "check_max_beliefs", "bank_beliefs",
+    "beliefs_call_failed", "BeliefSource", "LLMBeliefSource", "BankedBeliefSource", "belief_kinds",
+    "bank_beliefs", "bank_model_id", "belief_llm", "build_belief_source", "check_belief_inputs",
+    "dataset_gold_beliefs", "gold_producer",
     # update
-    "LLMBeliefUpdater", "build_belief_updater", "BeliefUpdateSignal", "CallPlan",
-    "build_final_scorer", "parse_final_score",
-    # text
-    "Passage", "span_in_passage", "split_span",
+    "parse_final_score",
     # views
-    "belief_lines", "belief_md", "init_lines", "init_md", "verbose_print_belief", "verbose_print_init",
+    "belief_md", "init_md", "verbose_print_belief", "verbose_print_init",
     # entry point
-    "BeliefModel", "build_belief_model", "call_failed",
+    "build_belief_model", "call_failed",
 ]

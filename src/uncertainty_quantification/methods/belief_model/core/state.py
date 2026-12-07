@@ -13,12 +13,12 @@ from .issues import (
     ISSUE_CANDIDATE_NEAR_DUPLICATE, ISSUE_CANDIDATE_NOT_IN_PASSAGES, ISSUE_CANDIDATE_READDED,
     ISSUE_CLAIM_INCOMPLETE, ISSUE_FACT_MERGED, ISSUE_MOST_PROBABLE_WRONG,
     ISSUE_OBSERVATION_ON_AGGREGATE, ISSUE_SPAN_OFF_BELIEF, ISSUE_SPAN_OFF_FACT, ISSUE_SPAN_UNVERIFIED,
-    ISSUE_STANCE_INVALID, ISSUE_SUBJECT_CANDIDATE, ISSUE_TURN_SPAN_UNVERIFIED, ISSUE_UNKNOWN_BELIEF,
-    ISSUE_UNKNOWN_PASSAGE, ISSUE_UNKNOWN_WITH_SUPPORT, ISSUE_UPDATE_ON_AGGREGATE,
+    ISSUE_STANCE_INVALID, ISSUE_SUBJECT_CANDIDATE, ISSUE_SUPPORT_LOST, ISSUE_TURN_SPAN_UNVERIFIED,
+    ISSUE_UNKNOWN_BELIEF, ISSUE_UNKNOWN_PASSAGE, ISSUE_UNKNOWN_WITH_SUPPORT, ISSUE_UPDATE_ON_AGGREGATE,
     ISSUE_UPDATE_WITHOUT_OBSERVATION, ISSUE_WEP_INVALID, ISSUE_WEP_WITHOUT_SUPPORT, NOTE_CODES,
 )
 from .types import (
-    AGGREGATE, ASPECT, CLOSED, DOC, DROP, KEEP, NAMED_KINDS, NO_SUPPORT_MAX_STATUS, REASONING, STATUS_LEVEL, THINK,
+    AGGREGATE, ASPECT, CLOSED, DOC, DROP, KEEP, NAMED_KINDS, REASONING, SELECTED_MIN_STATUS, STATUS_LEVEL, THINK,
     UNKNOWN, BeliefUpdate, Candidate, Belief, Observation, Proposal, RemovedCandidate, Support,
     is_target, member_subject, parse_status, subject_names,
 )
@@ -105,7 +105,9 @@ class BeliefState:
       (``_set_wep``): the most probable candidate written must be listed
       with a + passage, the WEP is taken as written ("unknown" when no
       passage supports a candidate); a belief with a new passage
-      observation and no item keeps its WEP (``belief_missing``);
+      observation and no item keeps its WEP (``belief_missing``); a
+      belief left with no supported candidate is "unknown" with no most
+      probable candidate, whatever its item wrote (``support_lost``);
     - a belief has one WEP: its most probable candidate (an aspect's
       facts) carries it, its other candidates have no status;
     - an aggregate's statuses are code's (``_derive_aggregates``): a
@@ -190,8 +192,8 @@ class BeliefState:
             return [c.name for c in self.candidates[k]]
         if self.beliefs[k].kind == CLOSED:
             top = self.most_probable(k)
-            return [top.name] if top is not None and _level(self.wep[k]) >= _level(NO_SUPPORT_MAX_STATUS) else []
-        kept = [c.name for c in self.ordered(k) if _level(c.status) >= _level(NO_SUPPORT_MAX_STATUS)]
+            return [top.name] if top is not None and _level(self.wep[k]) >= _level(SELECTED_MIN_STATUS) else []
+        kept = [c.name for c in self.ordered(k) if _level(c.status) >= _level(SELECTED_MIN_STATUS)]
         return kept[:1]
 
     def _target(self, k: int) -> bool:
@@ -221,7 +223,8 @@ class BeliefState:
 
         Phases, in order: admit the observations, apply the claims, attach
         the passage observations to their candidates, apply the belief
-        items, derive the aggregates from their inputs."""
+        items, set every belief with no supported candidate to "unknown"
+        (``_drop_unsupported``), derive the aggregates from their inputs."""
         n = len(self.beliefs)
         call = _CallContext(step=step, call_docs=[{} for _ in range(n)], attached=[[] for _ in range(n)])
         self._admit_observations([*claims, *docs], call)
@@ -237,6 +240,7 @@ class BeliefState:
                 call.issues.append(_issue(c.id, ISSUE_BELIEF_MISSING,
                                           f"new passage observations, no belief item; WEP {self.wep[k]!r} kept"))
             if c.kind != AGGREGATE:
+                self._drop_unsupported(k, call)
                 self._refresh_statuses(k)
         self._derive_aggregates(call)
         return {"observations": [o.to_dict() for o in call.entered], "updates": call.records,
@@ -394,8 +398,8 @@ class BeliefState:
         *u*: the written most probable candidate when it is listed with a +
         passage, else code's (the first added of those with the most +
         passages; ``most_probable_wrong``); an aspect has none.  The WEP as
-        written: no word of the scale keeps the previous one
-        (``wep_invalid``); a word above "unknown" with no supported
+        written: no word of the scale keeps the previous WEP and most
+        probable candidate (``wep_invalid``); a word above "unknown" with no supported
         candidate (an aspect: no kept fact) is set to "unknown"
         (``wep_without_support``); "unknown" with one is kept
         (``unknown_with_support``).  Returns whether the belief's most
@@ -403,6 +407,12 @@ class BeliefState:
         c, issues = self.beliefs[k], call.issues
         before = (self._most_probable[k], self.wep[k])
         supported = [x for x in self.candidates[k] if x.supports()]
+        wep = parse_status(u.wep)
+        if wep is None:
+            issues.append(_issue(c.id, ISSUE_WEP_INVALID, f"{u.wep!r} is no word of the scale; {self.wep[k]!r} "
+                                                          f"and most probable {self._most_probable[k]!r} kept"))
+            rec["most_probable"], rec["status"] = before
+            return False
         if c.kind != ASPECT:
             written = self._listed(k, u.most_probable) if alnum(u.most_probable or "") else None
             if written is not None and written.supports():
@@ -416,11 +426,7 @@ class BeliefState:
                                          f"wrote {said}, not a listed candidate with a + passage; set to "
                                          f"{top.name if top else None!r}"))
             self._most_probable[k] = top.name if top is not None else None
-        wep = parse_status(u.wep)
-        if wep is None:
-            wep = self.wep[k]
-            issues.append(_issue(c.id, ISSUE_WEP_INVALID, f"{u.wep!r} is no word of the scale; {wep!r} kept"))
-        elif not supported and wep != UNKNOWN:
+        if not supported and wep != UNKNOWN:
             issues.append(_issue(c.id, ISSUE_WEP_WITHOUT_SUPPORT, f"{wep!r} written, no passage supports a "
                                                                   "candidate; set to 'unknown'"))
             wep = UNKNOWN
@@ -430,6 +436,19 @@ class BeliefState:
         self.wep[k] = wep
         rec["most_probable"], rec["status"] = self._most_probable[k], wep
         return (self._most_probable[k], self.wep[k]) != before
+
+    def _drop_unsupported(self, k: int, call: "_CallContext") -> None:
+        """Belief *k* with no candidate with a + passage (an aspect whose
+        last fact a - removed, an item not taken) is "unknown" with no most
+        probable candidate, whatever its item wrote (``support_lost``)."""
+        if any(x.supports() for x in self.candidates[k]):
+            return
+        if self.wep[k] == UNKNOWN and self._most_probable[k] is None:
+            return
+        call.issues.append(_issue(self.beliefs[k].id, ISSUE_SUPPORT_LOST,
+                                  f"no candidate with a + passage; WEP {self.wep[k]!r} set to 'unknown'"))
+        self.wep[k], self._most_probable[k] = UNKNOWN, None
+        call.changed.add(k)
 
     def _refresh_statuses(self, k: int) -> None:
         """Each candidate's status on belief *k*: an aspect's facts and the

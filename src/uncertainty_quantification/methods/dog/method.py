@@ -9,7 +9,13 @@ Code:         no repository.  Reference implementation: the paper's
               ported here: the Stage-1 prompt and its serialization
               (``serialize``), the reply parser (``parse``), the 8 features
               (``features``), the calibrator and its bundled prior
-              (``calibrator``).
+              (``calibrator``).  Re-checked against the same bundle
+              2026-12-07: ``Zf`` and ``Qf`` byte-identical; ``ip``, ``ap``,
+              ``op``, ``sp``, ``ei`` (with ``Qr``, ``Xr``, ``Br``, ``$r``),
+              the calibrator (``gi``, ``hi``, ``ci``, ``Ci``, ``wi``,
+              ``Ti``, ``Ei``, ``bi``, ``si``), its prior ``li`` and ``_p``
+              read line by line against the port; the port's MT19937
+              equals numpy's.
 
 What it does.  An LLM reads the question, the agent's answer and its
 trajectory and writes a DAG of grounds as JSON: constraint, retrieved fact,
@@ -48,13 +54,21 @@ Where it departs from DoG's code, and why:
   calls); it sends none to other providers.
 * Our agents have no ``final_answer`` tool: its step is built from the
   answer turn (``shared.tool_steps``).
+* Nothing departs in the cuts, but they weigh more here: DoG cuts each
+  observation at 1,500 characters (App. M.2; ``serialize``), and our
+  search observations (5 documents of up to 512 tokens) are far longer
+  than its web-search snippets.  On 3 queries per dataset (2026-12-07)
+  no search observation escaped the cut; about 1 of 5 documents per
+  BrowseComp-Plus search and 2 of 4 per TRQA search start inside it, so
+  the builder grounds its facts mostly on each search's top results.
+  Kept, as DoG's stated limit.
 * A prompt past the context window is saved with ``error`` and no DAG;
   any other API error is not a missing DAG: the query is not saved and the
   next uq stage runs it again, as for every uq method.
 
-Records of a query (its line of ``uq/dog/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
+Records of a query (its line of ``uq/dog/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 25120,
              "tokens": {"input_tokens": 7034, "output_tokens": 2210, "total_tokens": 9244, "num_calls": 1}}
     last    {"record": "final", "query_id": "q1", "confidence": 0.62, "parsed": true,
@@ -79,6 +93,7 @@ from ...base import DocsOf, Score, UQOutput, UQScorer
 from ...shared.baseline import (TrajectoryBaseline, baseline_llm, context_window_error, final_fields,
                                 last_finish_reason, usage_since)
 from ...shared.saved_query import SavedQuery
+from ...shared.uq_llm import request_timeout
 from ...shared.tool_steps import tool_steps
 from .calibrator import PRIOR, PRIOR_NOTE, predict
 from .features import FEATURES, dag_features
@@ -88,8 +103,8 @@ from .serialize import (PROMPTS_DIR, MAX_INPUT_CHARS, MAX_OBSERVATION_CHARS, MAX
 
 #: Output tokens of the builder's reply (module docstring).
 MAX_TOKENS = 16000
-#: Seconds per call: a DAG is thousands of tokens long, past the short
-#: replies' ``API_REQUEST_TIMEOUT``.
+#: Seconds per API call: a DAG is thousands of tokens long, past the short
+#: replies' ``API_REQUEST_TIMEOUT`` (the local server: ``uq_llm.request_timeout``).
 REQUEST_TIMEOUT = 600.0
 
 
@@ -113,8 +128,10 @@ class DogUQ(TrajectoryBaseline):
     description = ("an LLM builds a DAG of grounds from the agent's trajectory; 8 graph features into a "
                    "logistic calibrator: the bundled prior here, nested CV per run in the evaluation "
                    "(DoG, NeurIPS 2026, reference code of its playground)")
-    schema_version = 2
-    eval_min_schema = 2
+    #: Schema 3 (2026-12-07): the committed answer also reads an ``Exact
+    #: Answer:`` inside a line (``agent_answer``).
+    schema_version = 3
+    eval_min_schema = 3
     scores = (Score("DoG (prior)", "dog_prior", "confidence", headline=True),)
     #: DoG's per-run nested-CV calibration of the saved features
     #: (``evaluation/uq/dog``; ``mode``: how each value was made).
@@ -147,7 +164,8 @@ class DogScorer(UQScorer):
         progress("DoG builder call")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
         try:
-            reply = self.llm.complete(messages, max_tokens=MAX_TOKENS, request_timeout=REQUEST_TIMEOUT)
+            reply = self.llm.complete(messages, max_tokens=MAX_TOKENS,
+                                      request_timeout=request_timeout(self.llm, REQUEST_TIMEOUT))
         except Exception as exc:  # noqa: BLE001
             error = context_window_error(exc)
             if error is None:  # not saved: the next uq stage runs it again

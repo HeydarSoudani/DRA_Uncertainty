@@ -60,15 +60,18 @@ uncited steps become::
     </summarized_observation>
 
 A response keeps its content only when its first call is cited (OpenHands
-holds a response's text on its first action).
+holds a response's text on its first action).  The kept calls' ids are
+numbered again in call order (``remap_tool_call_ids`` runs on the condensed
+messages: ``tool_call_0001`` is the first cited call), while the step tags
+keep the steps' numbers; in the full render the two agree.
 """
 
 import json
 from dataclasses import dataclass, field
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from ...shared.saved_query import SavedQuery
-from ...shared.tool_steps import SEARCH_TOOL
+from ...shared.tool_steps import SEARCH_TOOL, call_observation
 
 MAX_RENDERED_EVENT_CONTENT_CHARS = 50_000
 TRUNCATED_CONTENT_NOTE = "\n\n[Output truncated for length.]"
@@ -95,19 +98,15 @@ class Response:
 
 def responses(saved: SavedQuery, docs_of, max_passage_tokens: Optional[int]) -> List[Response]:
     """The responses of one saved query (module docstring)."""
-    from deep_research_agents.shared.formatting import format_as_json
-
     out: List[Response] = []
     step = 0
     for iteration in saved.iterations:
         r = Response(content=iteration.reasoning)
         for call in iteration.calls:
             step += 1
-            docs = docs_of(call.doc_ids) if call.doc_ids else []
-            observation = format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens) if docs else ""
             r.calls.append(Call(step=step, name=SEARCH_TOOL,
                                 arguments=json.dumps({"query": call.query}, ensure_ascii=False),
-                                observation=observation))
+                                observation=call_observation(call, docs_of, max_passage_tokens)))
         if r.calls:
             out.append(r)
     if saved.answer:
@@ -126,29 +125,30 @@ def _truncate(content: str) -> str:
     return content[:MAX_RENDERED_EVENT_CONTENT_CHARS - len(TRUNCATED_CONTENT_NOTE)].rstrip() + TRUNCATED_CONTENT_NOTE
 
 
-def _call_id(step: int) -> str:
-    """``remap_tool_call_ids``: short ids in call order."""
-    return f"tool_call_{step:04d}"
+def _call_ids(calls: List[Call]) -> Dict[int, str]:
+    """``remap_tool_call_ids``: short ids of the rendered calls, in call
+    order (by step)."""
+    return {c.step: f"tool_call_{i:04d}" for i, c in enumerate(calls, 1)}
 
 
-def _render_call(call: Call) -> str:
+def _render_call(call: Call, ids: Dict[int, str]) -> str:
     """``_render_tool_call``."""
-    return f"{call.name}({_truncate(call.arguments)}) [id={_call_id(call.step)}]"
+    return f"{call.name}({_truncate(call.arguments)}) [id={ids[call.step]}]"
 
 
-def _action(content: str, calls: List[Call]) -> str:
+def _action(content: str, calls: List[Call], ids: Dict[int, str]) -> str:
     text = _truncate(content.strip() or "<empty>")
     if len(calls) == 1:
-        head, rendered = f"<action step={calls[0].step}>", _render_call(calls[0])
+        head, rendered = f"<action step={calls[0].step}>", _render_call(calls[0], ids)
     else:
         head = f"<action steps={','.join(str(c.step) for c in calls)}>"
-        rendered = "\n".join(f"<tool_call step={c.step}>\n{_render_call(c)}\n</tool_call>" for c in calls)
+        rendered = "\n".join(f"<tool_call step={c.step}>\n{_render_call(c, ids)}\n</tool_call>" for c in calls)
     return f"{head}\n<content>\n{text}\n</content>\n<tool_calls>\n{rendered}\n</tool_calls>\n</action>"
 
 
-def _observation(call: Call) -> str:
+def _observation(call: Call, ids: Dict[int, str]) -> str:
     text = _truncate(call.observation.strip() or "<empty>")
-    return (f"<observation step={call.step} tool_call_id={_call_id(call.step)}>\n"
+    return (f"<observation step={call.step} tool_call_id={ids[call.step]}>\n"
             f"<content>\n{text}\n</content>\n</observation>")
 
 
@@ -168,10 +168,11 @@ def render(rs: List[Response], cited: Optional[Set[int]] = None) -> str:
     """``render_trajectory``; with *cited*, the steps outside it condensed
     (``condense_uncited_action_steps``)."""
     parts: List[str] = []
+    ids = _call_ids([c for r in rs for c in r.calls if cited is None or c.step in cited])
     for r in rs:
         if cited is None:
-            parts.append(_action(r.content, r.calls))
-            parts.extend(_observation(c) for c in r.calls)
+            parts.append(_action(r.content, r.calls, ids))
+            parts.extend(_observation(c, ids) for c in r.calls)
             continue
         # The response's actions in order: a run of kept calls is one action
         # message (its text only when it starts the response), an uncited
@@ -185,13 +186,13 @@ def render(rs: List[Response], cited: Optional[Set[int]] = None) -> str:
                 run.append(c)
             else:
                 if run:
-                    parts.append(_action(r.content if run_has_text else "", run))
+                    parts.append(_action(r.content if run_has_text else "", run, ids))
                     run = []
                 parts.append(_summarized_action(c))
         if run:
-            parts.append(_action(r.content if run_has_text else "", run))
+            parts.append(_action(r.content if run_has_text else "", run, ids))
         for c in r.calls:
-            parts.append(_observation(c) if c.step in cited else _summarized_observation(c))
+            parts.append(_observation(c, ids) if c.step in cited else _summarized_observation(c))
     return "\n\n".join(parts)
 
 

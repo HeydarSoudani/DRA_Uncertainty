@@ -23,7 +23,7 @@ include = [
     "evaluation*",
     "searcher_component*",
     "reasoner_component*",
-    "belief_model_component*",
+    "uncertainty_quantification*",
     "belief_model_training*",
     "indexing_corpus_dataset*",
 ]

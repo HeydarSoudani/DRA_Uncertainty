@@ -23,10 +23,9 @@ candidate; a computed answer is always "unknown" (it takes no
 observation).  The agent's claims are never shown to the update.
 """
 
-import re
 from typing import Any, List, Optional
 
-from ..core.types import ALMOST_NO_CHANCE, AGGREGATE, ASPECT, BELIEF_REF_RE, UNKNOWN, Candidate
+from ..core.types import ALMOST_NO_CHANCE, AGGREGATE, ASPECT, UNKNOWN, Candidate
 
 # Characters of the spans of one passage line.
 MAX_SUPPORT_CHARS = 300
@@ -37,14 +36,9 @@ MAX_SUPPORT_LINES = 5
 
 
 def belief_text(state: Any, k: int) -> str:
-    """Belief *k*'s text as the update reads it: its references to other
-    beliefs by their "B<k>" ids, no closing full stop."""
-    n = len(state.beliefs)
-
-    def _ref(m: "re.Match") -> str:
-        return f"B{m.group(1)}" if 1 <= int(m.group(1)) <= n else m.group(0)
-
-    return BELIEF_REF_RE.sub(_ref, state.beliefs[k].text.strip()).rstrip(".")
+    """Belief *k*'s text as the update reads it (its references to other
+    beliefs are already their "B<k>" ids), no closing full stop."""
+    return state.beliefs[k].text.strip().rstrip(".")
 
 
 def belief_statement(state: Any, k: int) -> str:

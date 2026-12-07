@@ -10,7 +10,8 @@ data size):
 The teacher's s_T against y (stage teacher) is in the run's ``eval/metrics.md``
 (``uq_method`` ``belief_model/{teacher}``), written by dra_inference's uq stage.
 
-Printed and written to ``{BELIEF_TRAINING_ROOT}/stats/{dataset}_{split}_{agent}.json``.
+Printed and written to ``{BELIEF_TRAINING_ROOT}/stats/{dataset}_{split}_{retriever}_{agent}_{backend}.json``
+(the run's retriever and agent backend, as the run directories).
 """
 
 import json
@@ -50,6 +51,6 @@ def run_stats(cfg: TrainingConfig, datasets: List[str], split: str, agent_models
                 "accuracy": round(sum(e.y for e in episodes) / len(episodes), 4) if episodes else None,
                 "doc_steps": _quantiles([e.doc_steps for e in episodes]),
             }
-            out = paths.stats_dir / f"{dataset}_{split}_{agent_model}.json"
+            out = paths.stats_dir / f"{dataset}_{split}_{cfg.shared.retriever}_{agent_model}_{cfg.shared.agent_backend}.json"
             out.write_text(json.dumps(stats, indent=2) + "\n")
             print(f"[stage generate] {dataset}/{split}/{agent_model}: {json.dumps({k: v for k, v in stats.items() if k != 'run_dir'})}")

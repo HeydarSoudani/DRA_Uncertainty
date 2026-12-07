@@ -65,6 +65,7 @@ from utils.io import drop_partial_line, iter_jsonl
 
 from ..config import DatasetPaths, FactsConfig
 from ..llm import MAX_REPLY_FAILURES, JsonWriter, ReplyError, require_api_key
+from ..pipeline.checks import norm_spaces
 from ..pipeline.progress import CallBar
 
 log = logging.getLogger(__name__)
@@ -106,6 +107,19 @@ def fact(k: int, entity: str, prop: Optional[str], value: Optional[str], stateme
          pages: List[str], refs: List[str], value_of: Optional[str] = None) -> dict:
     return {"id": f"F{k}", "entity": entity, "property": prop, "value": value, "statement": statement,
             "pages": pages, "refs": refs, "value_of": value_of}
+
+
+def stated_value(value: Any, record: dict) -> Optional[str]:
+    """*value* (a fact LLM's reply) when the question or the answer of
+    *record* states it as whole words (case and spaces aside), else None:
+    the LLM copies a value, it never writes one of its own."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or norm_spaces(value) in ("null", "none", BLANK):
+        return None
+    source = norm_spaces(f"{record['question']} {record['answer']}")
+    return value if re.search(rf"(?<!\w){re.escape(norm_spaces(value))}(?!\w)", source) else None
 
 
 def property_statement(entity: str, prop: str, value: Optional[str]) -> str:

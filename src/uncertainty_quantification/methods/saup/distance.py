@@ -33,8 +33,8 @@ windows up to the newest step (``method``), so a query's cost grows with
 its length, not its square.
 
 One model serves every worker thread (a lock around each forward pass),
-float32, on the GPU (the uq stage stops before running without one,
-``SaupUQ.check_inputs``: on CPU a query takes minutes); each thread has its
+float32, on a GPU of the job (``SaupUQ.needs_gpu``: the uq stage stops
+before running without one; on the CPU a query takes minutes); each thread has its
 own tokenizer.
 """
 
@@ -59,9 +59,8 @@ MIN_SCORE = 1e-12
 BATCH = 32
 #: The model's weights and activations, and the device kind.
 DTYPE = "float32"
-#: A GPU when one is visible, else the CPU (a base-size model on 512-token
-#: windows: fast enough there); fp32 on both.
-DEVICE = "cuda if visible, else cpu"
+#: A GPU of the job (``SaupUQ.needs_gpu``).
+DEVICE = "cuda"
 #: Special tokens of a RoBERTa pair: ``<s> q </s></s> c </s>``.
 _PAIR_SPECIALS = 4
 
@@ -101,19 +100,14 @@ class SquadModel:
 
     def load(self, gpu: Optional[str] = None) -> "SquadModel":
         """Load the model on the GPU *gpu* (a real id, ``UQContext.gpu_ids``),
-        else on torch's current device; on the CPU when no GPU is visible."""
+        else on torch's current device."""
         import torch
         from transformers import AutoModelForQuestionAnswering
 
         from reasoner_component.vllm_server.process import visible_gpus
 
         if not torch.cuda.is_available():
-            self.device = "cpu"
-            print("[UQ] saup: no GPU visible, the distance model runs on the CPU")
-            self.model = AutoModelForQuestionAnswering.from_pretrained(
-                MODEL_PATH, revision=MODEL_REVISION, dtype=getattr(torch, DTYPE), device_map={"": self.device})
-            self.model.eval()
-            return self
+            raise RuntimeError("saup scores its distances on a GPU: none is visible")
         visible = visible_gpus()
         # The GPU's position among torch's devices (they are the visible ones
         # unless CUDA started under another CUDA_VISIBLE_DEVICES).

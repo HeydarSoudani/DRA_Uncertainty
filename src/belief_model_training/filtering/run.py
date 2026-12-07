@@ -1,4 +1,5 @@
-"""Stage filter: what the training stages train on (CPU only).
+"""Stage filter: what the training stages train on (CPU; a vLLM teacher's
+server on the job's GPUs only while it makes beliefs not banked yet).
 
 Each split's episodes are read once, without beliefs (finished, judged,
 answered).  The RL train set is selected first (the length rule, then
@@ -127,11 +128,12 @@ def write_rl_episodes(paths: RunPaths, sets: Dict[str, List[Episode]], counts: D
     return all_counts
 
 
-def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]) -> None:
+def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode],
+                         server: "LazyTeacherServer") -> None:
     """The teacher's beliefs of *kind* of the queries of *episodes* not
     banked yet (``runs.bank_teacher_beliefs``: made and banked), on the
-    teacher's backend (:func:`teacher_server`: a vLLM teacher's server only
-    when a belief is missing)."""
+    teacher's backend (*server*: the teacher's vLLM server is started only
+    when a belief is missing, once for the stage)."""
     from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
 
     missing: Dict[str, Dict[str, str]] = {}
@@ -147,9 +149,31 @@ def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]
             missing[dataset] = queries
     if not missing:
         return
-    with teacher_server(cfg):
-        for dataset, queries in missing.items():
-            bank_teacher_beliefs(dataset, cfg.teacher, kind, queries, cfg.filter.workers, tag="[stage filter]")
+    server.ensure()
+    for dataset, queries in missing.items():
+        bank_teacher_beliefs(dataset, cfg.teacher, kind, queries, cfg.filter.workers, tag="[stage filter]")
+
+
+class LazyTeacherServer:
+    """The teacher's server (:func:`teacher_server`), started at the first
+    :meth:`ensure` inside the ``with`` block and stopped at its end, so the
+    gold and the silver beliefs share one server."""
+
+    def __init__(self, cfg: TrainingConfig) -> None:
+        self.cfg = cfg
+        self._stack = contextlib.ExitStack()
+        self._started = False
+
+    def ensure(self) -> None:
+        if not self._started:
+            self._stack.enter_context(teacher_server(self.cfg))
+            self._started = True
+
+    def __enter__(self) -> "LazyTeacherServer":
+        return self
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self._stack.__exit__(*exc)
 
 
 @contextlib.contextmanager
@@ -193,30 +217,34 @@ def run_filter(cfg: TrainingConfig) -> None:
     rl_train, rl_train_counts = select_rl_train(cfg, loaded[RL_SETS["train"]], rl_warnings)
     rl_loaded = {"train": rl_train, "val": loaded[RL_SETS["val"]]}
 
-    # The gold beliefs no teacher run made: the rl train episodes kept and
-    # the val ones (the teacher may have run on part of them, --limit).
-    bank_episode_beliefs(cfg, GOLD_BELIEFS, [ep for split in ("train", "val") for ep in rl_loaded[split]])
-    no_gold: Dict[str, Counter] = {}
-    episodes: Dict[str, List[Episode]] = {}
-    for split in sorted(set(SETS.values())):
-        episodes[split], no_gold[split] = attach_gold_beliefs(loaded[split], cfg.teacher,
-                                                              tag=f"[stage filter] {split}:")
-    rl_sets: Dict[str, List[Episode]] = {}
-    rl_counts: Dict[str, Counter] = {"train": rl_train_counts}
-    for set_name, split in RL_SETS.items():
-        if split in episodes:
-            rl_sets[set_name] = episodes[split]
-            rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(no_gold[split].values())
-        else:
-            rl_sets[set_name], dropped = attach_gold_beliefs(rl_loaded[set_name], cfg.teacher,
-                                                             tag=f"[stage filter] {split}:")
-            rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(dropped.values())
+    # One teacher server (if any belief is missing) for the gold and the
+    # silver beliefs.
+    with LazyTeacherServer(cfg) as server:
+        # The gold beliefs no teacher run made: the rl train episodes kept and
+        # the val ones (the teacher may have run on part of them, --limit).
+        bank_episode_beliefs(cfg, GOLD_BELIEFS, [ep for split in ("train", "val") for ep in rl_loaded[split]],
+                             server)
+        no_gold: Dict[str, Counter] = {}
+        episodes: Dict[str, List[Episode]] = {}
+        for split in sorted(set(SETS.values())):
+            episodes[split], no_gold[split] = attach_gold_beliefs(loaded[split], cfg.teacher,
+                                                                  tag=f"[stage filter] {split}:")
+        rl_sets: Dict[str, List[Episode]] = {}
+        rl_counts: Dict[str, Counter] = {"train": rl_train_counts}
+        for set_name, split in RL_SETS.items():
+            if split in episodes:
+                rl_sets[set_name] = episodes[split]
+                rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(no_gold[split].values())
+            else:
+                rl_sets[set_name], dropped = attach_gold_beliefs(rl_loaded[set_name], cfg.teacher,
+                                                                 tag=f"[stage filter] {split}:")
+                rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(dropped.values())
 
-    # The teacher's silver init beliefs (the targets of the init samples)
-    # of the queries of the SFT sets' episodes.
-    init_datasets = set(cfg.filter.sft_init_datasets)
-    bank_episode_beliefs(cfg, SILVER_BELIEFS, [ep for split in SETS.values() for ep in episodes[split]
-                                               if ep.dataset in init_datasets])
+        # The teacher's silver init beliefs (the targets of the init samples)
+        # of the queries of the SFT sets' episodes.
+        init_datasets = set(cfg.filter.sft_init_datasets)
+        bank_episode_beliefs(cfg, SILVER_BELIEFS, [ep for split in SETS.values() for ep in episodes[split]
+                                                   if ep.dataset in init_datasets], server)
 
     sft_counts = build_samples(cfg, paths, episodes, datasets, not_built)
     for set_name, split in SETS.items():
@@ -258,7 +286,7 @@ def load_selected_episodes(cfg: TrainingConfig, paths: RunPaths, set_name: str, 
     the ones whose run no longer has them, or whose answer was judged again
     since (another y), are reported and left out."""
     rows = [r for r in read_jsonl(paths.rl_episodes) if r["set"] == set_name]
-    wanted = {f"{r['dataset']}/{r['split']}/{r.get('agent_model', r.get('policy_model'))}/{r['qid']}": r["y"] for r in rows}
+    wanted = {f"{r['dataset']}/{r['split']}/{r['agent_model']}/{r['qid']}": r["y"] for r in rows}
     sh = cfg.shared
     datasets = [d for d in sh.training_datasets if any(r["dataset"] == d for r in rows)]
     loaded = load_episodes(cfg.inference_output, datasets, RL_SETS[set_name], sh.agent_models, sh.retriever,

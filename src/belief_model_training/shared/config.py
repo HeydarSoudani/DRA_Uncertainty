@@ -59,8 +59,9 @@ class SharedConfig:
     belief_teacher: str = "qwen3.6_27b"
     # Where the teacher runs (dra_inference's hidden uq_backend: vllm | api); with its name it labels the teacher's runs and files
     # (TrainingConfig.teacher: uq/belief_model/{label}/, filter/{label}/), which
-    # the stages filter, sft and rl read.
-    teacher_backend: str = "api"
+    # the stages filter, sft and rl read.  vllm: the teacher runs where the
+    # student is served and evaluated (uq_stage.eval_backend).
+    teacher_backend: str = "vllm"
     # The student: a local base --uq-model of dra_inference
     # (utils.models.STUDENT_BELIEF_MODELS), the SFT start; its runs are
     # under BELIEF_TRAINING_ROOT/{student} and served as {student}_{run} (--belief-student).
@@ -213,7 +214,7 @@ class TrainingConfig:
     @property
     def teacher(self) -> str:
         """The teacher's label (``utils.models.uq_model_label``: its name on
-        its backend, ``qwen3.6_27b_api``): its uq runs
+        its backend, ``qwen3.6_27b_vllm``): its uq runs
         (``uq/belief_model/{label}/``) and filter files (``filter/{label}/``)."""
         return uq_model_label(self.shared.belief_teacher, self.shared.teacher_backend)
 

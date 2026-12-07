@@ -13,12 +13,19 @@ mean propagated uncertainty of the typed dependency edges into node i;
 Gap_i the goal coverage gap.  The trajectory's ``tau_score`` is the mean
 risk, its ``tau_confidence`` ``1 / (1 + tau)``.
 
-The original file, verbatim, except one split: ``calculate_trajectory_tau_score``
-builds each message's state in its loop; here :func:`build_states` builds
-them and :func:`score_states` is the original loop over them, so one
-query's states are scored under many configurations
-(``methods.rupa.method``: RUPA's search).  ``calculate_trajectory_tau_score``
-is both, as before.
+The original file, verbatim, except two changes:
+
+* one split: ``calculate_trajectory_tau_score`` builds each message's state
+  in its loop; here :func:`build_states` builds them and
+  :func:`score_states` is the original loop over them, so one query's
+  states are scored under many configurations (``methods.rupa.method``:
+  RUPA's search).  The original entry point (the two in turn) is left out:
+  nothing here calls it.
+* a message may state its ``observation_quality`` (:func:`_given_quality`),
+  used instead of the keyword check: ours is set from the search outcome
+  (``methods.rupa.nodes``), as retrieved documents hold the keywords
+  (``ERROR_HINTS``) as content, not as a tool failure.  A message without
+  it is scored as the original scores it.
 
 The original module docstring:
 
@@ -349,9 +356,17 @@ def _build_state(msg: Any) -> TrajectoryStepState:
         ui=_extract_uncertainty(msg),
         tool_signatures=tool_signatures,
         observation_text=observation_text,
-        observation_quality=_observation_quality(observation_text),
+        observation_quality=_given_quality(msg, observation_text),
         action_tokens=action_tokens,
     )
+
+
+def _given_quality(msg: Any, observation_text: str) -> float:
+    """The message's ``observation_quality`` when it states one (ours: from
+    the search outcome, ``methods.rupa.nodes``), else the original's
+    keyword check (:func:`_observation_quality`)."""
+    given = _safe_get_attr(msg, "observation_quality")
+    return _observation_quality(observation_text) if given is None else float(given)
 
 
 def _weighted_mean(values: list[float], decay: float) -> float:
@@ -883,12 +898,3 @@ def score_states(
         "mean_interaction_gap": float(np.mean([step["interaction_gap"] for step in per_step])),
         "per_step": per_step,
     }
-
-
-def calculate_trajectory_tau_score(
-    messages: list[Any],
-    goal_text: str,
-    config: Optional[TrajectoryTAUConfig] = None,
-) -> dict[str, Any]:
-    """The original entry point: :func:`build_states`, then :func:`score_states`."""
-    return score_states(build_states(messages), goal_text, config)

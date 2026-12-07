@@ -28,8 +28,8 @@ AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS H100s (default 4
 AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm and oss_120b want 2 or more
 AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 H100 (the retriever's) and its 16 CPUs
 STAGE=uq scripts/run_dra_inference.sh                    # no GPU (rome): UQ_METHOD=verbalized_confidence
-STAGE=uq UQ_METHOD=rupa,saup,p_true,dog scripts/run_dra_inference.sh  # no GPU (rome): CPU and OpenRouter methods
-STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: tracer, tracer_text or a sampling method
+STAGE=uq UQ_METHOD=rupa,p_true,dog scripts/run_dra_inference.sh  # no GPU (rome): CPU and OpenRouter methods
+STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: tracer, tracer_text, saup or a sampling method
 STAGE=uq UQ_METHOD=belief_model,crg scripts/run_dra_inference.sh  # GPUS H100s (default 4): the uq model's vLLM server
 STAGE=eval scripts/run_dra_inference.sh                  # no GPU (rome)
 ```
@@ -300,9 +300,9 @@ another port is not reachable.
 
 | methods | backend | resources |
 |---|---|---|
-| `verbalized_confidence`, `sp`, `perplexity`, `mte`, `self_certainty`, `rupa`, `saup` | none (no LLM) | CPU (`saup`'s distance model on a GPU when one is visible) |
+| `verbalized_confidence`, `sp`, `perplexity`, `mte`, `self_certainty`, `rupa` | none (no LLM) | CPU |
 | `p_true`, `verb_1s`, `hedging`, `dog`, `sufficient_context` (one call per query) | `api` | none |
-| `tracer`, `tracer_text` | none (no LLM) | 1 GPU (the embedder) |
+| `tracer`, `tracer_text`, `saup` | none (no LLM) | 1 GPU (the embedder; `saup`'s distance model) |
 | `belief_model` (calls per search iteration), `crg` (a tool conversation) | `vllm` | one server for the stage, a copy per GPU |
 | `self_consistency`, `reasoning_consistency`, `rrr_consistency`, `r2c` (their judge calls) | `api` | the run's retriever, and a `vllm` run's agent server |
 
@@ -328,16 +328,16 @@ token logprobs (`p_true` and its step-U variants read them there); on OpenRouter
 it, every other call to the precision pin `BELIEF_OPENROUTER_PROVIDER`). A method's settings record the backend
 (`uq_backend`) and, on vLLM, the server (`uq_server`: vLLM version, context length, server arguments); another server
 runs the method again; a server this run did not start is recorded as `{"reused": true}` (one already on the port,
-`DRA_REUSE_VLLM=1`) or `{"external": true}` (`$UQ_VLLM_API_BASE`), its settings unknown. The context window is 131072 tokens on vLLM (65536 for the 4B models); a longer prompt is saved
+`DRA_REUSE_VLLM=1`) or `{"external": true}` (`$UQ_VLLM_API_BASE`), its settings unknown. The context window on vLLM is the server's `max_model_len` (registry): 262144 tokens for Qwen3.6-27B, 131072 for Qwen3.5-9B, 65536 for the 4B models; a longer prompt is saved
 with a context-window error and no score, as on OpenRouter.
 
 Order and GPUs (`run_uq` in `src/pipeline/uq_stage.py`, `plan_uq_gpus` in `src/pipeline/resources.py`). The stage
 runs its methods in phases, whatever the `--uq-method` order: the methods needing no GPU (no LLM, or the LLM on
-`api`), then `tracer` and `tracer_text` (their embedder on a GPU, nothing else on it), then the methods on `vllm` under
+`api`), then `tracer`, `tracer_text` and `saup` (their embedder or distance model on a GPU, nothing else on it), then the methods on `vllm` under
 one server (the uq port, see [Ports](#vllm-server-ports)) on every GPU, one copy per GPU (TP group), then the sampling
 methods. A phase's server is started only for its methods with queries to run and stopped after the last of them, so
-`--stage all` starts it once the generate stage released its GPUs. A method needing a GPU (`tracer`, `tracer_text`, a
-method on `vllm`) in a job without one stops the stage before any query runs. The sampling methods' LLM is on `api`;
+`--stage all` starts it once the generate stage released its GPUs. A method needing a GPU (`tracer`, `tracer_text`,
+`saup`, a method on `vllm`) in a job without one stops the stage before any query runs. The sampling methods' LLM is on `api`;
 on a model with `vllm` only they run under a server of their own:
 
 | sampling methods | layout |
@@ -348,8 +348,9 @@ on a model with `vllm` only they run under a server of their own:
 `scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_METHOD`, `UQ_MODEL`, `GPUS`). Weights
 come from `$DRA_MODELS_DIR/<org>--<model>/` when pre-staged there, else from the Hugging Face cache.
 `$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server, and the script requests
-no GPU for it. A vLLM model's belief bank key names the weights its server loads (`{model}@{path}`), so a bank is read without
-the server.
+no GPU for it. A base uq model's belief bank key is its `--uq-model` name (e.g. `qwen3.6_27b`), the same on `vllm`
+and `api`, so both backends read the same beliefs; a trained belief model's names the checkpoint its server loads
+(`{model}@{path}`), so a bank is read without the server.
 
 ## Uncertainty quantification methods
 
@@ -363,7 +364,7 @@ answer is correct. Adding a method is a new package with its `method.py`, listed
 | `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/queries.jsonl` |
 | `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}_{backend}/{qid}.jsonl`, `.md` |
 | `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) = the mean -logprob of the agent's tokens at the step (as RUPA's code), propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation (AUROC only: the confidence 1/(1+τ) is a ranking); needs the agent's logprobs (a `vllm` agent run) | none | QA | `uq/rupa/queries.jsonl` |
-| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; a GPU when one is visible, else the CPU), and the uniform RMS; confidence 1/(1+U_agent), AUROC only; needs the agent's logprobs | none | QA | `uq/saup/queries.jsonl` |
+| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; on a GPU of the job, the stage stops without one), and the uniform RMS; confidence 1/(1+U_agent), AUROC only; needs the agent's logprobs | none | QA | `uq/saup/queries.jsonl` |
 | `tracer` | TRACER (ported from sinatayebati/agent-tracer): per step max(U_i, Da, Do_agent), U_i TRACER's Eq. 7 (the mean -logprob of the step's content tokens), Da/Do from Qwen3-Embedding-4B (needs a GPU); default configuration, confidence = -risk (AUROC only); needs the agent's logprobs | none | QA | `uq/tracer/queries.jsonl` |
 | `tracer_text` | TRACER text-only as DoG App. K.4 (U = 0): default configuration, and DoG's grid picked by Brier out of fold in the evaluation (needs a GPU) | none | QA | `uq/tracer_text/queries.jsonl` |
 | `sp`, `perplexity`, `mte`, `self_certainty` | white-box baselines (arXiv 2611.35777 App. B.1) on the agent's tokens per step: sequence probability, perplexity, mean token entropy (top-20 renormalized), self-certainty (raw top-20); the last step (headline), mean and max over the trajectory; confidence -u, AUROC only; need the agent's logprobs | none | QA | `uq/{method}/queries.jsonl` |
@@ -485,8 +486,9 @@ The banks:
 Rules of a bank line:
 
 - It is used only when the query id and text, `belief_model`, the query shape, `max_beliefs` and a hash of the
-  init prompt all match, so a changed prompt or cap extracts again. A `vllm/` model is keyed with the checkpoint
-  its server loaded (`{model}@{path}`), so two checkpoints served under one name do not share beliefs.
+  init prompt all match, so a changed prompt or cap extracts again. A base uq model is keyed by its `--uq-model`
+  name (`qwen3.6_27b`), one key for its `vllm` and `api` routes; a trained belief model with the checkpoint its
+  server loaded (`{model}@{path}`), so two checkpoints served under one name do not share beliefs.
 - A truncated reply is asked once more and fails when truncated again. A failed extraction is never added, so every
   belief list a run uses is banked.
 - A query extracted by two processes at once keeps the line banked first. Each process reads only the lines added
@@ -802,7 +804,7 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 ```
 
 `{agent}` is the `--agent-model` name (`oss_20b`, not the internal agent `oss`), as is `agent.model` in
-`run_config.json` (runs before 2026-12-05: `agent.policy_model`, read as `agent.model`). `_{query_key}` is in the name only when it is not the dataset's default. Each fact has one file: the run settings are
+`run_config.json`. `_{query_key}` is in the name only when it is not the dataset's default. Each fact has one file: the run settings are
 in `run_config.json` only, the final generation in `generation/{qid}.md` only, the aggregates in `eval/metrics.md` only.
 `eval/per_query.csv` repeats per-query values of the other files (correctness, s_T, verbalized confidence, tokens): it is
 evaluation output, rebuilt by every evaluation and never read by inference or training. An evaluation removes the

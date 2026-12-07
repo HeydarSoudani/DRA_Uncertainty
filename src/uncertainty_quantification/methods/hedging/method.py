@@ -23,10 +23,11 @@ call, then the ``final_answer`` step), ϕ(s_t) K.3's step format
 (:func:`step_text`)::
 
     Step t --- Thought: <thought>
-    Tool: <toolName>(<input>)
-    Observation: <observation>
+      Tool: <toolName>(<input>)
+      Observation: <observation>
 
-("The Tool and Observation fields are omitted if they are empty"; the
+(K.3's verbatim block, the two-space indent included; "The Tool and
+Observation fields are omitted if they are empty"; the
 input printed as DoG's code prints it, ``js_repr``), and a the agent's
 committed answer (``shared.committed_answer``; "" when it gave none: the
 judge is called all the same, as DoG's code calls its baselines).  K.3
@@ -40,7 +41,9 @@ It is where the agent commits to its answer and hedges most.  ``strip`` removes
 the stated numerical confidences with Tao et al.'s F.3 regexes, as printed
 (``strip``; its patterns read digits only, so "Confidence: 0.85" leaves ".85", as in
 the paper; nine patterns, as DoG states).  The judge gets the question and R in Tao et al.'s F.2 prompt,
-verbatim, with its four few-shot examples (``prompts/user.txt``:
+verbatim, with its four few-shot examples (``prompts/user.txt``, as the
+paper's LaTeX source writes it: straight apostrophes, a blank line after
+each paragraph and example;
 ``{Question}``, ``{Response}``), as one user message, and ends with
 "Confidence score: p"; p is read with DoG's regex (``parse``).  A reply
 without it has no score.
@@ -60,9 +63,9 @@ Where it departs from Tao et al. and DoG, and why:
   query is not saved and the next uq stage runs it again (DoG: missing), as
   for every uq method.
 
-Records of a query (its line of ``uq/hedging/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
+Records of a query (its line of ``uq/hedging/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 5::
 
-    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 5, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 61234,
              "tokens": {"input_tokens": 11034, "output_tokens": 8, "total_tokens": 11042, "num_calls": 1}}
     last    {"record": "final", "query_id": "q1", "confidence": 0.8, "parsed": true,
@@ -80,6 +83,9 @@ Schema 2 (2026-12-01): τ from ``shared.tool_steps`` in K.3's ϕ, nothing
 cut; a query without an answer is judged; common final fields.
 Schema 3 (2026-12-03): the answer turn's reasoning is the ``final_answer``
 step's Thought (it was left out); the ninth stripping regex (``strip``).
+Schema 4 (2026-12-07): ϕ's Tool and Observation lines indented two spaces
+(K.3's verbatim block); the F.2 prompt as its LaTeX source (straight
+apostrophes, blank lines).
 """
 
 from pathlib import Path
@@ -90,6 +96,7 @@ from ...shared.baseline import (API_REQUEST_TIMEOUT, TrajectoryBaseline, baselin
                                 context_window_error, final_fields, last_finish_reason, usage_since)
 from ...shared.prompts import fill, read_prompt
 from ...shared.saved_query import SavedQuery
+from ...shared.uq_llm import request_timeout
 from ...shared.tool_steps import FINAL_ANSWER_TOOL, ToolStep, js_repr, js_string, observation_text
 from ..verbalized_confidence.confidence import verbalized_confidence
 from .parse import judge_confidence
@@ -119,10 +126,10 @@ def step_text(step: ToolStep) -> str:
         thought = (step.input.get("reasoning") or "").strip() or None
     lines = [f"Step {js_string(step.step)} --- Thought: {thought or ''}"]
     if step.tool:
-        lines.append(f"Tool: {step.tool}({js_repr(tool_input)})")
+        lines.append(f"  Tool: {step.tool}({js_repr(tool_input)})")
     observation = observation_text(step.observation)
     if observation:
-        lines.append(f"Observation: {observation}")
+        lines.append(f"  Observation: {observation}")
     return "\n".join(lines)
 
 
@@ -142,8 +149,10 @@ class HedgingUQ(TrajectoryBaseline):
     name = "hedging"
     description = ("an LLM judge's confidence from the hedging language of the agent's trajectory and answer, "
                    "stated confidences removed (Tao et al. 2025 linguistic hedging, as adapted in DoG App. K.3)")
-    schema_version = 3
-    eval_min_schema = 3
+    #: Schema 5 (2026-12-07): the committed answer also reads an ``Exact
+    #: Answer:`` inside a line (``agent_answer``).
+    schema_version = 5
+    eval_min_schema = 5
     scores = (Score("Hedging", "hedging", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -173,7 +182,7 @@ class HedgingScorer(UQScorer):
         progress("hedging judge call")
         try:
             reply = self.llm.complete([{"role": "user", "content": prompt}], max_tokens=MAX_TOKENS,
-                                      request_timeout=API_REQUEST_TIMEOUT)
+                                      request_timeout=request_timeout(self.llm, API_REQUEST_TIMEOUT))
         except Exception as exc:  # noqa: BLE001
             error = context_window_error(exc)
             if error is None:  # not saved: the next uq stage runs it again

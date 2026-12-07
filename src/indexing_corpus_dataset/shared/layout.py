@@ -205,8 +205,8 @@ DATASET_SPECS = {
     ),
     # frames and webshaper: FRAMES and WebShaper questions over
     # corpus_wiki_web, as infoseek_hard.  Binary
-    # qrels from an LLM judge of each (fact, passage) pair on the first 10
-    # passages of a page: a passage is relevant when it states a fact of
+    # qrels from an LLM judge of each (fact, passage) pair on a page's first
+    # passages (window: p95 of passages per gold page, WINDOW_QUANTILE): a passage is relevant when it states a fact of
     # the question; a gold page without a judged relevant passage gets its
     # first passage, except a web page whose every pair is unrelated
     # (``empty_web``, no gold passage).

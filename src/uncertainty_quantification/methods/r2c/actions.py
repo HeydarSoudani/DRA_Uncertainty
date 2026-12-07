@@ -35,6 +35,7 @@ from utils.documents import doc_id, doc_text
 
 from ...shared.baseline import API_REQUEST_TIMEOUT
 from ...shared.prompts import fill, read_prompt
+from ...shared.uq_llm import request_timeout
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
 _PARAPHRASE = read_prompt(PROMPT_DIR / "query_paraphrase.txt")
@@ -59,7 +60,7 @@ TEMPERATURE = 1.0
 def _generate(llm, prompt: str, temperature: float) -> str:
     """One helper reply (one user message, as R2C's chat template)."""
     return llm.complete([{"role": "user", "content": prompt}], max_tokens=MAX_TOKENS, temperature=temperature,
-                        request_timeout=API_REQUEST_TIMEOUT) or ""
+                        request_timeout=request_timeout(llm, API_REQUEST_TIMEOUT)) or ""
 
 
 # ── Query paraphrasing (qp) ────────────────────────────────────────────────

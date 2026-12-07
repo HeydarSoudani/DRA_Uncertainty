@@ -1,0 +1,8 @@
+Question: {question}
+
+Answer: {answer}
+
+Pages:
+{pages}
+
+Write the facts and assign each its pages.

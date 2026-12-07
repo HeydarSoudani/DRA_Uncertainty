@@ -1,5 +1,5 @@
-"""Training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val,
-trqa_ecommerce_val), each a
+"""Training datasets (infoseek_hard, frames, webshaper, openresearcher,
+trqa_wiki12_val, trqa_ecommerce_val), each a
 dataset of dra_inference, built in two stages
 (``experiments/training/train_belief_model.py``):
 
@@ -30,18 +30,18 @@ value; TRQA: one per member, with the property and aggregation;
 questions, stats.json) stays in data_raw/training_datasets_raw/D.
 
 Corpus (``corpus/``): corpus_wiki_web, the one corpus file of
-infoseek_hard, frames and webshaper (DATA_ROOT/wiki_web/corpus, its index
+infoseek_hard, frames, webshaper and openresearcher (DATA_ROOT/wiki_web/corpus, its index
 in DATA_ROOT/wiki_web/indices; ``corpus/corpus_file.py``): corpus_wiki,
 InfoSeek's wiki-25-512 (Wikipedia 2025 in chunks of 512 tokens,
-downloaded once), then corpus_web, WebShaper's web gold pages cut the
-same way (a build file of webshaper).  The TRQA datasets search
+downloaded once), then corpus_web, the web gold pages of webshaper and
+openresearcher cut the same way (a build file of webshaper).  The TRQA datasets search
 trqa_test's corpus.
 
 Gold passages (``gold_passages/``): a gold page is found by its title;
 the gold passages (chunks) of a page are found by an LLM judge, one call
 per (fact, passage) pair, TRQA's property check, on the first passages
 of the page (``select.chunk_window``: infoseek_hard 2, frames and
-webshaper the p95 passages per gold page).  The gold pages are given; the
+webshaper the p95 passages per gold page, openresearcher the p90).  The gold pages are given; the
 facts only help locate their gold passages: a passage is gold when the
 judge finds a fact in it.  A Wikipedia page where the judge finds none
 gets its first passage (its lead); a web page gets none (``not_found``, or
@@ -66,6 +66,12 @@ webshaper: WebShaper questions; one fact per triple of its formalization,
 written by code, judged on the first passages (the p95 page length) of the pages an LLM maps
 it to (by title; a fact without a page on every page, a page without a
 fact on every fact); binary qrels.
+
+openresearcher: OpenResearcher's Voyager1.0 and WebDancer questions; facts
+of the question and the answer written by an LLM that maps each to the
+gold pages likely to state it, judged on the first passages (the p90 page
+length) of those pages (as webshaper: a fact without a page on every page,
+a page without a fact on every fact); binary qrels.
 
 trqa_wiki12_val, trqa_ecommerce_val: the TRQA wiki1 + wiki2 (ecommerce)
 validation questions of DATA_ROOT/trqa_raw with their members from the

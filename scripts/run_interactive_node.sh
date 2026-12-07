@@ -10,13 +10,14 @@
 #   1. LAUNCH (run from a login node, outside any allocation):
 #        bash scripts/run_interactive_node.sh            # h100 (default)
 #        bash scripts/run_interactive_node.sh a100
-#      Grabs an interactive 2-GPU node and drops you into a bash shell that has
-#      already activated `base` and exported the project env vars.
+#      Grabs an interactive node (1 GPU by default, GPUS=N for more) and drops
+#      you into a bash shell that has already sourced scripts/_activate.sh
+#      (modules, project venv, project env vars).
 #
 #   2. SETUP (source it once you are already on a node):
 #        source scripts/run_interactive_node.sh
-#      Activates `base` + exports the project env vars in your current shell.
-#      LAUNCH mode does this for you automatically, so you rarely call it byhand.
+#      Sources scripts/_activate.sh (modules, venv, env vars) in your current
+#      shell. LAUNCH mode does this for you, so you rarely call it by hand.
 #
 # Overridable via env: TIME=2:00:00 GPUS=4 bash scripts/run_interactive_node.sh a100
 # ──────────────────────────────────────────────────────────────────────────────
@@ -42,20 +43,19 @@ fi
 set -euo pipefail
 
 PARTITION="${1:-h100}"
-TIME="${TIME:-2:00:00}"
+TIME="${TIME:-3:00:00}"
 GPUS="${GPUS:-1}"
 
 case "$PARTITION" in
     a100|gpu_a100) PART=gpu_a100; CPUS_PER_GPU=18; MEM_PER_GPU=120 ;;
-    h100|gpu_h100) PART=gpu_h100; CPUS_PER_GPU=16; MEM_PER_GPU=180 ;;
+    h100|gpu_h100) PART=gpu_h100; CPUS_PER_GPU=16; MEM_PER_GPU=160 ;;
     *)
         echo "ERROR: unknown partition '$PARTITION' (expected 'a100' or 'h100')" >&2
         exit 1 ;;
 esac
 
-# cpu / mem scale with GPUs (standard Snellius per-GPU ratios). Changing only
-# GPUS keeps the request balanced; GPUS=2 reproduces the original sizes
-# (a100: 36c/240GB, h100: 32c/360GB).
+# cpu / mem scale with GPUs (per GPU: a100 18c/120GB, h100 16c/160GB), so
+# changing only GPUS keeps the request balanced (GPUS=2 on h100: 32c/320GB).
 CPUS=$(( GPUS * CPUS_PER_GPU ))
 MEM="$(( GPUS * MEM_PER_GPU ))GB"
 
@@ -63,7 +63,7 @@ echo "[run_interactive_node] requesting: $PART  gpus=$GPUS  cpus=$CPUS  mem=$MEM
 
 # Launch the allocation and set up the env inside the new shell. We start an
 # interactive bash with an rcfile that first runs the normal ~/.bashrc, then
-# sources this script in SETUP mode so `base` + the env vars are active the
+# sources this script in SETUP mode so the venv + env vars are active the
 # moment the prompt appears.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 # NB: the rcfile must live on a SHARED filesystem. srun launches bash on the

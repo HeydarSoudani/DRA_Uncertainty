@@ -1,8 +1,9 @@
 """Stage data_relevance: the gold passages (qrels), rows and split of the
 prepared questions of a training dataset (``DatasetPaths.prepared``, stage
 data_prepare), with the LLM calls that locate the gold passages: the fact
-writer (frames, webshaper; ``--fact-model``) and the judge of the gold
-passages (infoseek_hard, frames, webshaper; ``--judge-model``).  The TRQA datasets
+writer (frames, webshaper, openresearcher; ``--fact-model``) and the judge
+of the gold passages (infoseek_hard, frames, webshaper, openresearcher;
+``--judge-model``).  The TRQA datasets
 make no call (TRQA's qrels): the stage writes its rows and split only.
 No beliefs here: the stage finds the relevant passages of each question;
 the belief model makes its gold beliefs when it first needs them (stage

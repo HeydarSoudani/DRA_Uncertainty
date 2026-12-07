@@ -11,7 +11,7 @@ Code:   none released by its authors (``NOTICE.md``); this follows the
         distances; RUPA's GAIA evaluation has no Da/Do and so scores the
         uniform RMS, our "RMS (uniform)".  Not run here.
 
-What it does (no LLM call; the distance model on a GPU when one is visible, else the CPU).  Each agent step
+What it does (no LLM call; the distance model on a GPU of the job, ``needs_gpu``).  Each agent step
 (``shared.agent_steps``: one per search iteration, all its searches in it,
 then the answer turn) has its step uncertainty U_i and a situational weight
 W_i; the agent's uncertainty is their weighted root mean square, U_agent =
@@ -53,6 +53,12 @@ Where it departs from the paper, and why:
   D_a (the paper writes Dis(Z_n, Q)); the confidence map (none given).
 * Not run: SAUP-PD (its balance factor is not given) and SAUP-HMMD (an HMM
   trained on hand-labelled trajectory states).
+* Another reproduction, not followed: Vazhentsev et al., "Bayesian Evidence
+  Fusion for Uncertainty Quantification of AI Agents" (arXiv 2611.35777,
+  App. B.1) run SAUP with MTE as U_t, embedding distances and weights from
+  a Gaussian HMM fitted without labels.  Here U_i is the paper's Eq. 3 and
+  the weights its training-free surrogates (Algorithm 1); their positional
+  weights t/N are SAUP-P's.
 
 Run: ``uq/saup/``.  The distance model is recorded in the run's settings:
 another one runs every query again.
@@ -89,7 +95,7 @@ from ...shared.token_measures import mean_nll
 from . import distance
 from .aggregate import confidence, position_weights, weighted_rms
 from .distance import QueryDistances, SquadModel
-from .trajectory import step_actions, step_text
+from .trajectory import step_actions, step_calls, step_text
 
 #: The paper.
 PAPER = "arXiv 2412.01033 (ACL 2025); no code released"
@@ -100,26 +106,20 @@ class SaupUQ(UQMethod):
 
     name = "saup"
     description = ("SAUP-P and SAUP-D: weighted RMS of the agent's step token uncertainty (mean -logprob, Eq. 3) "
-                   "with position or question/observation distance weights (RoBERTa SQuAD v2, on a GPU when one is visible, else the CPU), and "
+                   "with position or question/observation distance weights (RoBERTa SQuAD v2, on a GPU), and "
                    "the uniform RMS")
     tasks = ("qa",)
     uses_llm = False
     reads_documents = True
     needs_logprobs = True
+    #: Its distance model: on the CPU no query of a 64-query run finished
+    #: in 10 minutes (94 cores, 2026-12-07).
+    needs_gpu = True
     schema_version = 2
     eval_min_schema = 2
     scores = (Score("SAUP-P", "saup_p", "confidence_p", probability=False),
               Score("SAUP-D", "saup_d", "confidence_d", headline=True, probability=False),
               Score("RMS (uniform)", "saup_rms", "confidence_rms", probability=False))
-
-    @classmethod
-    def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
-                     options: Dict[str, Any]) -> None:
-        # Not torch's view: CUDA started now would keep every GPU before the
-        # stage's plan restricts them.
-        from pipeline.resources import count_gpus
-        if not count_gpus():
-            raise SystemExit("saup scores its distances with RoBERTa (SQuAD v2) on a GPU: none is visible")
 
     def __init__(self, ctx) -> None:
         super().__init__(ctx)
@@ -179,9 +179,10 @@ class SaupScorer(UQScorer):
 
         progress(f"SAUP distances ({len(steps)} steps)")
         dist = QueryDistances(self.model, self.tokenizer)
-        texts = [step_text(saved, s, docs_of, self.max_passage_tokens) for s in steps]
+        calls = [step_calls(saved, s, docs_of, self.max_passage_tokens) for s in steps]
+        texts = [step_text(saved, s, c) for s, c in zip(steps, calls)]
         d_a = dist.distances([(saved.question, "\n\n".join(texts[:i + 1])) for i in range(len(steps))])
-        actions = [step_actions(saved, s, docs_of, self.max_passage_tokens) for s in steps]
+        actions = [step_actions(c) for c in calls]
         d_o_all = dist.distances([pair for pairs in actions for pair in pairs])
         d_o: List[float] = []
         at = 0

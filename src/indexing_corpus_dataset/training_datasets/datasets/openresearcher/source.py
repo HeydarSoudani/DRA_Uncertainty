@@ -5,7 +5,8 @@ the question with its answer), with the pages their MiroVerse trajectory
 scraped (``ZhuofengLi/MiroVerse-v0.1``, an open mirror of the gated
 ``miromind-ai/MiroVerse-v0.1``; the question's source is the trajectory's
 ``split``).  A question and its trajectory are joined by the question text
-(whitespace collapsed, lower case).
+(whitespace collapsed, lower case).  An answer that is a whole
+``\\boxed{...}`` loses the wrapper (``clean_answer``).
 
 The gold pages are the Serper pages then the pages scraped with a text, in
 order, without repeats (a failed scrape is left out).  The page texts the
@@ -24,6 +25,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 import pyarrow.parquet as pq
 
 from ...corpus.pages import dedup_gold, url_gold
+from ...pipeline.checks import norm_spaces
 from ...pipeline.source import hf_file
 
 GOLD_DOC = ("OpenResearcher/OpenResearcher-Corpus-Gold-Doc", "data/train-00000-of-00001.parquet",
@@ -42,6 +44,8 @@ _TEXT_FIELD = re.compile(r'^\s*\{\s*"text"\s*:\s*"')
 # A JSON string body: up to its closing quote, or the end of a cut reply.
 _STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*', re.S)
 _TRUNCATED = "\n... [Result truncated]"
+_BOXED = re.compile(r"\s*\\boxed\{(.*)\}\s*", re.S)
+_LATEX_TEXT = re.compile(r"\\text\{([^{}]*)\}")
 
 
 def info() -> dict:
@@ -51,8 +55,14 @@ def info() -> dict:
             "splits": list(SPLITS)}
 
 
-def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", str(text)).strip().lower()
+def clean_answer(answer) -> str:
+    """The release answer without its LaTeX wrapper: some answers are a
+    whole ``\\boxed{...}``, at times with ``\\text{...}`` inside."""
+    answer = str(answer).strip()
+    boxed = _BOXED.fullmatch(answer)
+    if boxed:
+        answer = _LATEX_TEXT.sub(r"\1", boxed.group(1)).strip()
+    return answer
 
 
 def _title(title) -> Optional[str]:
@@ -95,7 +105,7 @@ def _trajectories(questions: Dict[str, int]) -> Dict[int, dict]:
             for row in shard.read_row_group(group, columns=["split", "query", "messages"]).to_pylist():
                 if row["split"] not in SPLITS:
                     continue
-                qid = questions.get(_norm(row["query"]))
+                qid = questions.get(norm_spaces(row["query"]))
                 if qid is None:
                     continue
                 if qid in out:
@@ -119,7 +129,7 @@ def _is_en_wiki(entry: dict) -> bool:
 
 def load() -> Iterator[dict]:
     rows = pq.read_table(hf_file(GOLD_DOC)).to_pylist()
-    trajectories = _trajectories({_norm(r["query"]): r["query_id"] for r in rows})
+    trajectories = _trajectories({norm_spaces(r["query"]): r["query_id"] for r in rows})
     for row in sorted(rows, key=lambda r: r["query_id"]):
         trajectory = trajectories.get(row["query_id"])
         if trajectory is None:
@@ -147,7 +157,7 @@ def load() -> Iterator[dict]:
             page["title"] = titles.get(key)
         yield {
             "id": f"openresearcher_{row['query_id']}", "source": "openresearcher",
-            "question": row["query"].strip(), "answer": str(row["answer"]).strip(),
+            "question": row["query"].strip(), "answer": clean_answer(row["answer"]),
             "gold": dedup_gold(entries),
             "annotation": {"entity_names": []},
             "meta": {"ignored_urls": entries.count(None), "split": trajectory["split"],

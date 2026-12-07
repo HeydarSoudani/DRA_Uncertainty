@@ -1,7 +1,8 @@
 """Stage evaluate: a belief model on saved runs.
 
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
---uq-model {name}`` on the generated run of each agent: the belief model
+--uq-model {name}`` on the generated run of each agent (``shared.agent_models``,
+or the one given): the belief model
 over the saved trajectories (``uq/belief_model/{name}/``), then its
 evaluation, added to the run's ``eval/metrics.md`` next to the other uq
 runs (``uq_method`` ``belief_model/{name}``: s_T AUROC, Brier and ECE

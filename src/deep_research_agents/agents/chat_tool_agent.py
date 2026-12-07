@@ -583,16 +583,19 @@ class ChatToolAgent(BasicAgent):
                 except Exception as e:  # noqa: BLE001 - the query fails, below
                     raise RetrievalFailed(f"search {search_query!r} failed: {e}") from e
                 self._vprint_docs(iteration, docs[:self.seen_top_k], sub_iter=sub_iter)
+                # The turn's think and tokens go to its first search step,
+                # whatever calls (not searches, empty queries) came before it.
+                first_step = not steps
                 steps.append({
                     "action_type": "search",
-                    "think": reasoning if idx == 0 else "",
+                    "think": reasoning if first_step else "",
                     "search_query": search_query,
                     "docs": docs,
                     "all_docs": docs,
                     "component_doc_ids": [d.get("doc_id", "") for d in docs[: self.seen_top_k]],
                     "iteration": iteration,
                     "sub_iter": sub_iter,
-                    "tokens": self._step_tokens() if idx == 0 else None,
+                    "tokens": self._step_tokens() if first_step else None,
                 })
                 messages.append(self._build_tool_response_message(call["id"], self._format_search_results(docs)))
                 subqueries.append(search_query)

@@ -40,9 +40,11 @@ src/
 ├── searcher_component/       retrievers, rerankers, fusion
 ├── reasoner_component/       LLM generators (API, vLLM) + vLLM servers
 ├── pipeline/                 wiring of agent, searcher and the uq methods; multi-GPU workers
-├── uncertainty_quantification/  uncertainty methods (registry UQ_METHODS): methods/belief_model/ (beliefs,
-│                             belief state, signals, judges), methods/verbal/; shared/ (the saved run)
-├── belief_model_training/    teacher runs, filtering, SFT and RL of the belief model (not yet adapted to the uq stage)
+├── uncertainty_quantification/  uncertainty methods (registry UQ_METHODS: 20 methods in 16 folders of methods/,
+│                             e.g. methods/belief_model/ (beliefs, belief state, signals, judges),
+│                             methods/verbalized_confidence/, methods/white_box/ (4 methods)); shared/ (the saved run)
+├── belief_model_training/    teacher runs, filtering, SFT and RL of the belief model (teacher and evaluate run
+│                             dra_inference --stage uq)
 ├── evaluation/               scoring of a run, one package per metrics.md group
 ├── indexing_corpus_dataset/  dataset download and index building
 └── utils/                    shared leaf helpers (imports no other package): paths, models, documents,
@@ -62,13 +64,18 @@ data_raw/                     build files of the training datasets (training_dat
 ## Installation
 
 ```bash
-pip install -e .
+source scripts/_activate.sh
 ```
 
-This registers all packages so imports resolve from any working directory. Set `DRA_DATA_ROOT` (corpus + indices),
-`DRA_OUTPUT_ROOT` (run outputs) and `DRA_BELIEF_ROOT` (belief banks, default the repo's `data/`) to control
-where data is read and written (`src/utils/paths.py`; they can also be set in the project-root `.env`). On Slurm, `scripts/_activate.sh` loads the modules, activates the venv and exports
-these variables.
+`scripts/_activate.sh` (sourced by every Slurm script) loads the modules, activates the venv
+(`scripts/build_venv.sh`, `requirements.txt`) and puts `src/` on `PYTHONPATH`: the project is not pip-installed
+(`pip install -e .` works too, through `pyproject.toml`, but is not needed). Three variables move where data is
+read and written (`src/utils/paths.py`): `DRA_DATA_ROOT` (corpus + indices), `DRA_OUTPUT_ROOT` (run outputs,
+default `run_outputs/` of the checkout) and `DRA_BELIEF_ROOT` (belief banks, default the repo's `data/`).
+Precedence: a value in the environment (shell, sbatch `--export`) wins; else `scripts/_activate.sh` exports the
+defaults of `DRA_DATA_ROOT` and `DRA_OUTPUT_ROOT`, so after sourcing it a `.env` value of those two is not read;
+a `DRA_*` value in the project-root `.env` applies only to a variable still unset (`DRA_BELIEF_ROOT`, or any of
+them when `_activate.sh` is not sourced); else the code default.
 
 ## Data and indices
 
@@ -124,11 +131,26 @@ python -m indexing_corpus_dataset.indexing.index_builder \
 
 On Slurm: `sbatch scripts/run_index_builder.sh` (sets per-retriever arguments automatically). Build defaults live in
 `experiments/configs/index_build.yaml`. `--dataset infoseek_hard` (or frames, webshaper) builds the index of
-corpus_wiki_web in `DATA_ROOT/wiki_web/indices` (about 115 GB for qwen3_emb_4b Flat). The index builder has no
-incremental mode: any change of the corpus rows means encoding every row again, and the dense retriever stops when
-the index rows and the corpus rows differ. corpus_wiki_web is therefore not rewritten by default when WebShaper's
-web pages change: webshaper's data_prepare warns that it is behind corpus_web, and `web.write_corpus: true` in the
-data section of the training config rewrites it.
+corpus_wiki_web in `DATA_ROOT/wiki_web/indices` (about 115 GB for qwen3_emb_4b Flat). The index builder itself has
+no incremental mode, and the dense retriever stops when the index rows and the corpus rows differ. corpus_wiki_web
+is therefore not rewritten by default when WebShaper's web pages change: webshaper's data_prepare warns that it is
+behind corpus_web, and `web.write_corpus: true` in the data section of the training config rewrites it.
+
+After such a rewrite only the web rows (corpus_web, always last in corpus_wiki_web) need encoding:
+`index_builder` with `--corpus_path` on corpus_web, then `src/indexing_corpus_dataset/indexing/merge_flat_index.py`
+puts those vectors after the wiki rows of the existing Flat index by streaming bytes (the 115 GB index is never
+loaded). Each part is `--index PATH` (all its rows) or `--index PATH:ROWS` (its first ROWS rows), in row order. Two
+modes: copy (`--out` a new file, written through a temporary file; needs the space of the whole merged index) and
+in place (`--out` the first part's PATH, given as `PATH:ROWS`; needs only the appended rows' space). In place, the
+rows it drops are first written to `--backup` (a new Flat file), from which the old index can be restored by the
+same command in reverse; a rerun of an interrupted merge finishes it. No search job may read the index while it is
+merged in place. `--self-test` only checks both modes against faiss (every run does so first).
+
+```bash
+python src/indexing_corpus_dataset/indexing/merge_flat_index.py \
+    --out corpus_wiki_web_qwen3_emb_4b_Flat.index --index corpus_wiki_web_qwen3_emb_4b_Flat.index:11215099 \
+    --index NEW_WEB_ROWS.index --backup OLD_WEB_ROWS.index   # NEW_WEB_ROWS: the index built on corpus_web
+```
 
 To test a build, a small smoke index over gold and distractor passages checks entity recall:
 

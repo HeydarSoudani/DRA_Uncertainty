@@ -249,7 +249,11 @@ _SPECS: Tuple[ServerSpec, ...] = (
     _uq_model("Qwen/Qwen3.5-9B", "uq model Qwen3.5-9B", max_model_len=131072, dtype="bfloat16",
               model_gb=19.0, allowed_tp=(1, 2)),
     # FP8, the precision of its OpenRouter hosts; 24 heads / 4 kv heads.
-    _uq_model("Qwen/Qwen3.6-27B-FP8", "uq model Qwen3.6-27B-FP8", max_model_len=131072, max_num_seqs=64,
+    # Its native context (max_position_embeddings 262144): at 131072, 18 of
+    # 64 browsecomp_plus trajectories (oss-20b, 512-token passages, up to
+    # ~141k tokens) did not fit the trajectory baselines' prompts (p_true,
+    # verb_1s), mostly failed ones (2026-12-07).
+    _uq_model("Qwen/Qwen3.6-27B-FP8", "uq model Qwen3.6-27B-FP8", max_model_len=262144, max_num_seqs=64,
               model_gb=30.0, allowed_tp=(1, 2, 4)),
 )
 

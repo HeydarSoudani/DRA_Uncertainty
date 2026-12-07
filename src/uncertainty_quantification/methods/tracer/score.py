@@ -2,8 +2,10 @@
 ``src/tau2/orchestrator/orchestrator.py`` (``_calculate_and_attach_metrics``,
 the tool step of ``step``, ``_format_message_for_history``) and
 ``calculate_tracer_score`` of ``src/tau2/metrics/uncertainty.py``
-(commit dba3de2), ported for our saved runs; and the vectorized grid of
-DoG's text-only TRACER (App. K.4) the evaluation tunes.
+(commit dba3de2), ported for our saved runs; the vectorized grid of
+DoG's text-only TRACER (App. K.4) the evaluation tunes ``tracer_text``
+with; and TRACER's own search (``optimize_tracer_parameters.py``,
+:func:`tune_tracer`) it tunes ``tracer`` with.
 
 Steps: one per agent message.  A message's text is
 ``" | ".join([content] + ["Tool: {name}({arguments})" ...])`` (the
@@ -53,7 +55,8 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 from ...shared.saved_query import SavedQuery
-from ...shared.tool_steps import SEARCH_TOOL
+from ...shared.agent_steps import answer_turn_text
+from ...shared.tool_steps import SEARCH_TOOL, call_observation
 from .signals import Embed, hybrid_repetition, semantic_distance, tool_repetition
 
 
@@ -86,18 +89,15 @@ class AgentMessage:
 
 def agent_messages(saved: SavedQuery, docs_of, max_passage_tokens: Optional[int]) -> List[AgentMessage]:
     """The agent messages of one saved query (module docstring)."""
-    from deep_research_agents.shared.formatting import format_as_json
-
     out: List[AgentMessage] = []
     for iteration in saved.iterations:
         calls, observations = [], []
         for call in iteration.calls:
-            docs = docs_of(call.doc_ids) if call.doc_ids else []
             calls.append({"name": SEARCH_TOOL, "arguments": {"query": call.query}})
-            observations.append(format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens) if docs else "")
+            observations.append(call_observation(call, docs_of, max_passage_tokens))
         if calls:
             out.append(AgentMessage(content=iteration.reasoning, calls=calls, observations=observations))
-    final = "\n\n".join(p.strip() for p in (saved.full_answer_reasoning, saved.answer or "") if p and p.strip())
+    final = answer_turn_text(saved)
     if final:
         out.append(AgentMessage(content=final, calls=[], observations=[]))
     return out
@@ -151,7 +151,7 @@ def canonical_confidence(score: float) -> float:
     return 1.0 - min(1.0, max(0.0, score))
 
 
-# ── DoG App. K.4 grid (the evaluation's tuning) ─────────────────────────────
+# ── DoG App. K.4 grid (tracer_text's tuning) ────────────────────────────────
 
 ALPHAS = (0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0, 10.0)
 BETAS = (0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 5.0)
@@ -218,3 +218,96 @@ def grid_confidences(queries: List[Dict[str, List[Optional[float]]]]) -> np.ndar
                 out[half + j] = s
                 j += 1
     return out
+
+
+# ── TRACER's own tuning (the evaluation's tuned ``tracer``) ─────────────────
+#
+# sinatayebati/agent-tracer ``src/tau2/scripts/optimize_tracer_parameters.py``
+# (commit dba3de2), its default "auto" mode, ported: a coarse grid over
+# (α, β, γ, k, w), a fine search over α and k around the coarse best (β, γ,
+# w kept), then w alone; each stage keeps its configuration of highest
+# AUROC (failure = 1 against the TRACER score, ``evaluate_config_fast``),
+# the first in its order on a tie (the script's stable sort).  γ is left
+# out: with no user steps it changes no score, and the first γ (0) would
+# win every tie.
+
+#: Stage 1 (``coarse_grid_search``).
+COARSE_ALPHAS = (0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
+COARSE_BETAS = COARSE_ALPHAS
+COARSE_TOP_KS = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4)
+COARSE_WEIGHTS = (0.0, 0.1, 0.2, 0.3)
+#: Stage 2 (``fine_grained_search`` as ``main`` calls it): α ± 3 by 0.5, k ± 0.1 by 0.01.
+FINE_ALPHA_RANGE, FINE_ALPHA_STEP = 3.0, 0.5
+FINE_TOP_K_RANGE, FINE_TOP_K_STEP = 0.1, 0.01
+#: Stage 3 (``ensemble_optimization``).
+STAGE3_WEIGHTS = (0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4)
+
+
+def _padded(queries: List[Dict[str, List[Optional[float]]]]):
+    """U, Da, Do_agent of the queries as (queries × steps) arrays (None = 0)
+    and the step counts."""
+    n = np.array([len(q["da"]) for q in queries], dtype=int)
+    width = max(1, int(n.max()) if len(queries) else 1)
+    arrays = {key: np.zeros((len(queries), width)) for key in ("u", "da", "do_agent")}
+    for i, q in enumerate(queries):
+        for key, a in arrays.items():
+            a[i, :n[i]] = [v or 0.0 for v in q[key]]
+    return arrays["u"], arrays["da"], arrays["do_agent"], n
+
+
+def tracer_scores_of(queries: List[Dict[str, List[Optional[float]]]], configs: Sequence[TracerConfig]) -> np.ndarray:
+    """The TRACER score (risk) of every query under every configuration, as
+    :func:`tracer_score` computes it with U_i: (configurations × queries).
+
+    Args:
+        queries: One dict per query: ``u``, ``da`` and ``do_agent``, one
+                 value per step (None counts as 0), as the final line saves them.
+    """
+    u, da, do, n = _padded(queries)
+    valid = np.arange(u.shape[1])[None, :] < n[:, None]
+    rows = np.arange(len(queries))
+    out = np.zeros((len(configs), len(queries)))
+    for j, c in enumerate(configs):
+        risk = np.maximum(u, np.maximum(c.alpha * da, c.beta * do))
+        ordered = -np.sort(-np.where(valid, risk, -np.inf), axis=1)
+        finite = np.where(np.isfinite(ordered), ordered, 0.0)
+        count = n if c.top_k_percentile >= 1.0 else np.maximum(1, (c.top_k_percentile * n).astype(int))
+        count = np.maximum(count, 1)
+        mean_top = np.cumsum(finite, axis=1)[rows, count - 1] / count
+        top = finite[:, 0]
+        s = (1 - c.ensemble_weight_max) * mean_top + c.ensemble_weight_max * top if c.ensemble_weight_max > 0 else mean_top
+        out[j] = np.where(n > 0, s, 0.0)
+    return out
+
+
+def failure_auroc(scores: np.ndarray, failed: Sequence[int]) -> np.ndarray:
+    """AUROC of each row of *scores* (configurations × queries) for the
+    failures (*failed* 1), ties counted half (``roc_auc_score``)."""
+    from scipy.stats import rankdata
+
+    f = np.asarray(failed, dtype=bool)
+    pos, neg = int(f.sum()), int((~f).sum())
+    ranks = rankdata(scores, axis=1)
+    return (ranks[:, f].sum(axis=1) - pos * (pos + 1) / 2) / (pos * neg)
+
+
+def _best(configs: List[TracerConfig], queries, failed) -> TracerConfig:
+    """The configuration of highest AUROC, the first on a tie."""
+    return configs[int(np.argmax(failure_auroc(tracer_scores_of(queries, configs), failed)))]
+
+
+def tune_tracer(queries: List[Dict[str, List[Optional[float]]]], failed: Sequence[int]) -> TracerConfig:
+    """TRACER's three-stage search (above) on *queries*, *failed* 1 for a
+    failed query; both classes must be present."""
+    coarse = _best([TracerConfig(alpha=a, beta=b, gamma=0.0, top_k_percentile=k, ensemble_weight_max=w)
+                    for a, b, k, w in product(COARSE_ALPHAS, COARSE_BETAS, COARSE_TOP_KS, COARSE_WEIGHTS)],
+                   queries, failed)
+    alphas = np.arange(max(0.0, coarse.alpha - FINE_ALPHA_RANGE), coarse.alpha + FINE_ALPHA_RANGE + FINE_ALPHA_STEP,
+                       FINE_ALPHA_STEP).tolist()
+    top_ks = np.arange(max(0.05, coarse.top_k_percentile - FINE_TOP_K_RANGE),
+                       min(1.0, coarse.top_k_percentile + FINE_TOP_K_RANGE) + FINE_TOP_K_STEP, FINE_TOP_K_STEP).tolist()
+    fine = _best([TracerConfig(alpha=a, beta=coarse.beta, gamma=0.0, top_k_percentile=k,
+                               ensemble_weight_max=coarse.ensemble_weight_max) for a, k in product(alphas, top_ks)],
+                 queries, failed)
+    return _best([TracerConfig(alpha=fine.alpha, beta=fine.beta, gamma=0.0, top_k_percentile=fine.top_k_percentile,
+                               ensemble_weight_max=w) for w in STAGE3_WEIGHTS], queries, failed)

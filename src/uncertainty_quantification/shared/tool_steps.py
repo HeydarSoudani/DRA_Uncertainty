@@ -34,6 +34,9 @@ Our saved run (``saved_query``) maps onto it as follows:
 
 A search call that returned no document has observation "" (our
 retriever returns an empty list; the bundle states no text for it).
+:func:`call_observation` is a call's observation, the one formatting of a
+search call's documents every method shares (``saup``, ``rupa``,
+``tracer``, ``crg``).
 
 The text helpers port the bundle's: :func:`js_string` (``Vr``),
 :func:`js_repr` (``Hr``: the input as printed), :func:`observation_text`
@@ -47,7 +50,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from .agent_answer import committed_answer
-from .saved_query import SavedQuery
+from .saved_query import SavedQuery, SearchCall
 
 #: The tool names of the steps.
 SEARCH_TOOL = "search"
@@ -72,6 +75,22 @@ class ToolSteps:
     answer: str = ""
 
 
+def call_observation(call: SearchCall, docs_of, max_passage_tokens: Optional[int]) -> str:
+    """The documents of *call* as the tool-calling agents received them
+    (``format_as_json``: docid, title, snippet, each cut to
+    *max_passage_tokens*); "" when the call returned none.
+
+    Args:
+        call:               A search call of the saved run.
+        docs_of:            The documents of a list of ids (``base.DocsOf``).
+        max_passage_tokens: The run's passage cut (the text the agent was shown).
+    """
+    from deep_research_agents.shared.formatting import format_as_json
+
+    docs = docs_of(call.doc_ids) if call.doc_ids else []
+    return format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens) if docs else ""
+
+
 def tool_steps(saved: SavedQuery, docs_of, max_passage_tokens: Optional[int]) -> ToolSteps:
     """The steps of one saved query (module docstring).
 
@@ -80,13 +99,10 @@ def tool_steps(saved: SavedQuery, docs_of, max_passage_tokens: Optional[int]) ->
         docs_of:            The documents of a list of ids (``base.DocsOf``).
         max_passage_tokens: The run's passage cut (the text the agent was shown).
     """
-    from deep_research_agents.shared.formatting import format_as_json
-
     steps: List[ToolStep] = []
     for iteration in saved.iterations:
         for call in iteration.calls:
-            docs = docs_of(call.doc_ids) if call.doc_ids else []
-            observation = format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens) if docs else ""
+            observation = call_observation(call, docs_of, max_passage_tokens)
             # The bundle: ``thought: n?.trim() || undefined``.
             steps.append(ToolStep(step=len(steps) + 1, thought=iteration.reasoning.strip() or None, tool=SEARCH_TOOL,
                                   input={"query": call.query}, observation=observation))

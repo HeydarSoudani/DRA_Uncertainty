@@ -23,40 +23,11 @@ import importlib.util
 from tqdm import tqdm
 from typing import cast
 from pathlib import Path
-from transformers import AutoTokenizer, AutoModel, AutoModelForMaskedLM
+from transformers import AutoConfig, AutoTokenizer, AutoModel, AutoModelForMaskedLM
 from transformers import DPRContextEncoder, DPRContextEncoderTokenizerFast
 
+from searcher_component.shared.models import DOC_MODEL2PATH, MODEL2POOLING, left_padded
 from searcher_component.shared.pooling import pooling
-
-
-# =============================
-MODEL2POOLING = {
-    "bm25": "",
-    "contriever": "mean",
-    "dpr": "pooler",
-    "e5": "mean",
-    "bge": "cls",
-    "reasonir": 'mean',
-    "spladepp": None,
-    "spladev3": None,
-    "qwen3_emb_0.6b": "last_token",
-    "qwen3_emb_4b": "last_token",
-    "qwen3_emb_8b": "last_token",
-}
-
-MODEL2PATH = {
-    "bm25": "",
-    "contriever": "facebook/contriever-msmarco",
-    "dpr": "facebook/dpr-ctx_encoder-single-nq-base",
-    "e5": "intfloat/e5-base-v2",
-    "bge": "BAAI/bge-large-en-v1.5",
-    "reasonir": 'reasonir/ReasonIR-8B',
-    "spladepp": "naver/splade-cocondenser-ensembledistil",
-    "spladev3": "naver/splade-v3",
-    "qwen3_emb_0.6b": "Qwen/Qwen3-Embedding-0.6B",
-    "qwen3_emb_4b": "Qwen/Qwen3-Embedding-4B",
-    "qwen3_emb_8b": "Qwen/Qwen3-Embedding-8B",
-}
 
 # SPLADE impact weights are stored as ints (Pyserini truncates floats when building
 # the impact index), so weights are scaled and rounded first, as in Pyserini's
@@ -98,8 +69,9 @@ def load_model(retriever, model_path: str, use_fp16: bool = False, device=None):
         tokenizer = AutoTokenizer.from_pretrained(model_path, use_fast=True, trust_remote_code=True)
         model = AutoModel.from_pretrained(model_path, trust_remote_code=True)
 
-    # Qwen3 embedding models require left padding for last-token pooling
-    if "qwen3" in retriever:
+    # Last-token pooling (Qwen3 embedding models, AgentIR) reads the last
+    # position: left padding, as the retrievers' query encoder.
+    if left_padded(retriever):
         tokenizer.padding_side = "left"
 
     model.eval()
@@ -177,13 +149,7 @@ def _encode_batch_core(encoder, tokenizer, batch_texts, retriever, pooling_metho
     )
     inputs = {k: v.to(device) for k, v in inputs.items()}
 
-    if "t5" in retriever:
-        decoder_input_ids = torch.zeros(
-            (inputs['input_ids'].shape[0], 1), dtype=torch.long
-        ).to(device)
-        output = encoder(**inputs, decoder_input_ids=decoder_input_ids, return_dict=True)
-        embeddings = output.last_hidden_state[:, 0, :]
-    elif "reasonir" in retriever:
+    if "reasonir" in retriever:
         output = encoder(**inputs, return_dict=True)
         embeddings = pooling(None, output.last_hidden_state, inputs['attention_mask'], pooling_method)
     elif "dpr" in retriever:
@@ -193,7 +159,8 @@ def _encode_batch_core(encoder, tokenizer, batch_texts, retriever, pooling_metho
         output = encoder(**inputs, return_dict=True)
         embeddings = pooling(None, output.last_hidden_state, inputs['attention_mask'], pooling_method)
         embeddings = torch.nn.functional.normalize(embeddings, dim=-1)
-    elif "qwen3" in retriever:
+    elif pooling_method == "last_token":
+        # Qwen3 embedding models and AgentIR (retriever.Encoder: the same).
         output = encoder(**inputs, return_dict=True)
         embeddings = pooling(None, output.last_hidden_state, inputs['attention_mask'], pooling_method)
         embeddings = torch.nn.functional.normalize(embeddings, dim=-1)
@@ -212,6 +179,10 @@ def _encode_batch_core(encoder, tokenizer, batch_texts, retriever, pooling_metho
 # as with corpus-order batching (identical up to fp16 rounding); measured 1.3x
 # faster on RAGTIME at max_length=1024, batch 16 (index_builder_test step 3b).
 SORT_CHUNK_BATCHES = 256
+
+# Rows of embeddings added to the FAISS index (and written to the embedding
+# file) at a time: the embeddings are never copied whole.
+ADD_CHUNK_ROWS = 65536
 
 
 def record_text(doc: dict, corpus_has_title: bool, retriever: str) -> str:
@@ -319,16 +290,19 @@ def _encode_shard_worker(rank, world_size, corpus_files, corpus_size, corpus_has
     if chunk_texts:
         _flush_chunk()
 
-    all_embeddings_np = np.concatenate(all_embeddings, axis=0).astype(np.float32)
-
-    # Save to memmap + shape metadata so the main process can reassemble
-    memmap = np.memmap(output_path, dtype=np.float32, mode='w+', shape=all_embeddings_np.shape)
-    memmap[:] = all_embeddings_np
+    # Save to memmap + shape metadata so the main process can reassemble;
+    # chunk by chunk, so the shard is never held twice in memory.
+    shape = (n_docs, all_embeddings[0].shape[1])
+    memmap = np.memmap(output_path, dtype=np.float32, mode='w+', shape=shape)
+    row = 0
+    for part in all_embeddings:
+        memmap[row:row + len(part)] = part
+        row += len(part)
     memmap.flush()
     del memmap
-    np.save(output_path + '.shape.npy', np.array(all_embeddings_np.shape))
+    np.save(output_path + '.shape.npy', np.array(shape))
 
-    del encoder, tokenizer, all_embeddings, all_embeddings_np
+    del encoder, tokenizer, all_embeddings
     torch.cuda.empty_cache()
 
 
@@ -380,6 +354,8 @@ class Index_Builder:
 
         self.index_save_path = index_path if index_path is not None else self._resolve_index_path()
         self.embedding_save_path = os.path.join(self.save_dir, f"{self.corpus_stem}_{self.retriever}.memmap")
+        # The multi-GPU shard directory (encode_all), removed after the index is built.
+        self._shard_dir = None
         self.corpus_files = None
         self.corpus_size = 0
         self.corpus_has_title = False
@@ -555,11 +531,7 @@ class Index_Builder:
         corpus_files = resolve_corpus_files(self.corpus_path)
 
         print("Counting documents...")
-        total_docs = sum(
-            1 for corpus_file in corpus_files
-            for line in open(corpus_file, encoding='utf-8')
-            if line.strip()
-        )
+        total_docs = count_corpus(corpus_files)
         print(f"Total documents: {total_docs:,}")
 
         output_file = os.path.join(output_dir, "vectors.jsonl")
@@ -634,24 +606,27 @@ class Index_Builder:
             dtype=np.float32
         ).reshape(corpus_size, hidden_size)
 
-    def _save_embedding(self, all_embeddings):
-        memmap = np.memmap(
-            self.embedding_save_path,
-            shape=all_embeddings.shape,
-            mode="w+",
-            dtype=all_embeddings.dtype
-        )
-        length = all_embeddings.shape[0]
-        save_batch_size = 10000
-        if length > save_batch_size:
-            for i in tqdm(range(0, length, save_batch_size), leave=False, desc="Saving Embeddings"):
-                j = min(i + save_batch_size, length)
-                memmap[i: j] = all_embeddings[i: j]
-        else:
-            memmap[:] = all_embeddings
+    def _save_embedding(self, parts):
+        """Write the embeddings (*parts*, in row order) as one float32 memmap;
+        to a temp file first, moved into place when complete."""
+        shape = (sum(len(p) for p in parts), parts[0].shape[1])
+        tmp_path = self.embedding_save_path + ".tmp"
+        memmap = np.memmap(tmp_path, shape=shape, mode="w+", dtype=np.float32)
+        row = 0
+        for part in parts:
+            for i in tqdm(range(0, len(part), ADD_CHUNK_ROWS), leave=False, desc="Saving Embeddings"):
+                chunk = part[i:i + ADD_CHUNK_ROWS]
+                memmap[row:row + len(chunk)] = chunk
+                row += len(chunk)
+        memmap.flush()
+        del memmap
+        os.replace(tmp_path, self.embedding_save_path)
 
     def encode_all(self):
-        """Encode all corpus documents. Dispatches to multi-GPU sharding when available."""
+        """Encode all corpus documents; the embeddings as a list of float32
+        arrays (parts) in row order.  Dispatches to multi-GPU sharding when
+        available (the parts are then the shard memmaps, in ``self._shard_dir``
+        until the caller removes it)."""
         use_multi_gpu = (
             self.gpu_num > 1
             and self.device.type == "cuda"
@@ -666,16 +641,16 @@ class Index_Builder:
         with tqdm(total=self.corpus_size, desc='Inference Embeddings:', unit='doc') as pbar:
             for chunk_docs in iter_corpus_batches(self.corpus_files, chunk_size):
                 texts = [record_text(doc, self.corpus_has_title, self.retriever) for doc in chunk_docs]
-                all_embeddings.append(encode_texts(
+                emb = encode_texts(
                     self.encoder, self.tokenizer, texts,
                     self.retriever, self.pooling_method,
                     self.max_length, self.device,
                     self.batch_size, self.length_sorted,
-                ))
+                )
+                all_embeddings.append(emb.astype(np.float32, copy=False))
                 pbar.update(len(texts))
 
-        all_embeddings = np.concatenate(all_embeddings, axis=0)
-        return all_embeddings.astype(np.float32)
+        return all_embeddings
 
     def _encode_all_multi_gpu(self):
         """Encode corpus using process-based sharding — one model replica per GPU.
@@ -698,6 +673,7 @@ class Index_Builder:
         # corpus + retriever so concurrent builds into the same save_dir do not collide
         shard_dir = os.path.join(self.save_dir, f'_encoding_shards_{self.corpus_stem}_{self.retriever}')
         os.makedirs(shard_dir, exist_ok=True)
+        self._shard_dir = shard_dir
         shard_paths = [os.path.join(shard_dir, f'shard_{i}.memmap') for i in range(self.gpu_num)]
 
         ctx = mp.get_context('spawn')
@@ -742,25 +718,17 @@ class Index_Builder:
                 shutil.rmtree(shard_dir, ignore_errors=True)
                 raise RuntimeError(f"GPU {i} worker exited with code {p.exitcode}")
 
-        # Reassemble shard embeddings in order
-        print("Concatenating embeddings from all GPUs...")
+        # The shard embeddings in order, read from their memmaps (not copied):
+        # the index takes them chunk by chunk.
         shards = []
         for path in shard_paths:
-            shape = tuple(np.load(path + '.shape.npy'))
+            shape = tuple(int(n) for n in np.load(path + '.shape.npy'))
             if shape[0] == 0:
                 continue
-            shard = np.memmap(path, dtype=np.float32, mode='r', shape=shape)
-            shards.append(np.array(shard))  # copy into regular array
-            del shard
+            shards.append(np.memmap(path, dtype=np.float32, mode='r', shape=shape))
 
-        all_embeddings = np.concatenate(shards, axis=0).astype(np.float32)
-        del shards
-
-        # Clean up temporary shard files
-        shutil.rmtree(shard_dir, ignore_errors=True)
-
-        print(f"Total embeddings shape: {all_embeddings.shape}")
-        return all_embeddings
+        print(f"Total embeddings: {sum(len(s) for s in shards):,} rows from {len(shards)} shard(s)")
+        return shards
 
     @torch.no_grad()
     def build_dense_index(self):
@@ -776,25 +744,15 @@ class Index_Builder:
         )
 
         if self.embedding_path is not None:
-            # Need model briefly to read hidden_size from config
-            self.encoder, self.tokenizer = load_model(
-                retriever=self.retriever,
-                model_path=self.model_path,
-                use_fp16=self.use_fp16,
-                device=self.device,
-            )
-            hidden_size = self.encoder.config.hidden_size
-            del self.encoder, self.tokenizer
-            gc.collect()
-            torch.cuda.empty_cache()
-
+            # The model's config (not its weights) gives the hidden size.
+            hidden_size = AutoConfig.from_pretrained(self.model_path, trust_remote_code=True).hidden_size
             embedding_file_size = os.path.getsize(self.embedding_path)
             corpus_size = embedding_file_size // (hidden_size * 4)
             print(f"Inferred corpus size from embedding file: {corpus_size:,} documents")
-            all_embeddings = self._load_embedding(self.embedding_path, corpus_size, hidden_size)
+            parts = [self._load_embedding(self.embedding_path, corpus_size, hidden_size)]
         else:
             if not use_multi_gpu:
-                # Single device — load model here; encode_all uses self.encoder
+                # Single device: load model here; encode_all uses self.encoder
                 self.encoder, self.tokenizer = load_model(
                     retriever=self.retriever,
                     model_path=self.model_path,
@@ -802,44 +760,59 @@ class Index_Builder:
                     device=self.device,
                 )
             # Multi-GPU workers load their own model replicas
-            all_embeddings = self.encode_all()
-            if self.save_embedding:
-                self._save_embedding(all_embeddings)
+            parts = self.encode_all()
+            if not use_multi_gpu:
+                del self.encoder, self.tokenizer
+                gc.collect()
             self.corpus_files = None  # release file handles / metadata
 
-        print("Creating index")
-        dim = all_embeddings.shape[-1]
-        faiss_index = faiss.index_factory(dim, self.faiss_type, faiss.METRIC_INNER_PRODUCT)
+        try:
+            if self.embedding_path is None and self.save_embedding:
+                self._save_embedding(parts)
+            print("Creating index")
+            dim = parts[0].shape[-1]
+            faiss_index = faiss.index_factory(dim, self.faiss_type, faiss.METRIC_INNER_PRODUCT)
 
-        # GPU faiss is only available with the faiss-gpu package. The project
-        # runs faiss-cpu (GPU faiss is built for CUDA 12, incompatible with the
-        # CUDA-13 torch vLLM requires), so guard the GPU path and fall back to a
-        # CPU build — same pattern as DenseRetriever in searcher_component.
-        if self.faiss_gpu and hasattr(faiss, 'GpuMultipleClonerOptions'):
-            co = faiss.GpuMultipleClonerOptions()
-            co.useFloat16 = True
-            co.shard = True
-            faiss_index = faiss.index_cpu_to_all_gpus(faiss_index, co)
-            if not faiss_index.is_trained:
-                faiss_index.train(all_embeddings)
-            faiss_index.add(all_embeddings)
-            faiss_index = faiss.index_gpu_to_cpu(faiss_index)
-        else:
-            if self.faiss_gpu:
-                print("WARNING: faiss_gpu=True but faiss-cpu is installed — "
+            # GPU faiss is only available with the faiss-gpu package. The project
+            # runs faiss-cpu (GPU faiss is built for CUDA 12, incompatible with the
+            # CUDA-13 torch vLLM requires), so guard the GPU path and fall back to a
+            # CPU build, same pattern as DenseRetriever in searcher_component.
+            on_gpu = self.faiss_gpu and hasattr(faiss, 'GpuMultipleClonerOptions')
+            if self.faiss_gpu and not on_gpu:
+                print("WARNING: faiss_gpu=True but faiss-cpu is installed; "
                       "building the index on CPU instead.")
+            if on_gpu:
+                co = faiss.GpuMultipleClonerOptions()
+                co.useFloat16 = True
+                co.shard = True
+                faiss_index = faiss.index_cpu_to_all_gpus(faiss_index, co)
             if not faiss_index.is_trained:
-                faiss_index.train(all_embeddings)
-            faiss_index.add(all_embeddings)
-
-        del all_embeddings
-        gc.collect()
+                # A trained index type (e.g. IVF) trains on all embeddings at once.
+                faiss_index.train(np.ascontiguousarray(np.concatenate(parts, axis=0), dtype=np.float32))
+            # Added chunk by chunk from the parts (shard memmaps on multi-GPU),
+            # so the embeddings are never copied whole.
+            for part in parts:
+                for i in range(0, len(part), ADD_CHUNK_ROWS):
+                    faiss_index.add(np.ascontiguousarray(part[i:i + ADD_CHUNK_ROWS], dtype=np.float32))
+            if on_gpu:
+                faiss_index = faiss.index_gpu_to_cpu(faiss_index)
+        finally:
+            del parts
+            gc.collect()
+            if self._shard_dir is not None:
+                shutil.rmtree(self._shard_dir, ignore_errors=True)
+                self._shard_dir = None
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         elif torch.backends.mps.is_available():
             torch.mps.empty_cache()
 
-        faiss.write_index(faiss_index, self.index_save_path)
+        # Written next to the final path, then moved into place: a build that
+        # dies while writing leaves the previous index (or none), never a
+        # truncated one.
+        tmp_path = self.index_save_path + ".tmp"
+        faiss.write_index(faiss_index, tmp_path)
+        os.replace(tmp_path, self.index_save_path)
         print("Finish!")
 
 
@@ -851,7 +824,7 @@ def main():
 
     parser = argparse.ArgumentParser(description="Creating index...")
     parser.add_argument('--config', type=str, default=BUILD_CONFIG_DEFAULT, help='Path to the YAML config holding the mostly-fixed index-build variables. Any value in it can be overridden by passing the matching --flag.')
-    parser.add_argument('--retriever', type=str, default='qwen3_emb_4b', dest='retriever', choices=['bm25', 'spladepp', 'spladev3', 'contriever', 'dpr', 'e5', 'bge', 'reasonir', 'qwen3_emb_0.6b', 'qwen3_emb_4b', 'qwen3_emb_8b'])
+    parser.add_argument('--retriever', type=str, default='qwen3_emb_4b', dest='retriever', choices=list(MODEL2POOLING))
     parser.add_argument('--dataset', type=str, default='browsecomp_plus', choices=list(DATASETS), help='Dataset name; corpus and index paths are derived from it.')
 
     args, extras = parser.parse_known_args()
@@ -877,7 +850,7 @@ def main():
         args.save_dir = str(default_index_dir(args.dataset))
         print(f"Auto-selected save dir: {args.save_dir}")
 
-    args.model_path = MODEL2PATH[args.retriever]
+    args.model_path = DOC_MODEL2PATH[args.retriever]
     pooling_method = MODEL2POOLING.get(args.retriever)
 
     # Consolidated hyperparameter banner — printed once, at the top, before any

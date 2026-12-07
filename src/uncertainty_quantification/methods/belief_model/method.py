@@ -18,9 +18,9 @@ retriever) are in the run's ``run_config.json``; the per-iteration seen doc
 ids and queries in the trajectory file (``trajectory/{query_id}.jsonl``),
 which the uq stage reads (``pipeline.uq_stage``).
 
-Per-query JSONL schema (``uq/belief_model/{model}/{query_id}.jsonl``), schema_version 57::
+Per-query JSONL schema (``uq/belief_model/{model}/{query_id}.jsonl``), schema_version 58::
 
-    line 1  {"record": "meta", "schema_version": 57, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 58, "query_id": "q1", "question": "...",
              "num_beliefs": 3, "num_iterations": 8, "num_unique_docs": 34, "num_relevant": 6,
              "beliefs": [{"id": "B1", "text": "...", "kind": "closed"}, ...],
              "belief_info": {"model": ..., "query_shape": "multi_hop", "errors": [], "bank": "hit"},
@@ -72,17 +72,17 @@ Per-query JSONL schema (``uq/belief_model/{model}/{query_id}.jsonl``), schema_ve
              "agent_turn": "<the final answer>", "reply": "...", "errors": []}
 
 The fields are described in ``uncertainty_quantification/methods/belief_model/README.md``
-(step and final records, meta line) and ``uncertainty_quantification.methods.belief_model.init.sources``
-(``BeliefState.apply``: the issue codes).  A belief's ``kind`` is
+(step and final records, meta line) and ``uncertainty_quantification.methods.belief_model.core.issues``
+(the issue and note codes of ``BeliefState.apply``).  A belief's ``kind`` is
 ``closed`` (one fact with one answer: a clue, a hop, a member's value),
 ``aggregate`` (it combines the beliefs before it: a multi-clue query's
 target, "the <type> that meets B1 to B<k>", or how a multi-member query's
 answer follows from the members' values) or ``aspect`` (one aspect of a
 report topic).  A step line is the iteration's update plus the light
 state: ``beliefs`` is every belief's state after the step (an
-aspect's ``status`` is its own, its facts' ``status`` "kept"),
-``updates`` the reply's candidate updates with their reasons (an
-aspect's status item has ``candidate`` null), ``observations`` the
+aspect's facts carry its ``status``, its WEP), ``updates`` one record
+per belief item of the reply with its reason (``most_probable`` the
+most probable candidate kept, null on an aspect), ``observations`` the
 observations that entered in the step (with their verified spans).  The
 final line's ``certainty`` is s_T and its ``references`` gathers every
 belief's observations over the sample, and the candidates the update
@@ -102,10 +102,10 @@ from ...shared.saved_query import SavedQuery
 logger = logging.getLogger(__name__)
 
 #: The schema of the belief files (``SCHEMA_CHANGELOG.md``).
-SCHEMA_VERSION = 57
-#: The oldest schema the evaluation reads: from 54 on every field it reads
-#: exists under its current name (54 renamed "criteria" to "beliefs").
-EVAL_MIN_SCHEMA = 54
+SCHEMA_VERSION = 58
+#: The oldest schema the evaluation reads: 58 (a belief with no supported
+#: candidate is "unknown"; older runs are rerun).
+EVAL_MIN_SCHEMA = 58
 
 
 class BeliefModelUQ(UQMethod):

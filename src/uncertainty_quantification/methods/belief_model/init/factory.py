@@ -67,11 +67,19 @@ def belief_llm(model: str):
 
 
 def bank_model_id(model: str) -> str:
-    """The name of *model* in the bank key.  A ``vllm/`` model is named
-    with the checkpoint its server loads (``{model}@{path}``: the ``root``
-    of vLLM's ``/models`` for a server the uq stage starts,
+    """The name of *model* (a full uq model id) in the bank key.  A base uq
+    model is named by its ``--uq-model`` name (``utils.models.
+    UQ_MODEL_ROUTES``, e.g. ``qwen3.6_27b``) on both routes, so its runs
+    on ``vllm`` and ``api`` read the same banked beliefs.  A trained belief
+    model is named with the checkpoint its server loads (``{model}@{path}``:
+    the ``root`` of vLLM's ``/models`` for a server the uq stage starts,
     ``reasoner_component.vllm_server.process.served_weights``), so it is
-    known without the server (stages filter and rl read the teacher's bank)."""
+    known without the server (stages filter and rl read the teacher's bank).
+    Any other model keeps its id."""
+    from utils.models import TRAINED_BELIEF_RUNS, UQ_MODEL_ROUTES
+    for name, routes in UQ_MODEL_ROUTES.items():
+        if name not in TRAINED_BELIEF_RUNS and model in routes.values():
+            return name
     if not model.startswith("vllm/"):
         return model
     from reasoner_component.vllm_server.process import served_weights

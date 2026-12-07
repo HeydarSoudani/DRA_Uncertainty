@@ -12,16 +12,16 @@
 #   1. LAUNCH (run from a login node, outside any allocation):
 #        bash scripts/run_interactive_node_cpu.sh
 #      Grabs an interactive CPU-only node and drops you into a bash shell that
-#      has already activated `base` and exported the project env vars.
+#      has already sourced scripts/_activate.sh (modules, venv, env vars).
 #
 #   2. SETUP (source it once you are already on a node):
 #        source scripts/run_interactive_node_cpu.sh
-#      Activates `base` + exports the project env vars in your current shell.
-#      LAUNCH mode does this for you automatically, so you rarely call it byhand.
+#      Sources scripts/_activate.sh (modules, venv, env vars) in your current
+#      shell. LAUNCH mode does this for you, so you rarely call it by hand.
 #
 # Reproduces the reference request by default:
 #   srun -p staging -n 1 --ntasks-per-node 1 --cpus-per-task 4 \
-#        -t 3:00:00 --mem=28GB --pty /bin/bash
+#        -t 2:00:00 --mem=28GB --pty /bin/bash
 #
 # Overridable via env:
 #   PARTITION=staging CPUS=8 MEM=56GB TIME=6:00:00 bash scripts/run_interactive_node_cpu.sh
@@ -59,7 +59,7 @@ echo "[run_interactive_node_cpu] requesting: $PARTITION  cpus=$CPUS  mem=$MEM  t
 
 # Launch the allocation and set up the env inside the new shell. We start an
 # interactive bash with an rcfile that first runs the normal ~/.bashrc, then
-# sources this script in SETUP mode so `base` + the env vars are active the
+# sources this script in SETUP mode so the venv + env vars are active the
 # moment the prompt appears.
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 # NB: the rcfile must live on a SHARED filesystem. srun launches bash on the

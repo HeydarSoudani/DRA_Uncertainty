@@ -29,7 +29,7 @@ from .cli import (apply_run_config, assemble_pipeline_kwargs, cleanup_event_loop
                   resolve_dataset_defaults)
 from .factories import build_rerankers, setup_retriever_from_args
 from .logging_setup import quiet_logging
-from .resources import GeneratePlan, plan_generate
+from .resources import plan_generate
 from .run_config import add_generate_session
 from .run_plan import STAGES, prepare_run
 from .runner import run_pipeline
@@ -38,7 +38,7 @@ __all__ = [
     "apply_run_config", "assemble_pipeline_kwargs", "cleanup_event_loop", "load_run_config",
     "resolve_dataset_defaults",
     "build_rerankers", "setup_retriever_from_args",
-    "quiet_logging", "GeneratePlan", "plan_generate",
+    "quiet_logging", "plan_generate",
     "add_generate_session", "STAGES", "prepare_run",
     "run_pipeline",
 ]

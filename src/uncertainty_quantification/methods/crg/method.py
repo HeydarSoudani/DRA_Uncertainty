@@ -19,7 +19,8 @@ What it does (training-free; one query at a time):
    with the domain's success criteria, the full trajectory and the task.
 2. Population (``populate``): one call per leaf goal gives its confidence
    (0-100 %), from its evidence and the trajectory condensed to the steps
-   the evidence cites; 4 calls at a time, as in CRG.
+   the evidence cites; 4 calls at a time (CRG's headline run is async,
+   at most 8 at a time: speed only).
 3. The root's confidence is the product of the leaf goals' (through the
    tree): the score.  CRG's main method has no calibration step.
 
@@ -54,24 +55,35 @@ Where it departs from CRG's code, and why:
   stage runs the query again, as for every method.
 * Output cap 16,000 tokens per call (CRG sets none).
 
-Records of a query (its line of ``uq/crg/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
+Records of a query (its line of ``uq/crg/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 4::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
              "responses": 12, "action_steps": 13, "trajectory_chars": 98234,
              "tokens": {"input_tokens": 612034, "output_tokens": 9310, "total_tokens": 621344, "num_calls": 14}}
     steps   {"record": "step", "query_id": "q1", "phase": "construction" | "evidence" | "leaf", ...}
     last    {"record": "final", "query_id": "q1", "confidence": 0.42, "parsed": true, "answer": "...",
              "reply": null, "finish_reason": "stop", "error": null,
-             "leaf_goals": 6, "depth": 3, "construction_responses": 4, "evidence_attempts": 1,
+             "leaf_goals": 6, "depth": 3, "construction_responses": 4, "evidence_attempts": 1, "stuck": null,
              "graph": {"nodes": [...], "edges": [...], "goal_zero_node_id": "g0"}}
 
 ``answer`` is the agent's committed answer, ``reply`` null (the score comes
 from many replies, saved in the steps), ``finish_reason`` that of the last
-leaf call.  ``confidence`` is null with ``parsed`` false and ``error`` set
+leaf in leaf order (its last attempt; each leaf step keeps its own); ``stuck`` the phase OpenHands' stuck detection stopped
+("construction" or "evidence"; ``construct``), or null.  ``confidence`` is null with ``parsed`` false and ``error`` set
 when the query has no score; the evaluation leaves it out.
 
 Schema history: 2 (2026-12-01) added ``answer``, ``reply`` and
 ``finish_reason`` to the final line (the baselines' common fields).
+3 (2026-12-07, re-check against crg_ce 7523d2b and the OpenHands SDK
+1.31.0 wheel: the error texts match): phase 2 fails at the next attempt
+once a response ends the conversation without an evidence call (CRG
+cannot resume it; it was asked again); OpenHands' stuck detection
+(``stuck``); in the leaf prompts the cited calls' ids are numbered again in
+call order (``remap_tool_call_ids``); the leaf JSON schema under CRG's
+name and description (``ConfidenceEstimateLiteLLM``).
+4 (2026-12-07): the committed answer also reads an ``Exact Answer:``
+inside a line (``agent_answer``); each leaf step keeps its
+``finish_reason``, the final line's is the last leaf's.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -80,10 +92,10 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 from ...base import DocsOf, Score, UQOutput, UQScorer
 from ...shared.agent_answer import committed_answer
-from ...shared.baseline import (TrajectoryBaseline, baseline_llm, context_window_error, final_fields,
-                                last_finish_reason, usage_since)
+from ...shared.baseline import TrajectoryBaseline, baseline_llm, context_window_error, final_fields, usage_since
 from ...shared.prompts import read_prompt
 from ...shared.saved_query import SavedQuery
+from ...shared.uq_llm import request_timeout
 from . import tools as t
 from .construct import EVIDENCE_ATTEMPTS, EVIDENCE_MAX_ITERATIONS, MAX_STEPS, Construction, ConstructionError, construct
 from .graph import (EVIDENCE_EDGE_LABEL_DESCRIPTIONS, GOAL_EDGE_LABEL_DESCRIPTIONS, Graph, GoalNode, depth,
@@ -103,7 +115,8 @@ GOAL_ZERO_REASONING = ""
 
 #: Output tokens per call (module docstring).
 MAX_TOKENS = 16000
-#: Seconds per call: prompts of 100k+ tokens and tool replies of thousands.
+#: Seconds per API call: prompts of 100k+ tokens and tool replies of thousands
+#: (the local server: ``uq_llm.request_timeout``).
 REQUEST_TIMEOUT = 600.0
 
 
@@ -122,8 +135,9 @@ class CrgUQ(TrajectoryBaseline):
                    "from its code)")
     #: A tool conversation of several calls per query: the stage's server.
     uq_backend = "vllm"
-    schema_version = 2
-    eval_min_schema = 2
+    #: Schema 4 (2026-12-07): module docstring, schema history.
+    schema_version = 4
+    eval_min_schema = 4
     scores = (Score("CRG", "crg", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -194,10 +208,10 @@ class CrgScorer(UQScorer):
         answer = committed_answer(saved.answer) if saved.answer else ""
         built = Construction(graph=new_graph(GOAL_ZERO_NAME, GOAL_ZERO_CLAIM, GOAL_ZERO_REASONING))
         prompts = self._prompts(question, trajectory, built.graph)
-        call_kwargs = {"max_tokens": MAX_TOKENS, "request_timeout": REQUEST_TIMEOUT}
+        call_kwargs = {"max_tokens": MAX_TOKENS, "request_timeout": request_timeout(self.llm, REQUEST_TIMEOUT)}
         meta: Dict[str, Any] = {"responses": len(rs), "action_steps": step_count(rs), "trajectory_chars": len(trajectory)}
         final = final_fields(answer, leaf_goals=None, depth=None, construction_responses=None, evidence_attempts=None,
-                             graph=None)
+                             stuck=None, graph=None)
         leaf_records: List[Dict[str, Any]] = []
         before = self.llm.token_meter.snapshot()
 
@@ -221,8 +235,9 @@ class CrgScorer(UQScorer):
                 return UQOutput(failed=f"CRG call: {type(exc).__name__}: {exc}")
             final["error"] = error
         graph = built.graph
-        final.update(finish_reason=last_finish_reason(self.llm) if leaf_records else None,
+        final.update(finish_reason=leaf_records[-1].get("finish_reason") if leaf_records else None,
                      construction_responses=built.construction_responses, evidence_attempts=built.evidence_attempts,
+                     stuck=built.stuck,
                      leaf_goals=len(goal_leaves(graph)) if len(graph.nodes) > 1 else 0, depth=depth(graph),
                      graph=graph.to_json())
         meta["tokens"] = usage_since(self.llm, before)

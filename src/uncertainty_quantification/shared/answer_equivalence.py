@@ -24,12 +24,14 @@ template's blank lines as R2C's code adds them).  Where it departs, and why:
   without a call (the judge's verdict on an identical pair is not in
   doubt); every other pair is judged.
 * The judge is the uq backbone (``--uq-model``, reasoning off, temperature
-  0) rather than R2C's secondary model (Qwen2.5-7B-Instruct, greedy, one
-  new token); its reply is capped at :data:`MAX_TOKENS`.
+  0, as every baseline call) rather than R2C's secondary model
+  (Qwen2.5-7B-Instruct, one new token sampled at temperature 0.7: its
+  ``generate``'s defaults); its reply is capped at :data:`MAX_TOKENS`.
 * The reply is read by its first word, "yes" or "no" in any case (R2C:
   "Yes" anywhere in its one token).  A reply that is neither (empty: a
-  host that spent the cap thinking) is not read: ``equivalent`` None, and
-  the method runs the query again rather than count it as "No".
+  host that spent the cap thinking) is not read: ``equivalent`` None; the
+  method asks again, then runs the query again rather than count it as
+  "No" (``shared.resampling``).
 """
 
 import re
@@ -103,6 +105,7 @@ def judge_equivalence(llm, question: str, answer: Optional[str], sampled: Option
     if _normal(answer) == _normal(sampled):
         return Verdict(True, "same")
     from .baseline import API_REQUEST_TIMEOUT
+    from .uq_llm import request_timeout
     reply = llm.complete([{"role": "user", "content": equivalence_prompt(question, answer, sampled)}],
-                         max_tokens=MAX_TOKENS, request_timeout=API_REQUEST_TIMEOUT)
+                         max_tokens=MAX_TOKENS, request_timeout=request_timeout(llm, API_REQUEST_TIMEOUT))
     return Verdict(read_verdict(reply), "judge", reply)

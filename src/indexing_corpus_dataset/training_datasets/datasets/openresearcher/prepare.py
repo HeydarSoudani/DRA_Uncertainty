@@ -7,8 +7,6 @@
                   dataset's source (``eval_overlap``)
     no_gold       no gold link (``no_gold``)
     pages         no gold page in the corpus (``page_not_in_corpus``)
-    answer_seen   the answer is in none of the question's gold pages as
-                  the corpus holds them (``answer_unseen``)
 
 The English Wikipedia gold pages are found in corpus_wiki by title.  The
 other gold pages (web pages, other-language Wikipedia pages) take the text
@@ -20,12 +18,18 @@ they are mostly pages the release's own scraper could not read either
 Wayback Machine.  As in webshaper, a question keeps the gold pages found
 and is dropped when none is found.
 
-answer_seen: the answer, as whole words (``has_phrase``), in one gold page
-found (its corpus passages joined: every chunk of a Wikipedia page, the
-corpus_web passages of a web page); else, for an answer of several items
-(split at ",", ";" and "and"), every item in some gold page found.  A gold
-page without the answer stays (it may state a clue); stage data_relevance
-judges its passages.
+``features.answer_seen`` records how the answer is found in the gold pages
+found (their corpus passages joined: every chunk of a Wikipedia page, the
+corpus_web passages of a web page): ``whole`` (as whole words,
+``has_phrase``, in one page), ``items`` (for an answer of several items,
+split at ",", ";" and "and", every item in some page) or None.  It drops no
+question: many answers are long or derived from the pages ("explicitly or
+implicitly", the release's definition of its gold pages), so no page
+states them word for word; stage data_relevance judges the passages.
+
+``features.answer_words`` is the answer's word count (split at
+whitespace): many answers are a sentence or more, and a later split may
+keep the short ones only.
 
 The prepared records leave out ``meta.texts``: the texts are in the page
 store and corpus_web.
@@ -42,7 +46,7 @@ from utils.io import iter_jsonl
 
 from ...config import BuildConfig, DatasetPaths
 from ...corpus.texts import passage_texts
-from ...corpus.web import PageStore, web_corpus_path, web_page_texts, write_web_corpus
+from ...corpus.web import PageStore, web_corpus_path, write_web_corpus
 from ...corpus.wiki import corpus_stats
 from ...corpus.wiki_pages import WikiPages
 from ...pipeline.checks import answer_check, duplicate_check, has_phrase, match_text, no_gold_check, question_key
@@ -140,7 +144,8 @@ def run(cfg: BuildConfig, paths, funnel: Funnel) -> dict:
     store = PageStore(paths)
     release = _add_release_texts(store, funnel.kept, cfg.web.min_words)
     urls = list(dict.fromkeys(p["url"] for r in funnel.kept for p in pages(r) if p["kind"] == "web"))
-    web_chunks = write_web_corpus(cfg.web)
+    web = write_web_corpus(cfg.web, urls)   # the texts of the web gold pages too (answer_seen)
+    web_chunks = web.chunks
 
     wiki = WikiPages(paths, funnel.kept, _wiki_pages)
     wiki_ok = wiki.check(_wiki_pages)
@@ -171,7 +176,7 @@ def run(cfg: BuildConfig, paths, funnel: Funnel) -> dict:
                 if found_pages[key]["kind"] == "wiki" for d in ids}
     print(f"[prepare] reading {len(wiki_ids)} chunks of the Wikipedia gold pages (answer_seen)")
     wiki_texts = passage_texts(wiki_ids)
-    web_texts = web_page_texts({p["url"] for p in found_pages.values() if p["kind"] == "web"})
+    web_texts = web.texts
 
     def page_text(key: str, ids: List[str]) -> str:
         page = found_pages[key]
@@ -190,11 +195,10 @@ def run(cfg: BuildConfig, paths, funnel: Funnel) -> dict:
             texts.append(page_cache[key])
         seen_of[record["id"]] = answer_seen(record["answer"], texts)
 
-    funnel.apply("answer_seen", lambda r: None if seen_of[r["id"]] else [{"status": "answer_unseen"}])
     for record in funnel.kept:
         chunks = found_of[record["id"]]
         record["features"] = {"pages": [p for p in pages(record) if p["key"] in chunks], "page_chunks": chunks,
-                              "answer_seen": seen_of[record["id"]]}
+                              "answer_seen": seen_of[record["id"]], "answer_words": len(record["answer"].split())}
         # The release texts are in the page store and corpus_web now.
         del record["meta"]["texts"]
 
@@ -210,5 +214,6 @@ def run(cfg: BuildConfig, paths, funnel: Funnel) -> dict:
                                      "passages": sum(len(web_chunks.get(u, [])) for u in urls)})
     answer_counts: Dict[str, int] = {}
     for record in funnel.kept:
-        answer_counts[record["features"]["answer_seen"]] = answer_counts.get(record["features"]["answer_seen"], 0) + 1
+        seen = record["features"]["answer_seen"] or "unseen"
+        answer_counts[seen] = answer_counts.get(seen, 0) + 1
     return {"answer_seen": answer_counts}

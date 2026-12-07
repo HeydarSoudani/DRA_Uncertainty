@@ -48,8 +48,6 @@ faiss-cpu==1.16.1
 pyserini==2.5.0                # pure-python; needs a JVM (Java module in scripts/_activate.sh)
 pyjnius==1.9.0                 # `jnius_config`, required by pyserini
 ir_datasets==0.6.3
-rouge_score==0.1.2
-pytrec_eval==0.5               # builds from C/Cython sdist; compiles cleanly on 3.13
 
 # --- Rerankers (searcher_component/rerankers) ---
 rank_llm==0.26.0

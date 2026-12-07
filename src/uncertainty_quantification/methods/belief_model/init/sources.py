@@ -1,5 +1,5 @@
 """The belief sources of the belief model: the fixed per-query beliefs
-list C = {c_1, ..., c_K}, produced once at the start of each sample.
+list B1, ..., B<K> (ids "B<k>"), produced once at the start of each sample.
 
 ``LLMBeliefSource`` derives the beliefs from the query;
 ``BankedBeliefSource`` reads them from a bank file and has its producer
@@ -103,7 +103,8 @@ class LLMBeliefSource(BeliefSource):
             the aggregate).  A multi-aspect query lists every
             belief the request states and is never capped (must be None).
         model_name: Saved in the meta line and in the bank key
-            (``init.factory.bank_model_id``: a served checkpoint's path
+            (``init.factory.bank_model_id``: a base model's ``--uq-model``
+            name, one for both backends; a trained checkpoint's path
             included).
         max_tokens: Max tokens for the LLM call.
         temperature: LLM temperature.

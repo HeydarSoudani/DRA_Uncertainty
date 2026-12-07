@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from utils.run_files.logprobs import MASKED_LOGPROB
+
 BACKENDS = ("vllm", "api")
 
 #: The header that sends a request to one copy of a data-parallel vLLM server.
@@ -187,8 +189,6 @@ def _token_id(token: str) -> int:
 def _finite(value: Optional[float]) -> float:
     """*value*, -inf for a missing or NaN one and for vLLM's stand-in of a
     masked token (``utils.run_files.logprobs.MASKED_LOGPROB``)."""
-    from utils.run_files.logprobs import MASKED_LOGPROB
-
     if value is None or (isinstance(value, float) and math.isnan(value)) or value <= MASKED_LOGPROB:
         return -math.inf
     return float(value)

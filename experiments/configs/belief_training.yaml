@@ -26,15 +26,16 @@ shared:
   retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
   belief_teacher: qwen3.6_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
-  teacher_backend: api                # vllm | api: where the teacher runs (dra_inference's hidden uq_backend; vllm: its server on the job's GPUs); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl
+  teacher_backend: vllm               # vllm | api: where the teacher runs (dra_inference's hidden uq_backend; vllm, the default: its server on the job's GPUs, as the student's; api: OpenRouter); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl
   belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
   inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
   seed: 0
   max_seq_len: 32768                  # longest student sequence (prompt + reply): longer SFT samples dropped, longer RL prompts get no reply
 
 # ── Stages data_prepare, data_relevance: training datasets (one call each) ──
-# infoseek_hard (InfoSeek-Hard), frames (FRAMES) and webshaper (WebShaper)
-# over one corpus file (corpus_wiki_web: InfoSeek's wiki-25-512, then WebShaper's web gold pages;
+# infoseek_hard (InfoSeek-Hard), frames (FRAMES), webshaper (WebShaper) and
+# openresearcher (OpenResearcher; registered, not in shared.training_datasets)
+# over one corpus file (corpus_wiki_web: InfoSeek's wiki-25-512, then the web gold pages of webshaper and openresearcher;
 # DATA_ROOT/wiki_web, with its index), trqa_wiki12_val (the TRQA wiki1 + wiki2
 # validation files) and trqa_ecommerce_val (the ecommerce ones), both over
 # trqa_test's corpus (trqa_ecommerce_val needs the ecommerce corpus, added
@@ -43,7 +44,7 @@ shared:
 # source as loaded and every build file are kept in
 # data_raw/training_datasets_raw/{dataset}, the dataset in data/training_datasets
 # (queries/{dataset}.jsonl, qrels/{dataset}.txt) of the repo.  data_prepare uses `web` only
-# (webshaper); data_relevance uses `split`, `facts`, `gold_passages`.  The models of
+# (webshaper: the fetches; openresearcher: min_words, write_corpus); data_relevance uses `split`, `facts`, `gold_passages`.  The models of
 # the fact writer and the judge are the flags --fact-model and --judge-model
 # (defaults: openrouter/qwen/qwen3.6-27b, openrouter/openai/gpt-4o-mini), not keys here.
 # No beliefs in the build: it finds the gold passages of each question; the belief
@@ -58,10 +59,12 @@ data:
     rl: 0.6                           # RL episodes (trajectories only, no teacher)
     val: 0.1                          # validation of SFT and RL (stage teacher: teacher beliefs)
 
-  # Fact LLM of frames and webshaper (--fact-model): one call per question; frames:
-  # the properties the question needs from each gold page (values only as the
-  # question or the answer states them); webshaper: the gold pages of each fact
-  # (its facts are the formalization's triples, written by code).
+  # Fact LLM of frames, webshaper and openresearcher (--fact-model): one call per
+  # question; frames: the properties the question needs from each gold page (values
+  # only as the question or the answer states them); webshaper: the gold pages of
+  # each fact (its facts are the formalization's triples, written by code);
+  # openresearcher: the facts the question and the answer state, each with the gold
+  # pages likely to state it.
   # Earlier replies are kept (facts.jsonl of the dataset); new calls need
   # OPENROUTER_API_KEY.  The model (and the prompts) must stay those of the kept
   # ones; to change them, remove that file.
@@ -69,22 +72,25 @@ data:
     workers: 8                        # concurrent LLM calls
     max_tokens: 4096
 
-  # Judge of the gold passages (infoseek_hard, frames, webshaper; --judge-model): one
+  # Judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; --judge-model): one
   # call per (fact, passage) pair.  A fact with a known value: TRQA's property check
   # (YES-SAME / YES-DIFFERENT / NO-RELATED / NO-UNRELATED); a fact with an unknown
   # value: the judge fills it in (YES-[value] / NO-RELATED / NO-UNRELATED).
   # Relevant: YES-SAME or a filled-in value.  Earlier judgments are kept
   # (gold_passages.jsonl of the dataset); the model (and the prompts) must stay
   # theirs; to change them, remove that file.  A fact is judged on the first passages
-  # of its pages (CHUNK_WINDOW: infoseek_hard 2, frames and webshaper 10; none on a
-  # Wikipedia page of one passage); webshaper: a fact without a page on every page, a
-  # page no fact maps to on every fact.  A page without a judged relevant passage gets
+  # of its pages (infoseek_hard 2, CHUNK_WINDOW; frames and webshaper the p95 and
+  # openresearcher the p90 of the passages per gold page, WINDOW_QUANTILE; a
+  # one-passage page is judged too); webshaper and openresearcher: a fact without a
+  # page on every page, a page no fact maps to on every fact.  A page without a judged relevant passage gets
   # its first passage, except a web page whose every pair is unrelated (empty_web).
   gold_passages:
     workers: 32                       # concurrent LLM calls
     max_tokens: 128                   # a label, or an extracted value and its label
 
-  # webshaper: its web gold pages, fetched live, else from the Wayback Machine.
+  # webshaper: its web gold pages, fetched live, else from the Wayback Machine;
+  # openresearcher: the release's page texts (no fetch; min_words applies).
+  # Both write corpus_web (write_corpus).
   web:
     contact: null                     # e-mail or URL in the User-Agent; null = DRA_CONTACT (.env)
     timeout: 30.0

@@ -11,7 +11,8 @@ token's probability; higher = more uncertain):
     SP    u = -sum_j log p_tj
     PPL   u = exp(-(1/n_t) sum_j log p_tj)
     MTE   u = (1/n_t) sum_j H(p_tj), each distribution its top-k tokens
-          (k = 20) renormalized to sum to one
+          (k = 20) renormalized to sum to one (the paper's text; its
+          formula sums over the whole vocabulary V, which is not saved)
     SC    u = -(1/n_t) sum_j KL(U || p_tj), KL(U || p) approximated with the
           raw (not renormalized) top-k log-probabilities:
           -(1/k) sum_{v in top-k} log p(v) - log k

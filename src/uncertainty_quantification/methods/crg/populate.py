@@ -11,8 +11,11 @@ inherited from every node reaching the goal).  The reply is read by
 ``parse.parse_estimate``; a reply that does not parse, or a confidence out
 of range or not a whole number, is asked again, :data:`LEAF_ATTEMPTS`
 attempts in all, then the query fails.  The leaf calls run on a pool of
-:data:`LEAF_WORKERS` threads (CRG's ``populate_batch``: every call runs,
-the first failure in leaf order is raised once all are done); only when
+:data:`LEAF_WORKERS` threads (CRG's sync ``populate_batch``: every call
+runs, the first failure in leaf order is raised once all are done; its
+headline run is async, every leaf at once through a limiter of 8
+concurrent LLM calls: the order of the calls only, not their results);
+only when
 all succeed are the confidences, rescaled to [0, 1], set and every goal
 with goal children given the product of theirs, up to the root
 (``aggregate_goal_confidences``, ``log_space_product``).
@@ -21,12 +24,15 @@ with goal children given the product of theirs, up to the root
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Set
 
+from ...shared.baseline import last_finish_reason
 from .graph import Graph, GoalNode, aggregate_goal_confidences, bfs_predecessors, goal_leaves, predecessor_contexts
-from .parse import ConfidenceEstimate, parse_estimate, rescale
+from .parse import ConfidenceEstimateLiteLLM, parse_estimate, rescale
 
 #: ``stop_after_attempt(3)``.
 LEAF_ATTEMPTS = 3
-#: ``ThreadPoolExecutor(max_workers=4)`` of ``populate_batch``.
+#: ``ThreadPoolExecutor(max_workers=4)`` of the sync ``populate_batch`` (the
+#: headline run's async path allows 8 concurrent calls; speed only, and 4
+#: is lighter on the shared server).
 LEAF_WORKERS = 4
 
 
@@ -44,7 +50,8 @@ def populate(llm, graph: Graph, system_prompt: str,
              call_kwargs: Dict[str, Any], pool: ThreadPoolExecutor, records: List[Dict[str, Any]]) -> None:
     """Set every leaf goal's confidence and aggregate them (in place),
     appending one record per leaf call to the caller's *records*, in leaf
-    order (also when a leaf fails: the leaves scored are kept).
+    order (also when a leaf fails: the leaves scored are kept), each with
+    the ``finish_reason`` of its last attempt.
     PopulationError when a leaf gets no valid confidence; an API error of a
     leaf call (e.g. a prompt past the context window) is raised as it is."""
     goals = [g for g in goal_leaves(graph) if g.confidence < 0]
@@ -54,10 +61,14 @@ def populate(llm, graph: Graph, system_prompt: str,
         messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}]
         errors: List[str] = []
         record: Dict[str, Any] = {"goal": goal.goal_name, "confidence": None, "rationale": None,
-                                  "attempts": 0, "prompt_chars": len(prompt), "errors": errors}
+                                  "attempts": 0, "prompt_chars": len(prompt), "errors": errors,
+                                  "finish_reason": None}
         for _ in range(LEAF_ATTEMPTS):
             record["attempts"] += 1
-            reply = llm.complete(messages, response_format=ConfidenceEstimate, **call_kwargs)
+            reply = llm.complete(messages, response_format=ConfidenceEstimateLiteLLM, **call_kwargs)
+            # The generator keeps one ``last_finish_reason`` for all threads:
+            # read at once, before another leaf's call is likely to end.
+            record["finish_reason"] = last_finish_reason(llm)
             try:
                 estimate = parse_estimate(reply)
             except ValueError as exc:

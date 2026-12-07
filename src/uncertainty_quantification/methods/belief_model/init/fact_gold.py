@@ -282,7 +282,7 @@ class GoldFromFacts(BeliefSource):
     (``query_facts``, by the subclass), with the texts of *writer* (an LLM
     name, the run's ``belief_model``; in the bank key:
     ``init.factory.bank_model_id``).  *llm_client*: a client of *writer*;
-    None: an API client is created at the first call."""
+    None: the bank is only read (a query not banked cannot be written)."""
 
     #: Where the rows and facts come from, in the bank key.
     SOURCE = ""
@@ -295,6 +295,10 @@ class GoldFromFacts(BeliefSource):
         self._llm_client = llm_client
         self._writer: Optional[JsonWriter] = None
         self._writer_lock = threading.Lock()
+        # ``_inputs`` per query, from the bank key (``query_bank_fields``)
+        # until ``get`` takes it.
+        self._inputs_cache: Dict[Tuple[str, str], Tuple[Optional[dict], Any, Tuple[str, ...], List[str],
+                                                        List[str]]] = {}
 
     @property
     def bank_fields(self) -> Dict[str, Any]:
@@ -316,6 +320,9 @@ class GoldFromFacts(BeliefSource):
     def _writer_client(self) -> JsonWriter:
         with self._writer_lock:
             if self._writer is None:
+                if self._llm_client is None:
+                    raise RuntimeError(f"gold beliefs of {self.writer_model}: no LLM client, the bank is read only "
+                                       "(build the source with build_belief_source to write missing ones)")
                 self._writer = JsonWriter(self.writer_model, WRITER_MAX_TOKENS, self._llm_client)
             return self._writer
 
@@ -353,9 +360,22 @@ class GoldFromFacts(BeliefSource):
         them."""
         return tuple(row.get("entity_names") or ())
 
-    def _inputs(self, query_id: str, query: str) -> Tuple[Optional[dict], Any, Tuple[str, ...], List[str], List[str]]:
+    def _inputs(self, query_id: str, query: str, take: bool = False,
+                ) -> Tuple[Optional[dict], Any, Tuple[str, ...], List[str], List[str]]:
         """``(row, facts, members, hidden, others)`` of the query
-        (``hidden_names``); ``(None, why, (), [], [])`` without facts."""
+        (``hidden_names``); ``(None, why, (), [], [])`` without facts.
+        Computed once per query: kept until *take* (``get``) removes it."""
+        key = (query_id, query)
+        cached = self._inputs_cache.pop(key, None) if take else self._inputs_cache.get(key)
+        if cached is not None:
+            return cached
+        inputs = self._compute_inputs(query_id, query)
+        if not take:
+            self._inputs_cache[key] = inputs
+        return inputs
+
+    def _compute_inputs(self, query_id: str, query: str,
+                        ) -> Tuple[Optional[dict], Any, Tuple[str, ...], List[str], List[str]]:
         row, facts, why = self.query_facts(query_id, query)
         if row is None:
             return None, why, (), [], []
@@ -366,9 +386,14 @@ class GoldFromFacts(BeliefSource):
     def get(self, query_id: Optional[str], query: str) -> Tuple[List[Belief], Dict[str, Any]]:
         base: Dict[str, Any] = {"model": GOLD_BELIEF_MODEL, "query_shape": self.shape, "belief_source": GOLD_BELIEFS,
                                 "writer": self.writer_model}
-        row, facts, members, hidden, others = self._inputs(str(query_id), query)
+        row, facts, members, hidden, others = self._inputs(str(query_id), query, take=True)
         if row is None:
             return [], {**base, "errors": [f"gold beliefs: {facts}"]}
+        if self._llm_client is None:
+            # A read-only source (no writer): not a call failure
+            # (``sources.INIT_CALL_ERRORS``), not banked.
+            return [], {**base, "errors": [f"gold beliefs: not banked, no LLM client of {self.writer_model} to "
+                                           "write them"]}
         bank_only = {"row": {**row, "facts": facts}}
         given = self.given_beliefs(row)
         try:

@@ -15,7 +15,7 @@ builds the pipeline's from its CLI args.
                 stopping them, and ``python -m reasoner_component.vllm_server``
 """
 
-from .base import REASONING_FALLBACK_PREFIX, BaseGenerator
+from .base import BaseGenerator
 from .factory import create_generator, disable_native_thinking, run_servers, setup_llm
 from .providers import APIGenerator, LiteLLMClient, VLLMGenerator, get_litellm_client, get_openai_client
 
@@ -33,5 +33,4 @@ __all__ = [
     "LiteLLMClient",
     "get_litellm_client",
     "get_openai_client",
-    "REASONING_FALLBACK_PREFIX",
 ]

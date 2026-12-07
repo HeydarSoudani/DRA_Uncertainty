@@ -23,9 +23,10 @@ index, rerankers, ``top_k`` and ``seen_top_k``).
 * Unit of a step: one agent iteration (its search calls together); an
   iteration of the saved run is :func:`saved_turns`, its documents read
   from the corpus by id and shown as in the run.
-* Decoding of the new runs: the agent's own (our agents send no
-  temperature: the provider's default sampling, as in the saved run);
-  R2C samples at its ``consistency_temperature`` 1.0.
+* Decoding of the new runs: the agent's own, as in the saved run
+  (``utils.models.AGENT_SAMPLING``: oss temperature 1.0, top_p 1.0; glm
+  temperature 1.0, top_p 0.95): R2C's ``consistency_temperature`` 1.0
+  (with top_p 0.95 for glm).
 * N = :data:`N_SAMPLES` (R2C's ``n_generations`` default is 10); the
   random draws come from a generator seeded per query (:data:`SEED`, R2C's
   ``--seed`` default, and the query id), so a rerun draws the same.
@@ -51,11 +52,12 @@ CPU), and stops it after.
 
 Records of a query (its line of ``uq/{method}/{model}/queries.jsonl``, read back by ``utils.run_files.uq``)::
 
-    line 1  {"record": "meta", "schema_version": 1, ..., "iterations": 23,
+    line 1  {"record": "meta", "schema_version": 3, ..., "iterations": 23,
              "tokens": {...}, "agent_tokens": {...}, "uq_tokens": {...}}
     steps   {"record": "step", "sample": 0, "cut": 7, "action": "qp", "answer_only": false,
              "prefix_iterations": 8, "perturbation": {...}, "generation": "...",
              "answer": "1987", "equivalent": true, "verdict_by": "judge", "verdict_reply": "Yes",
+             "verdict_calls": 1,
              "num_iterations": 19, "searches": 11, "trajectory": [...], "tokens": {...}}
     last    {"record": "final", "confidence": 0.6, "answer": "1987", "n_samples": 5,
              "n_equivalent": 3, "fallback": null, "error": null}
@@ -68,9 +70,14 @@ the prefix's left out (the made-up turns are in ``perturbation``).
 itself has no step to work on (R2C's fallbacks: a run without a search
 iteration).
 
-Failures.  A sampled run without an answer (every agent call failed: the
-agents answer in a forced call otherwise) or a judge reply that is neither
-"yes" nor "no" is not counted as a disagreement: the query is not saved
+A sampled run without an answer ("" or "No answer found.": the model's
+own forced final answer was empty or a broken tool call; an API error
+raises instead) counts as not equivalent (``verdict_by`` "missing"), as R2C
+counts a None answer.
+
+Failures.  A judge reply that is neither "yes" nor "no" (a host that
+returned nothing) is asked again, :data:`JUDGE_ATTEMPTS` calls in all
+(``verdict_calls``); when none is read the query is not saved
 (``UQOutput.failed``) and the next uq stage runs it again.  A helper prompt
 past the uq model's window (R2C's ``av`` summarizes every document of the
 trajectory) is saved with ``error`` and no confidence, as the baselines
@@ -107,6 +114,8 @@ from .saved_query import SavedQuery
 N_SAMPLES = 5
 #: The seed of every query's draws (R2C ``--seed`` default), with its id.
 SEED = 10
+#: Judge calls per sample before its reply counts as not read (module docstring).
+JUDGE_ATTEMPTS = 3
 #: The agents that continue from a prefix (internal names).
 AGENTS = ("oss", "glm")
 
@@ -203,6 +212,12 @@ class ResamplingMethod(TrajectoryBaseline):
     samples (:meth:`plan_samples`)."""
 
     tasks = ("qa",)
+    #: Schema 2 (2026-12-07): a sample without an answer counts as not
+    #: equivalent (R2C), not a failed query; ``verdict_calls``.  Schema 3
+    #: (2026-12-07): the committed answer also reads an ``Exact Answer:``
+    #: inside a line (``agent_answer``).
+    schema_version = 3
+    eval_min_schema = 3
     reads_documents = True
     runs_agent = True
     n_samples: int = N_SAMPLES
@@ -493,29 +508,27 @@ class ResamplingScorer(UQScorer):
             runs = list(pool.map(lambda pair: self.agents[pair[0]].run_from_prefix(
                 saved.question, pair[1].prefix, pair[1].answer_only), enumerate(plans)))
 
-        # A run that ended without an answer had every agent call fail (the
-        # agents answer in a forced call otherwise): not a disagreement, the
-        # query is run again.
-        failed = [f"sample {i}: no answer ({(run['token_usage'] or {}).get('num_calls', 0)} agent calls)"
-                  for i, run in enumerate(runs) if is_missing(run["generation"])]
-        if failed:
-            return UQOutput(failed="; ".join(failed))
-
         steps: List[Dict[str, Any]] = []
         agent_tokens: Dict[str, int] = {}
         for i, (plan, run) in enumerate(zip(plans, runs)):
             progress(f"judging sample {i + 1}/{len(plans)}")
-            sampled = committed_answer(run["generation"])
-            verdict = judge_equivalence(self.llm, saved.question, answer, sampled)
+            # A run without an answer is judged not equivalent (``judge_equivalence``).
+            sampled = "" if is_missing(run["generation"]) else committed_answer(run["generation"])
+            for calls in range(1, JUDGE_ATTEMPTS + 1):
+                verdict = judge_equivalence(self.llm, saved.question, answer, sampled)
+                if verdict.equivalent is not None or verdict.by != "judge":
+                    break
             if verdict.equivalent is None:
-                return UQOutput(failed=f"sample {i}: equivalence reply not read ({verdict.reply!r})")
+                return UQOutput(failed=f"sample {i}: equivalence reply not read in {JUDGE_ATTEMPTS} calls "
+                                       f"({verdict.reply!r})")
             own = _sample_steps(run["trajectory"])
             _add_usage(agent_tokens, run["token_usage"])
             steps.append({
                 "sample": i, "cut": plan.cut, "action": plan.action, "answer_only": plan.answer_only,
                 "prefix_iterations": len(plan.prefix), "perturbation": plan.perturbation,
                 "generation": run["generation"], "answer": sampled, "equivalent": verdict.equivalent,
-                "verdict_by": verdict.by, "verdict_reply": verdict.reply, "num_iterations": run["num_iterations"],
+                "verdict_by": verdict.by, "verdict_reply": verdict.reply,
+                "verdict_calls": calls if verdict.by == "judge" else 0, "num_iterations": run["num_iterations"],
                 "searches": sum(1 for s in own if s.get("search_query")), "trajectory": own,
                 "tokens": run["token_usage"],
             })

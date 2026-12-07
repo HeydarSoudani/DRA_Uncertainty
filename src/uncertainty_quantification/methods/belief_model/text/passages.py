@@ -41,7 +41,8 @@ def doc_label(value: Any) -> str:
 
 
 class Passage(NamedTuple):
-    """One passage of a call: its label, document id and text."""
+    """One passage of a call: its label, document id and text as the call
+    shows it (cut, ``LLMBeliefUpdater.shown_text``)."""
     label: str
     doc_id: str
     text: str

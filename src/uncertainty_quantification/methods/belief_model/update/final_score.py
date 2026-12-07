@@ -2,7 +2,7 @@
 answer is correct, judged by the LLM from the belief.
 
 One call after the final belief update (the update on the answer turn's
-reasoning, without the answer: ``BeliefModel.finish``): it reads the query,
+reasoning, without the answer: ``BeliefModel.finish_answer``): it reads the query,
 the final belief b_T (every belief with its statement, the passages on its
 candidates and the proposals: ``format_belief``, as the update reads it)
 and the agent's final answer only (``clean_response``: no citations and no

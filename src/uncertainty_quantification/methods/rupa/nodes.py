@@ -13,7 +13,12 @@ observation):
   repetition) and whose ``observation`` is the documents of all its calls,
   each call's as the tool-calling agents read them (``format_as_json``, the
   run's passage cut), joined by a blank line: "" when no call returned a
-  document (RUPA's observation quality 1.0, "empty");
+  document; its ``observation_quality`` is set from that outcome, 1.0
+  ("empty", as RUPA's) without a document, else 0.0 (a clean tool output),
+  not from RUPA's keyword check (``ERROR_HINTS``: "error", "exception",
+  "failed", ...), which documents hold as content: on 3 browsecomp_plus
+  queries it marked 3 to 6 of 22 to 50 document observations a tool
+  failure (2026-12-07);
 * the answer turn: an assistant message whose ``content`` is its reasoning
   and the generation, with no tool call and no observation (RUPA scores an
   agent message without observation as an empty one, quality 1.0, as on
@@ -27,7 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from ...base import DocsOf
 from ...shared.saved_query import SavedQuery
-from ...shared.tool_steps import SEARCH_TOOL
+from ...shared.tool_steps import SEARCH_TOOL, call_observation
 from ...shared.agent_steps import SEARCH, AgentStep, answer_turn_text
 
 
@@ -35,21 +40,17 @@ def rupa_messages(saved: SavedQuery, steps: Sequence[AgentStep], u: Sequence[flo
                   max_passage_tokens: Optional[int]) -> List[Dict[str, Any]]:
     """RUPA's messages of *saved* (module docstring); *u* holds U per agent
     step."""
-    from deep_research_agents.shared.formatting import format_as_json
-
     messages: List[Dict[str, Any]] = [{"role": "user", "content": saved.question}]
     for step, ui in zip(steps, u):
         if step.kind == SEARCH:
             iteration = saved.iterations[step.iteration]
-            observations = []
-            for call in iteration.calls:
-                docs = docs_of(call.doc_ids) if call.doc_ids else []
-                if docs:
-                    observations.append(format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens))
+            observations = [o for o in (call_observation(call, docs_of, max_passage_tokens)
+                                        for call in iteration.calls) if o]
             message = {
                 "role": "assistant", "content": iteration.reasoning,
                 "tool_calls": [{"function_name": SEARCH_TOOL, "arguments": {"query": c.query}} for c in iteration.calls],
                 "observation": "\n\n".join(observations),
+                "observation_quality": 0.0 if observations else 1.0,
                 "uncertainty": {"normalized_entropy": ui},
             }
             messages.append(message)

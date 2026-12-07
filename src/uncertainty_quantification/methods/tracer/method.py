@@ -30,17 +30,43 @@ left), over the tokens the agent generated at the step
 (``shared.agent_logprobs``: its reasoning and its tool call or answer, the
 chat template's markup dropped), each token's text decoded alone as an API
 returns it.  agent-tracer's orchestrator feeds ``get_uncertainty_stats``
-(the unfiltered mean) instead; the paper's Eq. 7 is the filtered one.
+(the unfiltered mean of every token) instead; the paper's Eq. 5-7 is the
+filtered one ("Averaging token-level surprisal over all tokens can be
+dominated by structural and function-word tokens ... We thus only aggregate
+on content-bearing tokens"), and so is the code's own tuning script
+(``optimize_tracer_parameters.py``: ``calculate_normalized_entropy``).
+The paper gives no π0, stop words or ε: the code's.
 
-Scores, both label-free, TRACER's default configuration (α = β = γ = 1,
-top 10%, w = 0.1):
+Scores.  The label-free ones are at TRACER's default configuration
+(``TRACERConfig()``: α = β = γ = 1, top 10%, w = 0.1; the paper states no
+values):
 * ``tracer``: "TRACER (default)", the confidence ``-score`` (TRACER ranks
   trajectories by its risk; U_i has no upper bound, so DoG's
-  ``1 - clip(score, 0, 1)`` would tie most of them at 0): AUROC only;
+  ``1 - clip(score, 0, 1)`` would tie most of them at 0): AUROC only.
+  Its tuned score, "TRACER (tuned, CV)", is TRACER's own: the paper tunes
+  θ on labelled trajectories (App. A-G; "tuned on held-out validation
+  episodes", Sec. IV-C), its code by a coarse grid, a fine search and then
+  w, each by AUROC (``score.tune_tracer``); the evaluation runs it out of
+  fold (``evaluation.uq.tracer``), AUROC only.  At the default θ, U_i is
+  the step's largest risk almost everywhere: U_i runs 0.4-3.5 (median
+  1.5-2.5) against Da <= 1 and Do_agent = 1 - cosine (rarely past 1), and
+  it was the risk of 167 of 171 steps on 3 queries per dataset
+  (2026-12-07), so the default score is close to a top-10% + max
+  aggregate of U_i alone; the tuned θ decides how much the embedding
+  signals count;
 * ``tracer_text``: "TRACER text-only (default)", ``1 - clip(score, 0, 1)``
   (DoG's canonical mapping).  Its tuned score (DoG's grid and polarity,
   chosen by Brier on correctness labels) needs labels: the evaluation fits
-  it out of fold (``evaluation.uq.tracer``).
+  it out of fold (``evaluation.uq.tracer``).  Re-checked against K.4
+  (2026-12-07): its α, β, top-k and w values, the (0, 0) exclusion, the
+  polarity bit, γ = 0 and the Brier choice are the grid's (63,778
+  configurations).  The polarity bit matters: every configuration DoG
+  tuned chose the reversed mapping c = clip(score, 0, 1) (its Table 21).
+  On 3 queries per dataset (2026-12-07) the longest step text was 8.3k
+  characters and the longest observation 14.8k (about 4k tokens), so
+  neither DoG's 8k-token cut nor TRACER's 60,000-character one cuts
+  anything; and every message had one search call, so our step (one per
+  message) is DoG's step (one per tool call) in practice.
 
 Where it departs from TRACER's code, and why:
 * Embeddings: Qwen3-Embedding-4B in float16 on the local GPU
@@ -48,8 +74,9 @@ Where it departs from TRACER's code, and why:
   text-embedding-3-large; neither is reachable here), each text cut to its
   last 60,000 characters, TRACER's own cut (DoG K.4 cut to 8k tokens
   instead).  Distances differ between embedders: the tuned weights absorb
-  it, the default configuration does not.  The stage stops before running
-  when no GPU is visible (``check_inputs``).
+  it, the default configuration does not.  A GPU method (``needs_gpu``):
+  it runs in the uq stage's own-GPU phase, and the embedder refuses to load
+  without a GPU.
 * A message's content is the turn's reasoning (TRACER: the agent's visible
   text; our agents' reasoning is their only text); the answer turn's is its
   reasoning and the agent's generation.
@@ -75,7 +102,8 @@ A ``tracer`` query without its logprobs file, without agent steps, or with
 a step without tokens, has ``error`` and no score
 (``shared.agent_logprobs.step_uncertainties``).  Schema 2 of ``tracer`` (2026-12-07):
 the original TRACER with U_i; its schema 1 was the text-only variant, now
-``tracer_text``.
+``tracer_text``.  Its tuned score (2026-12-07) reads the saved ``u``,
+``da`` and ``do_agent``: no rerun.
 """
 
 from typing import Any, Callable, ClassVar, Dict, List, Optional
@@ -155,7 +183,8 @@ class TracerUQ(TracerTextUQ):
     schema_version = 2
     eval_min_schema = 2
     scores = (Score("TRACER (default)", "tracer_default", "confidence", headline=True, probability=False),)
-    calibrated_scores = ()
+    #: TRACER's own search, out of fold (``evaluation/uq/tracer``; module docstring).
+    calibrated_scores = (Score("TRACER (tuned, CV)", "tracer_cv", "confidence", headline=True, probability=False),)
     u_source = (f"Eq. 7: mean -logprob of the step's content tokens (logprob <= {TRACER_LOGPROB_CUT}, "
                 "not a stop word, punctuation or a number; calculate_normalized_entropy), markup dropped")
 

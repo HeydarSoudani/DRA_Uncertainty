@@ -34,6 +34,7 @@ from sentence_transformers import CrossEncoder
 from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
 from indexing_corpus_dataset.shared.layout import index_path
 from searcher_component.shared.batched_search import MAX_BATCH, BatchedIndexSearch, BatchThread
+from searcher_component.shared.models import MODEL2PATH, MODEL2POOLING, left_padded
 from searcher_component.shared.pooling import pooling
 
 # pyserini boots the JVM at import time, so this import is the single point
@@ -67,37 +68,6 @@ except ImportError:
 from pyserini.search.lucene import LuceneSearcher, LuceneImpactSearcher
 from transformers import AutoTokenizer, AutoModel, AutoModelForMaskedLM
 from transformers import DPRQuestionEncoder, DPRQuestionEncoderTokenizerFast
-
-# Import S3 utilities
-
-
-MODEL2PATH = {
-    "contriever": "facebook/contriever-msmarco",
-    "dpr": "facebook/dpr-question_encoder-single-nq-base",
-    "e5": "intfloat/e5-base-v2",
-    "bge": "BAAI/bge-large-en-v1.5",
-    "reasonir": 'reasonir/ReasonIR-8B',
-    "spladepp": "naver/splade-cocondenser-ensembledistil",
-    "spladev3": "naver/splade-v3",
-    "qwen3_emb_0.6b": "Qwen/Qwen3-Embedding-0.6B",
-    "qwen3_emb_4b": "Qwen/Qwen3-Embedding-4B",
-    "qwen3_emb_8b": "Qwen/Qwen3-Embedding-8B",
-    "agentir_4b": "Tevatron/AgentIR-4B",
-}
-
-MODEL2POOLING = {
-    "contriever": "mean",
-    "dpr": "pooler",
-    "e5": "mean",
-    "bge": "cls",
-    "reasonir": 'mean',
-    "spladepp": None,
-    "spladev3": None,
-    "qwen3_emb_0.6b": "last_token",
-    "qwen3_emb_4b": "last_token",
-    "qwen3_emb_8b": "last_token",
-    "agentir_4b": "last_token",
-}
 
 def get_device(device_id=None):
     """Get the best available device (CUDA, MPS, or CPU).
@@ -142,8 +112,9 @@ def load_model(retriever, model_path: str, use_fp16: bool = False, device=None):
             model_path, trust_remote_code=True, dtype=torch_dtype, device_map=device_map
         )
 
-    # Qwen3 embedding models and AgentIR require left padding for last-token pooling
-    if "qwen3" in retriever or "agentir" in retriever:
+    # Last-token pooling (Qwen3 embedding models, AgentIR) reads the last
+    # position: left padding.
+    if left_padded(retriever):
         tokenizer.padding_side = "left"
 
     model.eval()
@@ -433,15 +404,40 @@ class BaseRetriever:
         """Alias for search method to unify interface with endpoint retrievers."""
         return self.search(query, num, return_score)
 
+def _lucene_record(doc_id: str, content: str) -> dict:
+    """The record of a Lucene hit: its id and ``contents``, the first line
+    of ``contents`` as its title."""
+    return {
+        'id': doc_id,
+        'title': content.split("\n")[0].strip("\"") if content else '',
+        'text': "\n".join(content.split("\n")[1:]) if content else '',
+        'contents': content,
+    }
+
+
+def _corpus_records(corpus: CorpusLookup, doc_ids: List[str]) -> List[dict]:
+    """The records of the Lucene hits *doc_ids* (string ids), in their
+    order, read from the corpus file by id (an index stored without raw
+    documents).  An id missing from the corpus raises: the index was built
+    from another corpus."""
+    found = corpus.contents(doc_ids)
+    missing = [d for d in doc_ids if d not in found]
+    if missing:
+        raise RuntimeError(f"{len(missing)} hit(s) not in {corpus.corpus_path} (e.g. {missing[0]!r}); "
+                           f"the index was built from another corpus")
+    return [_lucene_record(d, found[d]) for d in doc_ids]
+
+
 class BM25Retriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
         self.searcher = LuceneSearcher(self.index_path)
         self.searcher.set_bm25(config.bm25_k1, config.bm25_b)
-        
+
         self.contain_doc = self._check_contain_doc()
         if not self.contain_doc:
-            self.corpus = load_corpus(self.corpus_path)
+            # Hits are string ids: read by id from the corpus file.
+            self.corpus = CorpusLookup(self.corpus_path)
     
     def _check_contain_doc(self):
         return self.searcher.doc(0).raw() is not None
@@ -465,15 +461,10 @@ class BM25Retriever(BaseRetriever):
             results = []
             for hit in hits:
                 raw = json.loads(self.searcher.doc(hit.docid).raw())
-                content = raw.get('contents', '')
-                results.append({
-                    'id': raw.get('id', raw.get('_id', hit.docid)),
-                    'title': content.split("\n")[0].strip("\"") if content else '',
-                    'text': "\n".join(content.split("\n")[1:]) if content else '',
-                    'contents': content
-                })
+                results.append(_lucene_record(raw.get('id', raw.get('_id', hit.docid)),
+                                              raw.get('contents', '')))
         else:
-            results = load_docs(self.corpus, [hit.docid for hit in hits])
+            results = _corpus_records(self.corpus, [hit.docid for hit in hits])
 
         # Attach retriever score and rank to each doc
         for rank, (doc, score) in enumerate(zip(results, scores), 1):
@@ -597,7 +588,8 @@ class RerankRetriever(BaseRetriever):
         self.searcher.set_bm25(config.bm25_k1, config.bm25_b)
         self.contain_doc = self._check_contain_doc()
         if not self.contain_doc:
-            self.corpus = load_corpus(self.corpus_path)
+            # Hits are string ids: read by id from the corpus file.
+            self.corpus = CorpusLookup(self.corpus_path)
 
         # Second-stage (with GPU support)
         self.device = get_device()
@@ -661,8 +653,7 @@ class RerankRetriever(BaseRetriever):
             # all_contents = [json.loads(self.searcher.doc(hit.docid).raw())['contents'] for hit in hits]
             all_contents = [json.loads(self.searcher.doc(hit.docid).raw()) for hit in hits]
         else:
-            docids = [hit.docid for hit in hits]
-            all_contents = load_docs(self.corpus, docids)
+            all_contents = _corpus_records(self.corpus, [hit.docid for hit in hits])
 
         # Second-stage reranking
         if len(all_contents) > 0:

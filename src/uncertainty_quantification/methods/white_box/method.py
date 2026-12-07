@@ -3,8 +3,9 @@ mean token entropy and self-certainty (``--uq-method sp | perplexity | mte |
 self_certainty``).
 
 Paper:  Vazhentsev et al., "Bayesian Evidence Fusion for Uncertainty
-        Quantification of AI Agents", arXiv 2611.35777 (2026), Sec. 4 and
-        App. B.1 (the formulas), B.3 (trajectory-level aggregation), 5.3;
+        Quantification of AI Agents", arXiv 2611.35777 (2026), Sec. 4,
+        App. B.1 (the formulas, the three aggregations), Sec. 5.3 (the
+        aggregation that works best per task);
         self-certainty from Kang, Zhao and Song, "Scalable Best-of-N
         Selection for Large Language Models via Self-Certainty", arXiv
         2502.18581 (Eq. 9).
@@ -18,14 +19,17 @@ one per search iteration, then the answer turn) gets the method's
 uncertainty u_t over the tokens the agent generated at that step
 (``shared.agent_logprobs``: its reasoning and its tool call or answer, the
 chat template's markup dropped).  The paper aggregates them three ways, the
-value at the last step, the mean and the maximum over the trajectory; on
-its retrieval tasks the last step is its trajectory-level score (App. B.3),
-the headline here, the others saved and scored beside it.  The last step is
-the answer turn (its calls, or the forced answer).
+value at the last step, the mean and the maximum over the trajectory
+(App. B.1), and reports all three; the last step works best on its
+retrieval and interactive tasks (Sec. 5.3), the headline here, the others
+saved and scored beside it.  The last step is the answer turn (its calls,
+or the forced answer).
 
 The confidence each score is evaluated on is -u (higher = more likely
 correct), by AUROC only (``Score.probability`` False): none of the four is
-a probability of a correct answer (the paper ranks by u only, PRR).
+a probability of a correct answer.  The paper ranks by u with PRR@0.5
+(App. B.2); AUROC here, the uq evaluation's ranking metric for every
+method.
 
 Where it departs from the paper, and why:
 * The tokens of a step: the paper does not say whether n_t counts the
@@ -34,7 +38,11 @@ Where it departs from the paper, and why:
 * Self-certainty's k: not stated; the saved alternatives
   (``AGENT_TOP_LOGPROBS``, 20; MTE's k), less those vLLM reports masked
   (``-inf``: a few tokens of each tool call, under the tool grammar;
-  ``utils.run_files.logprobs``).
+  ``utils.run_files.logprobs``).  Those tokens (3 per call on gpt-oss:
+  ``{"``, ``query``, ``":"``) read about twice as certain as other
+  near-certain tokens (mean KL ~20 against ~10, 2026-12-07), a small pull
+  towards confidence on a short search step; kept, as every method counts
+  the same tokens.
 * Self-certainty's sign: the paper "reverses" the KL to an uncertainty;
   u = -KL here.
 
@@ -66,7 +74,7 @@ from ...shared.saved_query import SavedQuery
 from ...shared.token_measures import mean_token_entropy, perplexity, self_certainty, sequence_nll
 
 #: The paper.
-PAPER = "arXiv 2611.35777 (App. B.1, B.3); no code released"
+PAPER = "arXiv 2611.35777 (App. B.1, Sec. 5.3); no code released"
 #: The trajectory-level aggregates (App. B.1), the headline first.
 AGGREGATES = ("last", "mean", "max")
 

@@ -27,7 +27,7 @@ from .scores import uq_scores
 logger = logging.getLogger(__name__)
 
 __all__ = ["MIN_PER_CLASS", "OUTER_FOLDS", "REPEATS", "calibrated_result", "enough_per_class", "outer_folds",
-           "paired_rows"]
+           "paired_rows", "train_percentiles"]
 
 #: One row: the query id, its final line and its label (1 correct, 0 wrong,
 #: None when the judge failed).
@@ -74,6 +74,20 @@ def outer_folds(y: Sequence[int]) -> Iterator[Tuple[int, Any, Any]]:
     for rep in range(REPEATS):
         for train, test in StratifiedKFold(n_splits=OUTER_FOLDS, shuffle=True, random_state=rep).split(ya, ya):
             yield rep, train, test
+
+
+def train_percentiles(train: Any, held_out: Any) -> Any:
+    """Each value of *held_out* as its percentile among *train* (the
+    empirical CDF of the training scores, ties counted half: the mean of
+    the shares below and at most), in [0, 1]; order-preserving, so a fold's
+    ranking is kept and every fold's scores share one scale."""
+    import numpy as np
+
+    ordered = np.sort(np.asarray(train, dtype=float))
+    held = np.asarray(held_out, dtype=float)
+    below = np.searchsorted(ordered, held, side="left")
+    at_most = np.searchsorted(ordered, held, side="right")
+    return (below + at_most) / (2.0 * len(ordered))
 
 
 def calibrated_result(values: Dict[str, Dict[str, Any]], accuracy_per_query: List[Dict[str, Any]],

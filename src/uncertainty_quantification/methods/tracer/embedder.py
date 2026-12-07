@@ -9,8 +9,9 @@ service is reachable here, so the texts are embedded with
 Qwen3-Embedding-4B on the local GPU, as our dense retriever embeds a
 document (``searcher_component.retriever.Encoder.encode(...,
 is_query=False)``: no instruction prefix, left padding, last-token pooling,
-L2-normalized), in :data:`EMBED_DTYPE` on a GPU (the uq stage stops before
-running without one, ``TracerUQ.check_inputs``).
+L2-normalized), in :data:`EMBED_DTYPE` on a GPU (``needs_gpu``: the uq
+stage runs it in its own-GPU phase; :meth:`Embedder.load` refuses to load
+without one).
 
 A text past the model's :data:`MAX_TOKENS` after the character cut (not
 expected: 60,000 characters are ~15k tokens) is cut on the left

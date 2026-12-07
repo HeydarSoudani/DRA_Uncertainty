@@ -7,6 +7,15 @@ newest first. The current schema is described in [README.md](README.md) ("Saved 
 and in the docstring of [method.py](method.py). The move to the uq stage changed
 no field (schema 57 kept).
 
+## 58 (was 57)
+
+A belief left with no candidate with a + passage (an aspect whose last
+fact a - removed) is "unknown" with no most probable candidate, also when
+the reply has no item for it (note `support_lost`).  A WEP that is no word
+of the scale (`wep_invalid`) keeps the previous most probable candidate
+too.  An error in applying a reply keeps the step's `called` and `reply`
+(the error is in `errors`).  The evaluation reads schema 58 on.
+
 ## 57 (was 56)
 
 A report makes no final update (with no

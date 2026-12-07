@@ -15,7 +15,7 @@ judges' saved verdicts are keyed on their input text:
 import re
 from typing import Dict, Tuple
 
-from utils.citations import REFERENCES_MARKER, strip_references
+from utils.citations import strip_references
 
 _REFERENCES_HEADING_RE = re.compile(r"^#{1,6}\s*References\s*$", re.MULTILINE)
 _REFERENCE_LINE_RE = re.compile(r"^\[(\d+)\]\s+([^\s*][^\s]*)\s*$")
@@ -36,4 +36,4 @@ def split_references(generation: str) -> Tuple[str, Dict[int, str]]:
     return generation[:start], refs
 
 
-__all__ = ["REFERENCES_MARKER", "split_references", "strip_references"]
+__all__ = ["split_references", "strip_references"]

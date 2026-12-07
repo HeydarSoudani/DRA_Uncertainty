@@ -76,7 +76,7 @@ def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: L
             row[s.column] = raw
             if s.label_field:
                 row[f"{s.column}_label"] = final.get(s.label_field)
-            eff[s.column] = raw if raw is not None else (s.missing if qid in finals else None)
+            eff[s.column] = raw if raw is not None else (s.missing if finals.get(qid) is not None else None)
         per_query[qid] = row
         effective[qid] = {"y": None if rec.get("judge_error") else int(bool(rec.get("correct"))), **eff}
     if not any(r[headline.column] is not None for r in per_query.values()):

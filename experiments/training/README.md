@@ -14,7 +14,7 @@ the PPO clip.
 | | |
 |---|---|
 | Student | `qwen3.5_4b`, Qwen3.5-4B (`shared.belief_student` or `--belief-student`, a local base `--uq-model` of dra_inference), one model for every call |
-| Teacher | `qwen3.6_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.teacher_backend` (YAML only: `api`, the default, or `vllm`, FP8 weights on the job's GPUs); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.6_27b_api` |
+| Teacher | `qwen3.6_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.teacher_backend` (YAML only: `vllm`, the default, FP8 weights on the job's GPUs as the student's, or `api`, OpenRouter); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.6_27b_vllm` |
 | Calls trained | belief update and final score; belief init in the own-init RL run (and from the teacher's silver init in SFT) |
 | Prompts | the inference prompts, built by the inference belief model itself |
 | Training data | `infoseek_hard` and `frames` (multi_hop), `webshaper` (multi_clue), `trqa_wiki12_val` and `trqa_ecommerce_val` (multi_member), pooled; `trqa_ecommerce_val` needs the ecommerce corpus, added later, and is skipped (with a warning) until it is built |
@@ -47,7 +47,7 @@ and `uq_stage.eval_backend` (default `vllm`; stage evaluate). Launcher: `scripts
 | `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val), `--agent-model`, `--limit`, `--belief-teacher` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
-| `filter` | what is trained on: SFT samples from the teacher's replies, RL episodes (CPU; the teacher's LLM calls for the gold and silver init beliefs no uq run made) | `--belief-teacher` | `filter/{teacher}_{backend}/` |
+| `filter` | what is trained on: SFT samples from the teacher's replies, RL episodes (CPU; the teacher's LLM calls for the gold and silver init beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--belief-teacher` | `filter/{teacher}_{backend}/` |
 | `sft` | LoRA SFT of the student on the filtered samples, merged | `--belief-student` | `{student}/sft/final` |
 | `rl` | GRPO over belief chains of the filtered episodes, from the student's `sft/final` | `--belief-student`, `--init-model`, `--beliefs` | `{student}/rl/final` or `{student}/rl_own_init/final` |
 | `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit` | the run's `eval/metrics.md` |
@@ -96,8 +96,9 @@ records changes: its hash is in `source.json`), then
 runs the dataset's checks and writes the questions that pass to `data_raw/training_datasets_raw/{dataset}/prepared.jsonl`.
 `data_relevance` finds the gold passages (qrels), writes the rows and splits the prepared questions, with the LLM calls that locate
 the gold passages: the fact LLM (frames: the property of each gold page; webshaper: the gold pages of each fact;
+openresearcher: the facts of the question and the answer with their gold pages;
 `--fact-model`, default `openrouter/qwen/qwen3.6-27b`) and the
-judge of the gold passages (infoseek_hard, frames, webshaper; `--judge-model`, default `openrouter/openai/gpt-4o-mini`).
+judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; `--judge-model`, default `openrouter/openai/gpt-4o-mini`).
 The TRQA datasets make no call (TRQA's qrels). The stage has no beliefs: the belief model makes its gold beliefs when it
 first needs them, as at inference (see [Stage teacher](#stage-teacher-teacher-beliefs)). A rerun of `data_prepare`
 costs nothing but the corpus reads. Each LLM phase shows a progress bar (on a terminal; off one, a line every 30 s)
@@ -107,10 +108,10 @@ where the relevant passages of the gold pages come from (judged or chunk 1).
 | Folder | File | Contents |
 |---|---|---|
 | `data_raw/training_datasets_raw/{dataset}` (build folder, one per dataset) | `questions.jsonl`, `source.json` | every question of the source in one record format (`training_datasets/pipeline/source.py`, loaded by `datasets/{dataset}/source.py`), nothing removed; where it comes from and the hash of the code that made the records (a change rebuilds them) |
-| | `corpus_titles.jsonl`, `web_pages/` | caches: the chunk ids of each gold page title looked up in corpus_wiki; webshaper's fetched web pages, corpus_web (`web_pages/corpus_web.jsonl`) and `web_pages/corpus_web.json` (what corpus_web was last written from, so an unchanged build keeps it) |
+| | `corpus_titles.jsonl`, `web_pages/` | caches: the chunk ids of each gold page title looked up in corpus_wiki; the web pages of webshaper (fetched) and openresearcher (the release's texts), and, in webshaper's folder, corpus_web, written from both (`web_pages/corpus_web.jsonl`), and `web_pages/corpus_web.json` (what corpus_web was last written from, so an unchanged build keeps it) |
 | | `prepared.jsonl` | data_prepare: the questions that pass the checks, each record with its `features` (the chunk ids of its gold pages; infoseek_hard: depth, branching, nodes) |
-| | `facts.jsonl`, `gold_passages.jsonl` | data_relevance memories: the fact LLM's saved facts (frames, webshaper: per question its facts with their pages), the judge's saved labels (and extracted values); a reply that cannot be read (not JSON, no label) is saved too and is final the second time (the LLMs answer at temperature 0): failed facts, judge label `NO-LABEL` (not relevant); an API error is not saved |
-| | `gold_passages_report.jsonl` | data_relevance (frames, webshaper), rewritten each run: per kept question its facts, their routed pages, relevant passages (label, extracted value) and YES-DIFFERENT passages, and the source of each gold page's relevant passages |
+| | `facts.jsonl`, `gold_passages.jsonl` | data_relevance memories: the fact LLM's saved facts (frames, webshaper, openresearcher: per question its facts with their pages), the judge's saved labels (and extracted values); a reply that cannot be read (not JSON, no label) is saved too and is final the second time (the LLMs answer at temperature 0): failed facts, judge label `NO-LABEL` (not relevant); an API error is not saved |
+| | `gold_passages_report.jsonl` | data_relevance (the judged datasets: infoseek_hard, frames, webshaper, openresearcher), rewritten each run: per kept question its facts, their routed pages, relevant passages (label, extracted value) and YES-DIFFERENT passages, and the source of each gold page's relevant passages |
 | | `stats.json`, `dropped.jsonl` | one section per stage (`prepare`: the funnel of the checks, `corpus`, `web`; `relevance`, `gold_passages`, `split`); the dropped questions with their stage, filter and reasons |
 | `data/training_datasets` (shared by every training dataset, laid out like an inference dataset) | `queries/{dataset}.jsonl` | data_relevance: one row per query: the question and answer, its source, its split, its gold passages (see [Rows](#rows)) |
 | | `qrels/{dataset}.txt` | data_relevance: the gold documents of each query (TREC qrels, binary for every dataset) |
@@ -122,6 +123,7 @@ where the relevant passages of the gold pages come from (judged or chunk 1).
 | `infoseek_hard` | InfoSeek-Hard | corpus_wiki_web (below) | sft / rl / val |
 | `frames` | FRAMES (no tabular or post-processing questions) | corpus_wiki_web | sft / rl / val |
 | `webshaper` | WebShaper | corpus_wiki_web | sft / rl / val |
+| `openresearcher` | OpenResearcher Gold-Doc (MiroVerse Voyager1.0 + WebDancer) | corpus_wiki_web | sft / rl / val |
 | `trqa_wiki12_val` | TRQA wiki1 + wiki2 validation | trqa_test's `wiki_partial` | sft / rl / val |
 | `trqa_ecommerce_val` | TRQA ecommerce validation (not built yet: needs the ecommerce corpus, added later) | trqa_test's `ecommerce` | sft / rl / val |
 
@@ -159,6 +161,7 @@ Checks of `data_prepare`, in order; a question is dropped at its first failed ch
 | `infoseek_hard` | `hardness` (the tree's (depth, max branching) not in the hardness cells), `tree` (a node without an href, a repeated node id that cannot be resolved, a claim target not in the tree; an attribute node that reuses an entity node's id gets its own id, `{id}#{k}`, when each claim names one child with that id), `hop_named` (the question names an entity node with children), `pages` (a gold page not in corpus_wiki, or whose first chunk has no text), `claim_target` (see below) |
 | `frames` | `reasoning_type` (tabular, post processing), `no_gold`, `links` (a link that is not a URL or not an English Wikipedia page), `pages` |
 | `webshaper` | `no_gold`, `fetch` (a web gold page whose fetch may still succeed: pending, the next run fetches it again), `pages` (no gold page in the corpus; a page not found is left out, as WebShaper's links often no longer serve their page) |
+| `openresearcher` | `eval_overlap` (a question of BrowseComp-Plus, trqa_test or another training dataset's source), `no_gold`, `pages` (no gold page in the corpus; a page not found is left out); the answer seen in its pages is a feature, not a check |
 | `trqa_wiki12_val`, `trqa_ecommerce_val` | `ambiguous_id` (an id naming two questions in one TRQA split: both dropped), `test_overlap` (also a trqa_test question), `no_gold` (no relevant qrels), `pages` (a qrels document not in trqa_test's corpus, or without text) |
 
 The splits `sft`, `rl` and `val` are views of split `all`: the queries loader reads `--subset sft` as the rows with
@@ -233,7 +236,8 @@ the page titles: the entity is the page title, the property is what the question
 question or the answer states the value, the LLM copies it (kept only when found there, else dropped) and the judge
 checks it; otherwise the value is unknown (FRAMES does not say which page states which value, its answers are often
 computed) and the judge extracts it.
-Each fact is judged on the first 10 chunks of its page (`CHUNK_WINDOW`); see
+Each fact is judged on the first chunks of its page, as many as the p95 page length of the gold pages (`WINDOW_QUANTILE`
+0.95; 30 chunks on the current prepared file); see
 [Gold passages](#gold-passages) for the relevant passages and the chunk-1 fallback. The queries are split like every dataset's;
 frames is multi-hop; its gold beliefs are written from its facts (see [Rows](#rows)).
 
@@ -266,9 +270,24 @@ only maps each fact to the gold pages likely to state it, from the pages' titles
 this routing never names an entity or a value. See [Gold passages](#gold-passages) for the routing safeguards, the
 relevant passages and the chunk-1 fallback.
 
+### openresearcher
+
+The MiroVerse Voyager1.0 and WebDancer questions of OpenResearcher's Gold-Doc release, with the pages their MiroVerse
+trajectory scraped (`datasets/openresearcher/source.py`). Its gold pages are search hits for the question with its
+answer and the pages the release's agent read: English Wikipedia pages by title in corpus_wiki, the others from the
+text the release holds (no fetch) in corpus_web. An answer that is a whole `\boxed{...}` loses the wrapper. data_prepare
+drops a question without any gold page in the corpus; whether the answer is in its pages is a feature only
+(`answer_seen`), since many answers are a sentence or more or derived from the pages, and `answer_words` (the
+answer's word count) goes into its annotation line, so a later split can keep the short answers. One LLM call per
+question (`datasets/openresearcher/prompts/facts_*.txt`) writes the facts the question and the answer state, a value
+only as the question or the answer states it (else extracted by the judge), and maps each to the gold pages likely to
+state it, from their titles (an untitled web page by its address). Its facts are judged on the first 39 passages of
+their pages (the p90 page length, `WINDOW_QUANTILE` 0.9: its pages include long PDFs and books), a fact without a page
+on every page and a page without a fact on every fact, and `MIN_VERIFIED_SHARE` is 0.3, as for webshaper.
+
 ### Gold passages
 
-The gold passages of infoseek_hard, frames and webshaper come from an LLM judge (`--judge-model`, default
+The gold passages of infoseek_hard, frames, webshaper and openresearcher come from an LLM judge (`--judge-model`, default
 gpt-4o-mini at temperature 0, as TRQA): one call per (fact, passage) pair, the fact as an entity (a name, or a
 description), optionally a property, and a statement whose last bracketed part is the value (no brackets: the whole
 statement is the value). A fact holds only what the dataset states. A fact with a known value
@@ -279,16 +298,17 @@ YES-DIFFERENT (another value), NO-RELATED (no value, on the fact's topic) or NO-
 every other label is not. The qrels are binary for every dataset. The gold pages are given by the dataset; the facts
 only help locate their relevant passages, and every gold page ends with at least one relevant passage. A fact is
 judged on the first passages of its pages: infoseek_hard its first 2 (`CHUNK_WINDOW`), frames and webshaper as many as
-the p95 page length of their gold pages (`WINDOW_QUANTILE`; the long web pages are books or reports); a Wikipedia
-page whose window holds one passage is not judged, as that passage is its gold one either way (`facts_not_judged`
-counts the facts left without a judged pair). On webshaper a fact without a page is
+the p95 page length of their gold pages and openresearcher the p90 (`WINDOW_QUANTILE`; the long web pages are books or
+reports); a one-passage page is judged too (`facts_not_judged` counts the facts left without a judged pair: no routed
+page in the corpus). On webshaper and openresearcher a fact without a page is
 judged on every page, and a page no fact maps to is judged on every fact. A Wikipedia gold page without a judged
 relevant passage gets its first passage (`chunk_1`, or `one_chunk` for a one-passage page); a web page gets none
 (`empty_web` when its fetch landed on a site's home page, else `not_found`). A question left with no relevant passage
-is dropped (`no_gold_passage`). On frames and webshaper a question is also dropped when none of its gold pages has a
+is dropped (`no_gold_passage`). On frames, webshaper and openresearcher a question is also dropped when none of its gold pages has a
 judged relevant passage (`no_judged_page`), or when too few of its gold pages in the corpus have a verified one,
 judged or the passage of a one-passage Wikipedia page (`few_verified_pages`, `MIN_VERIFIED_SHARE`: frames 0.5,
-webshaper 0.3, as WebShaper's pages are those its question builder visited, not only those the question needs); an
+webshaper 0.3, as WebShaper's pages are those its question builder visited, not only those the question needs,
+openresearcher 0.3); an
 `empty_web` page is not counted (a failed fetch, as a page lost at data_prepare) and a `chunk_1` lead is a qrel but
 not verified. The `gold_passages` section of `stats.json` counts the pages per
 source (`pages`: `judged`, `one_chunk`, `chunk_1`, `empty_web`, `not_found`) and the questions without a judged page
@@ -364,7 +384,7 @@ iterations and the
 answer turn's reasoning and answer as the uq stage reads them (`uncertainty_quantification.shared.read_saved_query`), y, its gold beliefs, and the run's corpus,
 retriever and passage cut. Documents are read from the corpus by id, as in the uq stage.
 
-**Statistics** (`trajectories/stats.py`), printed and written to `stats/{dataset}_{split}_{agent}.json`: episodes
+**Statistics** (`trajectories/stats.py`), printed and written to `stats/{dataset}_{split}_{retriever}_{agent}_{backend}.json`: episodes
 and the queries left out (gold beliefs not counted: they are banked by stages teacher and filter), the agent's accuracy, the search iterations with a document per episode (mean, median,
 90th percentile, max; they set `filter.rl_max_chain_steps`).
 
@@ -380,12 +400,12 @@ from the gold beliefs, as every training chain does. It runs only on the queries
 passed as `--query-ids-file`): a query without them would run on silver beliefs, which no training stage uses; the stage prints
 how many it leaves out. Only finished trajectories get beliefs; the stage prints how many
 queries have none yet. The stage resumes, and `--limit N` caps the queries it runs. Settings:
-`uq_stage.workers` (`null` = auto), `quiet` (shared with stage evaluate). On `api` the stage needs no GPU (the documents
-are read from the corpus by id); on `vllm` the teacher's server takes the job's GPUs, except with `$UQ_VLLM_API_BASE` set:
-the teacher is the server there and none is started (stage filter too).
+`uq_stage.workers` (`null` = auto), `quiet` (shared with stage evaluate). On `vllm` (the default) the teacher's server takes
+the job's GPUs, except with `$UQ_VLLM_API_BASE` set: the teacher is the server there and none is started (stage filter too);
+on `api` the stage needs no GPU (the documents are read from the corpus by id).
 
 Each query's gold beliefs are made inside the uq stage, right before its updates, and banked in
-`data/training_datasets/belief_bank/gold/{dataset}.jsonl` (read from there by the next run): on infoseek_hard, frames and webshaper written from their facts (see [Rows](#rows)); on the TRQA datasets written from each query's members as
+`data/training_datasets/belief_bank/gold/{dataset}.jsonl` (read from there by the next run): on infoseek_hard, frames, webshaper and openresearcher written from their facts (see [Rows](#rows)); on the TRQA datasets written from each query's members as
 facts (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py` `MemberGoldBeliefs`, as trqa_test's gold beliefs at inference). They are the gold beliefs of
 training (SFT replay, RL from gold beliefs). `--limit N` makes at most N belief lists. The gold beliefs of the `rl` split
 (no teacher run) and the teacher's silver init beliefs (the targets of the init samples) are made by stage filter.
@@ -396,7 +416,7 @@ that failed for good (a hidden name stated or a broken layout) are banked as fai
 
 Stage filter decides what the training stages train on, on CPU, and writes it under `filter/{teacher}_{backend}/` (one folder
 per teacher and backend) for every student: `sft_samples.jsonl` (SFT samples), `rl_episodes.jsonl` (one row per RL episode: set,
-dataset, split, agent_model, qid, y; files before 2026-12-05 have policy_model, still read) and `stats.json` (the teacher, the pool: `shared.training_datasets`, `agent_models`
+dataset, split, agent_model, qid, y) and `stats.json` (the teacher, the pool: `shared.training_datasets`, `agent_models`
 and `retriever`, the datasets not built yet (`not_built`), the `filter` settings, the counts of each set, kept and
 left out by reason, and the warnings: `sft.warnings`, `rl.warnings`). Each split's episodes are read once, without
 beliefs. The RL train set is selected first (it needs no beliefs); then the stage makes, on `filter.workers` threads, the
@@ -501,7 +521,7 @@ weights and optimizer state wait in pinned CPU memory (allocated once, reused).
 
 **Validation**, before training and every `val_every` iterations: one greedy chain per val episode; s_T against y
 (AUROC, Brier), the mean reward and the gate rate (`validation.jsonl`). `final/` holds the checkpoint with the best
-AUROC (Brier on a tie). Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with spread, PPO
+AUROC (Brier on a tie); with no val episodes (or `val_max_episodes` 0), the last iteration's model. Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with spread, PPO
 statistics, the log-prob gap to vLLM, entropy), `validation.jsonl`, `step_{n}/`, `final/`, `config.json`.
 
 ## Stage evaluate: Evaluation

@@ -1,8 +1,8 @@
 """Retrieval search tool — unified search primitive for all deep research agents.
 
-Wraps a retriever with optional post-retrieval reranking, fusion, and
-post-fusion reranking so that agents get a single call that handles
-multi-query retrieval pipelines transparently.
+Wraps a retriever with optional post-retrieval reranking, fusion
+(round-robin interleaving), and post-fusion reranking so that agents get a
+single call that handles multi-query retrieval pipelines transparently.
 
 Simple mode (single query, no reranker):
     tool.execute("climate change effects")
@@ -19,8 +19,8 @@ Configurable inputs (retrieval_input / post_fusion_reranker_input):
     at each stage.
 
 Thread-safe: the generate stage's threads share one tool.  The retriever
-handles its own concurrency (``BaseRetriever.concurrent_search``); the
-rerankers run one call at a time.  A retriever error is raised to the caller;
+handles its own concurrency (``BaseRetriever.concurrent_search``); each
+reranker runs one call at a time.  A retriever error is raised to the caller;
 a reranker error keeps the order before that reranker.
 """
 
@@ -49,19 +49,9 @@ class RetrievalSearchTool:
     post_fusion_reranker:
         Optional reranker applied after fusion on the merged ranked list.
         Reranks the fused list against the original query.
-    reranker:
-        Legacy alias for ``post_fusion_reranker``. If both are provided,
-        ``post_fusion_reranker`` takes precedence.
     rerank_top_k:
         Number of top documents to pass to each reranker.
         Documents beyond this position are appended unchanged.
-    fusion_method:
-        Method for fusing multi-query results.
-        One of ``"interleaving"``, ``"rrf"``, ``"concatenation"``.
-    fusion_window:
-        Block size for interleaving fusion (ignored for other methods).
-    rrf_k:
-        K parameter for reciprocal rank fusion (ignored for other methods).
     retrieval_input:
         Controls what text is sent to the retriever for each sub-query.
         One of ``"subquery"`` (default — current behaviour),
@@ -80,28 +70,26 @@ class RetrievalSearchTool:
         self,
         retriever,
         *,
-        reranker=None,
         post_retrieval_reranker=None,
         post_fusion_reranker=None,
         rerank_top_k: int = 100,
-        fusion_method: str = "interleaving",
-        fusion_window: int = 1,
-        rrf_k: int = 60,
         retrieval_input: str = "subquery",
         post_fusion_reranker_input: str = "original_query",
     ):
         self.retriever = retriever
         self.post_retrieval_reranker = post_retrieval_reranker
-        # post_fusion_reranker takes precedence; fall back to legacy `reranker`
-        self.post_fusion_reranker = post_fusion_reranker or reranker
+        self.post_fusion_reranker = post_fusion_reranker
         self.rerank_top_k = rerank_top_k
-        self.fusion_method = fusion_method
-        self.fusion_window = fusion_window
-        self.rrf_k = rrf_k
         self.retrieval_input = retrieval_input
         self.post_fusion_reranker_input = post_fusion_reranker_input
-        # One rerank at a time: a local reranker's model is not thread-safe.
-        self._rerank_lock = threading.Lock()
+        # One rerank at a time per reranker: a local reranker's model is not
+        # thread-safe.  The two rerankers have their own locks, so one query's
+        # post-fusion rerank does not wait on another's post-retrieval one.
+        # One object passed as both rerankers keeps one lock.
+        self._post_retrieval_lock = threading.Lock()
+        self._post_fusion_lock = (self._post_retrieval_lock
+                                  if post_fusion_reranker is post_retrieval_reranker
+                                  else threading.Lock())
 
     # ------------------------------------------------------------------
     # Query composition helpers
@@ -203,19 +191,14 @@ class RetrievalSearchTool:
                 rerank_input = docs[:rerank_top_k]
                 rerank_tail = docs[rerank_top_k:]
                 try:
-                    with self._rerank_lock:
+                    with self._post_retrieval_lock:
                         reranked = self.post_retrieval_reranker.rerank(q, rerank_input)
                     per_query_docs[i] = reranked + rerank_tail
                 except Exception as e:
                     logger.warning(f"Post-retrieval reranking failed for '{q[:60]}': {e}")
 
-        # 4. Fuse (no-op for single query via fuse_results short-circuit)
-        fused_docs = fuse_results(
-            per_query_docs,
-            fusion_method=self.fusion_method,
-            rrf_k=self.rrf_k,
-            interleaving_window=self.fusion_window,
-        )
+        # 4. Fuse by interleaving (a single query's list is kept as is)
+        fused_docs = fuse_results(per_query_docs)
 
         # 5. Deduplicate (keep first occurrence)
         deduped = unique_docs(fused_docs)
@@ -229,7 +212,7 @@ class RetrievalSearchTool:
             rerank_input = deduped[:rerank_top_k]
             rerank_tail = deduped[rerank_top_k:]
             try:
-                with self._rerank_lock:
+                with self._post_fusion_lock:
                     reranked = self.post_fusion_reranker.rerank(rerank_query, rerank_input)
                 deduped = reranked + rerank_tail
             except Exception as e:

@@ -48,6 +48,14 @@ SAMPLING: Dict[str, Any] = {"top_p": 1.0, "top_k": 0}
 #: The chat template switch of every uq call: the model's reasoning off.
 CHAT_TEMPLATE_KWARGS: Dict[str, Any] = {"enable_thinking": False}
 
+#: Seconds per request on the local server, for every uq call there (a
+#: method's per-call API timeout does not apply: :func:`request_timeout`): a
+#: 27B-FP8 server on one H100 with 64 requests at once decodes ~9 tokens/s
+#: per request (measured 2026-12-07), so a reply at the belief update's
+#: 12288-token cap takes ~22 min.  A timed-out request is not retried and
+#: fails its query (the server would generate the same reply again).
+LOCAL_REQUEST_TIMEOUT = 1800.0
+
 #: Overrides the uq model's local server (another port or node): the uq
 #: stage then starts none (``pipeline.uq_stage``).
 UQ_API_BASE_ENV = "UQ_VLLM_API_BASE"
@@ -286,11 +294,18 @@ def uq_generator(model: str, *, provider: Optional[Dict[str, Any]] = None, **par
     reasoning off; *provider*: the OpenRouter host pin (ignored on the local
     server); *params*: the request defaults (e.g. ``temperature``), the same
     on both backends, with :data:`SAMPLING`.  On OpenRouter the local
-    server's context window applies too (:func:`context_limit`)."""
+    server's context window applies too (:func:`context_limit`).  On the
+    local server a request that timed out is not asked again (only a
+    dropped connection or a 5xx reply: ``VLLMGenerator(retry_timeouts=
+    False)``): the server generates the same reply again at temperature 0,
+    and the query fails without one either way.  Its timeout is
+    :data:`LOCAL_REQUEST_TIMEOUT` there; a caller passes its per-call
+    timeout through :func:`request_timeout`, which keeps it."""
     from reasoner_component import create_generator
 
     if is_local(model):
-        generator = create_generator(model, backend="vllm", api_base=local_api_base(model), **SAMPLING, **params)
+        generator = create_generator(model, backend="vllm", api_base=local_api_base(model), retry_timeouts=False,
+                                     timeout=LOCAL_REQUEST_TIMEOUT, **SAMPLING, **params)
         return generator.disable_thinking()
     # top_k in the body: LiteLLM drops a parameter it does not map for a provider.
     generator = create_generator(model, backend="api", top_p=SAMPLING["top_p"], **params)
@@ -301,6 +316,21 @@ def uq_generator(model: str, *, provider: Optional[Dict[str, Any]] = None, **par
     if limit is not None:
         generator.set_context_limit(limit)
     return generator.disable_thinking()
+
+
+def request_timeout(llm: Any, api_timeout: float) -> float:
+    """The per-call ``request_timeout`` of a call on *llm* (a
+    :func:`uq_generator`): *api_timeout* on OpenRouter, where a stalled host
+    times out and is asked again; :data:`LOCAL_REQUEST_TIMEOUT` on the local
+    server, where a timed-out request is not asked again (so a long reply
+    there would fail on every rerun under the shorter API timeout)."""
+    from reasoner_component.providers.vllm import VLLMGenerator
+    return LOCAL_REQUEST_TIMEOUT if isinstance(llm, VLLMGenerator) else api_timeout
+
+
+def model_request_timeout(model: str, api_timeout: float) -> float:
+    """:func:`request_timeout` by the uq model's full id (a raw client)."""
+    return LOCAL_REQUEST_TIMEOUT if is_local(model) else api_timeout
 
 
 def openai_route(model: str, provider: Optional[Dict[str, Any]], timeout: float) -> Tuple[Any, str, Dict[str, Any]]:

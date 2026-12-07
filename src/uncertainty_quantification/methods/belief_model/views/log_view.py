@@ -164,7 +164,10 @@ def _summary(record: Dict[str, Any], final: bool) -> str:
     elif not final:
         out += f" | {record.get('num_new_docs', 0)}/{record.get('num_docs', 0)} new docs"
     if record.get("called") is False:
-        out += " | no call (belief carried forward)"
+        # A final line without a call is a report's: its final update is
+        # skipped by design and s_T is the certainty of the last belief.
+        out += (" | no call (report: no final update, s_T = certainty of b_T)" if final
+                else " | no call (belief carried forward)")
     return out
 
 
@@ -194,14 +197,12 @@ def _labels(record: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 def init_header(summary: Dict[str, Any]) -> str:
-    """``n beliefs · gold · level full · multi_hop · 4 relevant docs``."""
+    """``n beliefs · gold · multi_hop · 4 relevant docs``."""
     beliefs, info = summary.get("beliefs") or [], summary.get("belief_info") or {}
     parts = [f"{len(beliefs)} beliefs"]
     kind = info.get("belief_source") or info.get("model")
     if kind:
         parts.append(str(kind))
-    if info.get("gold_level"):
-        parts.append(f"level {info['gold_level']}")
     if info.get("query_shape"):
         parts.append(str(info["query_shape"]))
     if info.get("bank"):

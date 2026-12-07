@@ -52,7 +52,7 @@ def parse_claim(text: Any) -> Optional[str]:
 
 
 # The lowest status a selected candidate has (``BeliefState.selected``).
-NO_SUPPORT_MAX_STATUS = "possible"
+SELECTED_MIN_STATUS = "possible"
 
 
 # Each status as a probability, the one scale of every number read from a
@@ -92,18 +92,10 @@ AGGREGATE = "aggregate"
 ASPECT = "aspect"
 BELIEF_KINDS = (CLOSED, AGGREGATE, ASPECT)
 
-# Exclusive kinds have one correct answer, so the values of such a
-# belief are alternatives; an aspect's facts hold together.
-EXCLUSIVE_KINDS = (CLOSED, AGGREGATE)
 # Kinds whose candidates are names or figures a source writes out (checked
 # against the spans and titles of the belief's passages).  An aggregate
 # is combined, never checked.
 NAMED_KINDS = (CLOSED,)
-
-
-def exclusive(kind: str) -> bool:
-    """Whether a belief of *kind* has one correct answer."""
-    return kind in EXCLUSIVE_KINDS
 
 
 # The text of a multi-clue query's target: "the <type> that meets B1 to B<k>".
@@ -179,7 +171,7 @@ def belief_id(value: Any) -> str:
 
 @dataclass
 class Belief:
-    """One belief c_k of the per-query belief list."""
+    """One belief B<k> of the per-query belief list (``id`` "B<k>")."""
     id: str
     text: str
     kind: str = CLOSED

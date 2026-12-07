@@ -15,44 +15,45 @@ Ours, per agent step:
 * the answer step: the answer turn (its reasoning and the generation) as
   the thought, no action, no observation.
 
-:func:`step_text` is a step's ReAct text (Z_n joins the texts of steps 1..n
-by a blank line); :func:`step_actions` its (query, observation) pairs, the
-calls without a document left out (nothing was observed).
+:func:`step_calls` is a step's ``(query, observation)`` per search call
+(``shared.tool_steps.call_observation``), built once per step;
+:func:`step_text` the step's ReAct text from them (Z_n joins the texts of
+steps 1..n by a blank line); :func:`step_actions` the pairs of the calls
+with a document (nothing was observed by the others).
 """
 
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from ...base import DocsOf
 from ...shared.agent_steps import SEARCH, AgentStep, answer_turn_text
-from ...shared.saved_query import SavedQuery, SearchCall
+from ...shared.saved_query import SavedQuery
+from ...shared.tool_steps import call_observation
 
 
-def call_observation(call: SearchCall, docs_of: DocsOf, max_passage_tokens: Optional[int]) -> str:
-    """The documents of *call* as the agent read them ("" when none)."""
-    from deep_research_agents.shared.formatting import format_as_json
-
-    docs = docs_of(call.doc_ids) if call.doc_ids else []
-    return format_as_json(docs, top_k=len(docs), max_tokens=max_passage_tokens) if docs else ""
-
-
-def step_actions(saved: SavedQuery, step: AgentStep, docs_of: DocsOf,
-                 max_passage_tokens: Optional[int]) -> List[Tuple[str, str]]:
-    """``(query, observation)`` of each search call of *step* that returned a
-    document, in order (none for the answer step)."""
+def step_calls(saved: SavedQuery, step: AgentStep, docs_of: DocsOf,
+               max_passage_tokens: Optional[int]) -> List[Tuple[str, str]]:
+    """``(query, observation)`` of each search call of *step*, in order
+    (the observation "" when the call returned no document; none for the
+    answer step)."""
     if step.kind != SEARCH:
         return []
-    pairs = [(call.query, call_observation(call, docs_of, max_passage_tokens))
-             for call in saved.iterations[step.iteration].calls]
-    return [(q, o) for q, o in pairs if o]
+    return [(call.query, call_observation(call, docs_of, max_passage_tokens))
+            for call in saved.iterations[step.iteration].calls]
 
 
-def step_text(saved: SavedQuery, step: AgentStep, docs_of: DocsOf, max_passage_tokens: Optional[int]) -> str:
-    """The ReAct text of *step* (module docstring)."""
+def step_actions(calls: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """The pairs of :func:`step_calls` whose call returned a document."""
+    return [(q, o) for q, o in calls if o]
+
+
+def step_text(saved: SavedQuery, step: AgentStep, calls: Sequence[Tuple[str, str]]) -> str:
+    """The ReAct text of *step* (module docstring); *calls* its
+    :func:`step_calls`."""
     if step.kind != SEARCH:
         return f"Thought: {answer_turn_text(saved)}"
-    iteration = saved.iterations[step.iteration]
-    lines = [f"Thought: {iteration.reasoning.strip()}"] if iteration.reasoning.strip() else []
-    for call in iteration.calls:
-        lines.append(f"Action: search[{call.query}]")
-        lines.append(f"Observation: {call_observation(call, docs_of, max_passage_tokens)}")
+    reasoning = saved.iterations[step.iteration].reasoning.strip()
+    lines = [f"Thought: {reasoning}"] if reasoning else []
+    for query, observation in calls:
+        lines.append(f"Action: search[{query}]")
+        lines.append(f"Observation: {observation}")
     return "\n".join(lines)

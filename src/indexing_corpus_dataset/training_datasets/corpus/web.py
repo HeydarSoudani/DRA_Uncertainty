@@ -45,7 +45,7 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 from tqdm import tqdm
@@ -115,6 +115,20 @@ def failed_transiently(row: dict) -> bool:
     status = row["status"]
     return (status in ("error", "http_429") or status.startswith("http_5")
             or row.get("wayback_status") == "wayback_error")
+
+
+def web_fetches(paths: DatasetPaths) -> Dict[str, dict]:
+    """The fetch row of each web page of a dataset's page store by URL
+    (``web_pages/index.jsonl``; the latest row of a URL wins)."""
+    if not paths.web_pages.exists():
+        return {}
+    return {r["url"]: r for r in iter_jsonl(paths.web_pages)}
+
+
+def web_titles(fetches: Dict[str, dict]) -> Dict[str, str]:
+    """The title of each web page of *fetches* (``web_fetches``) that has
+    one, spaces stripped (a blank title is none)."""
+    return {url: str(r["title"]).strip() for url, r in fetches.items() if r.get("title") and str(r["title"]).strip()}
 
 
 def is_final(row: Optional[dict]) -> bool:
@@ -256,40 +270,40 @@ def _signature(stores: List[PageStore]) -> dict:
             "max_tokens": MAX_PASSAGE_TOKENS, "tokenizer": PASSAGE_TOKENIZER}
 
 
-def _read_web_corpus(path: Path) -> Dict[str, List[str]]:
-    """The passage ids of each page of corpus_web (URL -> ids, in page order)."""
-    out: Dict[str, List[str]] = {}
-    for row in iter_jsonl(path):
-        out.setdefault(row["url"], []).append(row["id"])
-    return out
+class WebCorpus(NamedTuple):
+    """corpus_web as ``write_web_corpus`` returns it: the passage ids of each
+    page (URL -> ids, in page order) and the text of the pages asked for
+    (URL -> the ``contents`` of its passages, title line then chunk, joined
+    by newlines)."""
+    chunks: Dict[str, List[str]]
+    texts: Dict[str, str]
 
 
-def web_page_texts(urls) -> Dict[str, str]:
-    """The text of pages of corpus_web as it holds them: the ``contents`` of
-    their passages (title line, then the chunk) joined, URL -> text, for the
-    *urls* it has."""
-    wanted, out = set(urls), {}
-    for row in iter_jsonl(web_corpus_path()):
-        if row["url"] in wanted:
-            out[row["url"]] = out[row["url"]] + "\n" + row["contents"] if row["url"] in out else row["contents"]
-    return out
+def _add_passage(corpus: WebCorpus, wanted: set, url: str, pid: str, contents: str) -> None:
+    corpus.chunks.setdefault(url, []).append(pid)
+    if url in wanted:
+        corpus.texts[url] = corpus.texts[url] + "\n" + contents if url in corpus.texts else contents
 
 
-def write_web_corpus(cfg: WebConfig) -> Dict[str, List[str]]:
+def write_web_corpus(cfg: WebConfig, text_urls: Iterable[str] = ()) -> WebCorpus:
     """corpus_web from every fetched page of the web datasets' stores
     (``WEB_DATASETS``), replaced atomically (kept when it was written from
     the same pages and cut), then compared with the web rows of
     corpus_wiki_web (``check_corpus``); returns the passage ids of each
-    page (URL -> ids, in page order)."""
+    page and the text of the pages of *text_urls* it has (``WebCorpus``)."""
     path = web_corpus_path()
     record = _web_corpus_record()
     stores = [PageStore(DatasetPaths(d)) for d in WEB_DATASETS]
     signature = _signature(stores)
+    wanted = set(text_urls)
+    out = WebCorpus({}, {})
     if path.exists() and record.exists():
         written = json.loads(record.read_text(encoding="utf-8"))
         if written.get("signature") == signature and written.get("corpus_bytes") == path.stat().st_size:
-            out = _read_web_corpus(path)
-            print(f"[web] corpus_web unchanged: {sum(map(len, out.values()))} passages of {len(out)} pages ({path})")
+            for row in iter_jsonl(path):
+                _add_passage(out, wanted, row["url"], row["id"], row["contents"])
+            print(f"[web] corpus_web unchanged: {sum(map(len, out.chunks.values()))} passages of "
+                  f"{len(out.chunks)} pages ({path})")
             check_corpus(cfg, path)
             return out
     rows: Dict[str, dict] = {}
@@ -299,18 +313,15 @@ def write_web_corpus(cfg: WebConfig) -> Dict[str, List[str]]:
         for url, row in store.rows.items():
             if url not in rows and row["status"] == "ok" and url in own:
                 rows[url], texts[url] = row, own[url]
-    out: Dict[str, List[str]] = {}
     with atomic_open(path, errors="replace") as fh:
         for url in sorted(rows):
             title = rows[url].get("title") or url
-            ids = []
             for k, chunk in enumerate(chunk_text(texts[url]), 1):
-                ids.append(passage_id(url, k))
-                fh.write(json.dumps({"id": ids[-1], "contents": f"{title}\n{chunk}", "url": url},
-                                    ensure_ascii=False) + "\n")
-            out[url] = ids
+                pid, contents = passage_id(url, k), f"{title}\n{chunk}"
+                fh.write(json.dumps({"id": pid, "contents": contents, "url": url}, ensure_ascii=False) + "\n")
+                _add_passage(out, wanted, url, pid, contents)
     atomic_write_text(record, json.dumps({"signature": signature, "corpus_bytes": path.stat().st_size}, indent=2) + "\n")
-    print(f"[web] corpus_web: {sum(map(len, out.values()))} passages of {len(out)} pages -> {path}")
+    print(f"[web] corpus_web: {sum(map(len, out.chunks.values()))} passages of {len(out.chunks)} pages -> {path}")
     check_corpus(cfg, path)
     return out
 

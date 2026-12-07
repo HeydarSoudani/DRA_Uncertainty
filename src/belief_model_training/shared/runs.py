@@ -16,7 +16,7 @@ one finished query of a run with a judged answer and gold beliefs:
   teacher's uq run (sft, val) or by stage filter (``bank_teacher_beliefs``:
   the rl episodes it selects, val): made from the dataset's annotation with the teacher's texts (``init.fact_gold``, ``init.trqa_gold``),
   as trqa_test's at inference (the TRQA datasets: their members;
-  infoseek_hard, frames, webshaper: their facts); no training dataset has
+  infoseek_hard, frames, webshaper, openresearcher: their facts); no training dataset has
   gold beliefs from the question;
 * the run's settings the belief model needs: corpus, retriever (the
   document shape), the passage cut.
@@ -34,7 +34,7 @@ import functools
 import json
 import logging
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -250,7 +250,9 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, agent_model: str,
                       gold_rows: Dict[str, Dict[str, Any]], counts: Optional[Dict[str, int]] = None,
                       qids: Optional[Set[str]] = None) -> List[Episode]:
     """The episodes of one run (see the module docstring); *counts* gets
-    the queries left out, by reason; *qids*: only these queries (None: all)."""
+    the queries left out, by reason; *qids*: only these queries (None: all).
+    A query whose ``split`` in the dataset's queries file is no longer
+    *split* (a re-split after the run) is left out (``split_changed``)."""
     from uncertainty_quantification.shared import read_saved_query
 
     counts = counts if counts is not None else {}
@@ -278,6 +280,10 @@ def load_run_episodes(run_dir: Path, dataset: str, split: str, agent_model: str,
         row = gold_rows.get(qid)
         if row is None:
             drop("no_gold_beliefs")
+            continue
+        if row.get("split") != split:
+            # Re-split since the run was generated: the query now belongs to another split.
+            drop("split_changed")
             continue
         saved = read_saved_query(run_dir, qid, config["agent"]["model"])
         if saved is None:
@@ -332,11 +338,18 @@ class DocumentStore:
     """The documents of the episodes, read from each run's corpus by id and
     shaped as the run's retriever returns them
     (``uncertainty_quantification.shared.corpus_doc``); one corpus index per
-    corpus file, shared by threads."""
+    corpus file, shared by threads.  The texts read last are kept in a
+    bounded LRU cache keyed by (corpus, doc id) (a chain's documents are
+    read again at every rollout of its group)."""
 
-    def __init__(self) -> None:
+    CACHE_SIZE = 50_000
+
+    def __init__(self, cache_size: int = CACHE_SIZE) -> None:
         self._lookups: Dict[str, Any] = {}
         self._lock = threading.Lock()
+        self._cache: "OrderedDict[Tuple[str, str], str]" = OrderedDict()
+        self._cache_size = cache_size
+        self._cache_lock = threading.Lock()
 
     def _lookup(self, corpus_path: str):
         from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
@@ -352,5 +365,22 @@ class DocumentStore:
     def docs(self, episode: Episode, doc_ids: List[str]) -> List[Dict[str, Any]]:
         from uncertainty_quantification.shared import corpus_doc
 
-        contents = self._lookup(episode.corpus_path).contents(doc_ids)
-        return [corpus_doc(i, contents.get(i, ""), episode.retriever_name) for i in doc_ids]
+        corpus = episode.corpus_path
+        contents: Dict[str, str] = {}
+        with self._cache_lock:
+            for i in doc_ids:
+                text = self._cache.get((corpus, i))
+                if text is not None:
+                    self._cache.move_to_end((corpus, i))
+                    contents[i] = text
+        todo = list(dict.fromkeys(i for i in doc_ids if i not in contents))
+        if todo:
+            read = self._lookup(corpus).contents(todo)
+            with self._cache_lock:
+                for i in todo:
+                    contents[i] = read.get(i, "")
+                    self._cache[(corpus, i)] = contents[i]
+                    self._cache.move_to_end((corpus, i))
+                while len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
+        return [corpus_doc(i, contents[i], episode.retriever_name) for i in doc_ids]

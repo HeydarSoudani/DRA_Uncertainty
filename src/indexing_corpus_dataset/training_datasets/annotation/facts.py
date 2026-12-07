@@ -5,12 +5,16 @@ data_relevance next to the queries and qrels.  The query's text, answer,
 split and gold passages stay in its row (``rows.py``); a line holds only
 the facts.
 
-Line (infoseek_hard, frames, webshaper)::
+Line (infoseek_hard, frames, webshaper, openresearcher)::
 
     {"id",
      "facts": [{"statement",    the fact, its value blanked (``[___]``)
                 "doc_ids",      the fact's gold passages, in page order
-                "value"}]}      the value; None: not known
+                "value"}],      the value; None: not known
+     "answer_words"}            openresearcher only: the answer's word count
+                                (``features.answer_words``; many of its
+                                answers are a sentence or more, a later
+                                split may keep the short ones)
 
 Line (the TRQA datasets and trqa_test: a multi-member query)::
 
@@ -54,6 +58,7 @@ BLANK_TERM = "[___]"
 
 # The keys of a line and of a fact, in their order.
 LINE_KEYS = ("id", "facts")
+ANSWER_WORDS_LINE_KEYS = ("id", "facts", "answer_words")
 FACT_KEYS = ("statement", "doc_ids", "value")
 MEMBER_LINE_KEYS = ("id", "facts", "property", "aggregation")
 MEMBER_FACT_KEYS = ("entity", "doc_ids", "value")
@@ -74,7 +79,8 @@ def blank_statement(statement: str, value: Any) -> str:
 
 
 def line(qid: str, facts: List[dict]) -> dict:
-    """The line of a query of infoseek_hard, frames or webshaper; *facts*:
+    """The line of a query of infoseek_hard, frames, webshaper or
+    openresearcher (without its ``answer_words``); *facts*:
     ``{"statement", "doc_ids", "value"}`` each."""
     return {"id": qid, "facts": [{k: f[k] for k in FACT_KEYS} for f in facts]}
 
@@ -89,9 +95,9 @@ def member_line(qid: str, facts: List[dict], prop: Optional[str], aggregation: O
 def problems(item: dict) -> List[str]:
     """What breaks the line format in *item* (``[]``: none)."""
     keys = tuple(item)
-    if keys not in (LINE_KEYS, MEMBER_LINE_KEYS):
+    if keys not in (LINE_KEYS, ANSWER_WORDS_LINE_KEYS, MEMBER_LINE_KEYS):
         return [f"line keys {sorted(item)}"]
-    want = FACT_KEYS if keys == LINE_KEYS else MEMBER_FACT_KEYS
+    want = MEMBER_FACT_KEYS if keys == MEMBER_LINE_KEYS else FACT_KEYS
     return [f"fact keys {sorted(f)}" for f in item["facts"] if tuple(f) != want]
 
 

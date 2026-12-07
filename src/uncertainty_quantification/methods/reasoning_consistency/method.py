@@ -18,7 +18,8 @@ the run keeps ``trace[:k]`` and regenerates step k onward
 (``partial_inference_middle_step``).  A trajectory without a search
 iteration falls back to self-consistency (``fallback``).
 Where it departs (``shared.resampling``): a step is one agent iteration;
-N = 5 (R2C 10); the agent's own sampling (R2C: temperature 1.0).
+N = 5 (R2C 10).  The new runs decode with the agent's own sampling
+(temperature 1.0, as R2C's ``consistency_temperature``).
 
 Files: ``shared.resampling`` (``cut`` = k).
 """

@@ -60,9 +60,9 @@ if _package_root not in sys.path:
 from tqdm import tqdm
 
 from indexing_corpus_dataset.indexing.index_builder import (
-    Index_Builder, MODEL2PATH, MODEL2POOLING,
-    load_model, get_device, record_text, encode_texts, peek_corpus_has_title,
+    Index_Builder, load_model, get_device, record_text, encode_texts, peek_corpus_has_title,
 )
+from searcher_component.shared.models import DOC_MODEL2PATH, MODEL2POOLING
 from indexing_corpus_dataset.shared.layout import (
     DATASETS, apply_dataset_defaults, dataset_root, default_corpus_path, query_max_length,
 )
@@ -308,7 +308,7 @@ def main():
         print(f"Using temp save_dir: {args.save_dir}")
 
     # Resolve model path
-    args.model_path = MODEL2PATH.get(args.retriever, '')
+    args.model_path = DOC_MODEL2PATH.get(args.retriever, '')
     pooling_method = MODEL2POOLING.get(args.retriever)
 
     print("=" * 70)

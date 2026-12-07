@@ -30,7 +30,8 @@ Validation, before training and every ``val_every`` iterations: one greedy
 chain per val episode; s_T against y (AUROC, Brier) and the mean reward.
 ``final/`` holds the checkpoint with the best validation AUROC (Brier on a
 tie; the start model when none beats it), the served
-``{student}_rl`` / ``{student}_rl_own_init``.
+``{student}_rl`` / ``{student}_rl_own_init``; with no val episodes (or
+``val_max_episodes`` 0) it holds the last iteration's model.
 
 Outputs (``{student}/rl/`` or ``{student}/rl_own_init/``): ``config.json``
 (the settings and the filter's stats), ``metrics.jsonl`` (one line per
@@ -263,9 +264,6 @@ def run_rl(cfg: TrainingConfig) -> None:
         return best
 
     best = run_validation(0, None)
-    if best is None:
-        shutil.rmtree(final_dir, ignore_errors=True)
-        trainer.save(str(final_dir), processor)
     saved_steps: List[Path] = []
     for iteration in range(1, rc.num_iterations + 1):
         t0 = time.time()
@@ -312,4 +310,9 @@ def run_rl(cfg: TrainingConfig) -> None:
             saved_steps.append(step_dir)
             while len(saved_steps) > rc.save_total_limit:
                 shutil.rmtree(saved_steps.pop(0), ignore_errors=True)
+    if best is None:
+        # No validation (no val episodes or rl.val_max_episodes 0): final/ is the last iteration's model.
+        shutil.rmtree(final_dir, ignore_errors=True)
+        trainer.save(str(final_dir), processor)
+        print(f"[stage rl] no validation: saved the last iteration's model to {final_dir}")
     print(f"[stage rl] done; best validation {json.dumps(best)}; {final_dir} is served as {run_name}")

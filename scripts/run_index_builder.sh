@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=64
 #SBATCH --partition=gpu_h100
 #SBATCH --time=13:00:00
-#SBATCH --mem=480GB
+#SBATCH --mem=640GB
 #SBATCH --output=script_logging/slurm_%A.out
 # Sizing (H100, qwen3_emb_4b, 4 GPUs; --time is ~1.5x wall):
 #   dataset          docs   max_length  batch  docs/s/GPU  wall    --time    peak RAM

@@ -169,28 +169,31 @@ def append_uq_query(run_dir: Union[str, Path], run: str, query_id: str, question
             os.fsync(f.fileno())
 
 
-def _query_lines(path: Path) -> Tuple[Dict[str, str], int]:
-    """``({qid: its last line}, lines skipped)`` of a ``queries.jsonl``: a
+def _query_lines(path: Path, raw: bool = False) -> Tuple[Dict[str, Any], int, int]:
+    """``({qid: its last line}, lines skipped, non-blank lines)`` of a
+    ``queries.jsonl``, each line parsed (*raw*: its text, newline-ended): a
     line that does not parse (an unfinished last line) or names no query is
     skipped; a query's later line replaces its earlier one."""
-    lines: Dict[str, str] = {}
-    skipped = 0
+    lines: Dict[str, Any] = {}
+    skipped = total = 0
     if not path.exists():
-        return lines, skipped
+        return lines, skipped, total
     with open(path, encoding="utf-8") as f:
-        for raw in f:
-            if not raw.strip():
+        for text in f:
+            if not text.strip():
                 continue
+            total += 1
             try:
-                qid = json.loads(raw).get("query_id")
+                obj = json.loads(text)
+                qid = obj.get("query_id")
             except (ValueError, AttributeError):
                 qid = None
             if not isinstance(qid, str):
                 skipped += 1
                 continue
             lines.pop(qid, None)   # keeps the order of the last lines
-            lines[qid] = raw if raw.endswith("\n") else raw + "\n"
-    return lines, skipped
+            lines[qid] = (text if text.endswith("\n") else text + "\n") if raw else obj
+    return lines, skipped, total
 
 
 def compact_uq_queries(run_dir: Union[str, Path], run: str) -> None:
@@ -201,9 +204,7 @@ def compact_uq_queries(run_dir: Union[str, Path], run: str) -> None:
     if not path.exists():
         return
     with _APPEND_LOCK, file_lock(path):
-        lines, skipped = _query_lines(path)
-        with open(path, encoding="utf-8") as f:
-            total = sum(1 for raw in f if raw.strip())
+        lines, skipped, total = _query_lines(path, raw=True)
         if total == len(lines):
             return
         with atomic_open(path) as f:
@@ -258,13 +259,13 @@ def _read_run(run_dir: Union[str, Path], run: str, query_ids: Optional[Iterable[
     wanted = None if query_ids is None else set(query_ids)
     out: Dict[str, UQFile] = {}
     if path.exists():
-        lines, skipped = _query_lines(path)
+        lines, skipped, _ = _query_lines(path)
         if skipped:
             logger.warning("%s: %d unreadable line(s) of %s skipped (the uq stage runs them again)",
                            run, skipped, path)
-        for qid, raw in lines.items():
+        for qid, line in lines.items():
             if wanted is None or qid in wanted:
-                out[qid] = _query_records(json.loads(raw), light)
+                out[qid] = _query_records(line, light)
         return out
     folder = uq_dir(run_dir, run)
     if not folder.is_dir():
@@ -282,7 +283,7 @@ def _schemas(run_dir: Union[str, Path], run: str) -> Dict[str, Any]:
     layout (only the meta records are read; None: a file without one)."""
     path = uq_queries_file(run_dir, run)
     if path.exists():
-        return {qid: json.loads(raw).get("schema_version") for qid, raw in _query_lines(path)[0].items()}
+        return {qid: line.get("schema_version") for qid, line in _query_lines(path)[0].items()}
     folder = uq_dir(run_dir, run)
     out: Dict[str, Any] = {}
     for path in sorted(folder.glob("*.jsonl")) if folder.is_dir() else []:

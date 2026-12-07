@@ -2,24 +2,27 @@
 
     data_prepare    the questions of a training dataset worth its gold
               passages, no LLM call: --dataset (infoseek_hard | frames |
-              webshaper | trqa_wiki12_val | trqa_ecommerce_val); source as loaded in
+              webshaper | openresearcher | trqa_wiki12_val |
+              trqa_ecommerce_val); source as loaded in
               data_raw/training_datasets_raw/{dataset}, the questions that pass
               the checks in its prepared.jsonl
     data_relevance  the gold passages (qrels), rows and sft / rl / val split
               of the prepared questions (LLM calls: the fact LLM
-              --fact-model, frames and webshaper; the judge of the gold
-              passages --judge-model; none for the TRQA datasets): --dataset,
+              --fact-model, frames, webshaper and openresearcher; the judge
+              of the gold passages --judge-model, every dataset but the TRQA
+              ones; none for the TRQA datasets): --dataset,
               --limit (the next N prepared questions; 0 = rewrite the
               files only)
     generate  dra_inference --stage generate on --dataset / --subset (sft | rl |
-              val) for each agent (--agent-model, default oss_20b);
+              val) for each agent (--agent-model, default every agent of
+              shared.agent_models);
               then the statistics
     teacher   dra_inference --stage uq --uq-method belief_model,verbalized_confidence
               --uq-model {--belief-teacher, default shared.belief_teacher} on the
               backend shared.teacher_backend of the YAML --belief-source
               gold on --dataset / --subset (sft | val) for each agent, over the
               generated trajectories (uq/belief_model/{teacher}/ of each run,
-              teacher = {model}_{backend}, e.g. qwen3.6_27b_api);
+              teacher = {model}_{backend}, e.g. qwen3.6_27b_vllm);
               each query's belief init right before its updates (banked)
     filter    what is trained on (CPU): first the teacher's beliefs no uq run
               made (gold of the rl / val episodes, silver init of the sft / val
@@ -132,9 +135,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl, evaluate: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
     # ── Data relevance (stage data_relevance) ───────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
-    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page) and webshaper (the gold pages of each fact), one call per question (default: {DEFAULT_FACT_MODEL}).")
+    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question (default: {DEFAULT_FACT_MODEL}).")
     # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
-    parser.add_argument("--agent-model", type=str, default="oss_20b", help="generate, teacher, evaluate: the agent (default: oss_20b).")
+    parser.add_argument("--agent-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.agent_models of the YAML).")
     parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
     # ── Teacher (stages teacher, filter, sft, rl) ───────────────────────────
     parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher belief model, a --uq-model of dra_inference (default: shared.belief_teacher).")

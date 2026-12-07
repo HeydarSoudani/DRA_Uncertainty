@@ -5,7 +5,6 @@ torch, FAISS and sentence-transformers, which the belief and eval stages,
 importing only ``normalize_retrieval_response``, do not need (they run on CPU).
 """
 
-from .fusion_methods import fuse_results
 from .shared.normalize import normalize_retrieval_response
 
 from .searcher import RetrievalSearchTool
@@ -28,7 +27,6 @@ __all__ = [
     "RerankRetriever",
     "DenseRetriever",
     "Encoder",
-    "fuse_results",
     "normalize_retrieval_response",
     "RetrievalSearchTool",
 ]

@@ -9,9 +9,13 @@ Rules:
 * the last confidence outside the References block counts; markdown
   emphasis and an approximation sign ("~85 %") are accepted;
 * a value with "%" (or "/100") is a confidence wherever it stands: after
-  "Confidence:" on the same line or the next one, or on the line after a
-  "**Confidence**" heading without a colon, whatever text follows it
-  ("Confidence: 0% - not found", "Confidence: 60%</think>");
+  "Confidence:" on the same line or the next one, on the line after a
+  "Confidence" heading without a colon, or on the same line after an
+  emphasized label without a colon ("**Confidence** 65 %",
+  "__Confidence__ 65 %"), whatever text follows it ("Confidence: 0% - not
+  found", "Confidence: 60%</think>"); a plain label followed by spaces is
+  prose, not a confidence ("Confidence (95% CI) unclear", "Confidence 65 %");
+* the value may stand in brackets or parentheses ("[90 %]", "(0.8)");
 * a value without "%" counts only after "Confidence:" on the same line and
   must end the value ("Confidence: 3 sources agree" is none); a value of
   at most 1 ("0.85", "1") is a fraction, any other value a percent;
@@ -23,28 +27,33 @@ from typing import Optional
 
 from utils.citations import strip_references
 
-# The label, then either a colon (the value on the same line or the next) or
-# a line break (a heading without a colon), then the value; the rest of the
+# The label with its emphasis, then a colon (the value on the same line or
+# the next), a line break (a heading without a colon: the value on the next
+# line) or spaces (an emphasized label without a colon: the value on the same
+# line; checked below), then the value, maybe in brackets; the rest of the
 # line is looked at, not consumed, so the check below can read it.
 _CONFIDENCE = re.compile(
-    r"\bConfidence[*_]*"
-    r"(?P<sep>[^\S\n]*:[^\S\n]*[*_]*[^\S\n]*\n?|[^\S\n]*\n)"
-    r"[^\S\n]*[*_]*[^\S\n]*"
+    r"(?<!\w)(?P<lead>[*_]*)Confidence(?P<trail>[*_]*)"
+    r"(?P<sep>[^\S\n]*:[^\S\n]*[*_]*[^\S\n]*\n?|[^\S\n]*\n|[^\S\n]+)"
+    r"[^\S\n]*[*_]*[^\S\n]*[\[(]?[^\S\n]*"
     r"(?:~|≈|about|approximately|approx\.?)?[^\S\n]*"
     r"(?P<value>\d+(?:\.\d+)?)[^\S\n]*(?P<percent>%|/[^\S\n]*100)?"
     r"(?=(?P<rest>[^\n]*))",
     re.IGNORECASE)
 
-# What may follow a value without "%": emphasis, then the end of the line or
-# a punctuation mark.
-_PLAIN_VALUE_END = re.compile(r"[*_]*[^\S\n]*(?:[.;,(]|$)")
+# What may follow a value without "%": a closing bracket, emphasis, then the
+# end of the line or a punctuation mark.
+_PLAIN_VALUE_END = re.compile(r"[^\S\n]*[\])]?[*_]*[^\S\n]*(?:[.;,(]|$)")
 
 
 def _accepted(m: "re.Match") -> bool:
     """Whether the match *m* is a confidence (module docstring)."""
+    sep = m.group("sep")
+    if ":" not in sep and "\n" not in sep and not (m.group("lead") and m.group("trail")):
+        # Spaces only after a plain label: prose ("Confidence (95% CI) ...").
+        return False
     if m.group("percent"):
         return True
-    sep = m.group("sep")
     return ":" in sep and "\n" not in sep and bool(_PLAIN_VALUE_END.match(m.group("rest")))
 
 

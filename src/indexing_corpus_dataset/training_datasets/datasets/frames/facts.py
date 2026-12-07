@@ -9,28 +9,10 @@ them: the judge extracts it).  A value that is not in the question or the
 answer is dropped (the fact keeps an unknown value); a repeated fact is
 dropped."""
 
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ...gold_passages.facts import BLANK, FactSpec, fact, property_statement, read_prompts
-
-
-def _norm(text: str) -> str:
-    return " ".join(text.lower().split())
-
-
-def _value(item: dict, record: dict) -> Optional[str]:
-    """The value of a reply item when the question or the answer states it
-    (case and spaces aside), else None."""
-    value = item.get("value")
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if not value or _norm(value) in ("null", "none", BLANK):
-        return None
-    source = _norm(f"{record['question']} {record['answer']}")
-    return value if re.search(rf"(?<!\w){re.escape(_norm(value))}(?!\w)", source) else None
+from ...gold_passages.facts import FactSpec, fact, property_statement, read_prompts, stated_value
 
 
 def parse(record: dict, pages: List[dict], data: Dict[str, Any]) -> Tuple[List[dict], List[str]]:
@@ -53,7 +35,7 @@ def parse(record: dict, pages: List[dict], data: Dict[str, Any]) -> Tuple[List[d
         if not prop:
             problems.append(f"a fact of page {k} has no property")
             continue
-        found.append((k, prop, _value(item, record)))
+        found.append((k, prop, stated_value(item.get("value"), record)))
     missing = [k for k in range(1, len(pages) + 1) if k not in {f[0] for f in found}]
     if missing:
         problems.append(f"no fact for page(s) {missing}")

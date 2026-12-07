@@ -146,6 +146,10 @@ def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, ag
     run_dir, answers = plan.run_dir, plan.answers
     max_iteration = kwargs["max_iteration"]
     n_done = 0
+    # A query ending once the servers are stopping (SIGTERM) is not saved:
+    # it may have failed by the stop (as in _run_threads).
+    manager = kwargs.get("vllm_manager")
+    keep = StopFlags(manager.stopping if manager is not None else None).keep
     bars = None if verbose else WorkerBars([len(query_items)], "Worker")
     for idx, (query_id, query_text) in enumerate(query_items, 1):
         status_cb = None
@@ -161,7 +165,7 @@ def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, ag
             agent, run_dir, query_id, query_text,
             agent_model=agent_model, llm_model=llm_model,
             answer=answers.get(query_id), temperature=kwargs["temperature"],
-            status_callback=status_cb,
+            status_callback=status_cb, keep=keep,
         )
         if result is None:
             if bars is None:

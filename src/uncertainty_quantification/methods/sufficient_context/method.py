@@ -8,6 +8,10 @@ Paper:  Joren, Zhang, Ferng, Juan, Taly and Rashtchian, "Sufficient Context:
 Code:   https://github.com/hljoren/sufficientcontext (commit 801b465): a
         README with the prompts, no code; its autorater prompt is App. C.1's
         (checked word for word against the paper, 2026-12-01).
+        ``prompts/user.txt`` is the README's prompt byte for byte
+        (re-checked 2026-12-07, 801b465 still HEAD); the paper's LaTeX
+        source has the same words, with line breaks only at sentence ends
+        and curly apostrophes.
 
 What it does.  An autorater reads a question and its retrieved references
 and labels whether "the CONTEXT is sufficient to infer the answer to the
@@ -22,7 +26,9 @@ This stage:
 * the prompt: App. C.1 verbatim (``prompts/user.txt``), one user message;
   ``<question>`` the question, ``<context>`` every unique document the
   agent was shown, in the order it first saw them, each as
-  ``{title}\\n{text}`` cut as the agent read it (the run's
+  ``{title}\\n{text}`` (its text alone when the document has no title:
+  a dense retriever's documents carry none, their text starts with it) cut
+  as the agent read it (the run's
   ``max_passage_tokens``), separated by a blank line; both ``<TIMESTAMP>``
   and ``TIMESTAMP`` the date of the agent's run (below).  The template
   keeps the paper's placeholders (not ``{name}`` ones: its JSON example has
@@ -40,12 +46,11 @@ This stage:
   "chunks");
 * the label (``parse``), saved as ``label`` (the "SC label" score: 1 or 0).
 
-The date.  The prompt's timestamp is the day the agent's trajectory file
-(``trajectory/{qid}.jsonl``) was last modified, the closest record of the
-agent's run the generate stage keeps; it is saved as ``timestamp`` (with
-``timestamp_source``).  Caveat: copying or touching a run's trajectory
-files changes that date, so a query run again after it gets another prompt
-(the setting does not change: its saved file is kept, not run again).
+The date.  The prompt's timestamp is the agent run's date, read from
+``run_config.json``: the date gpt-oss's prompt stated (``agent.prompt_date``,
+gpt-oss on vLLM), else the day the run's first generate session started
+(``generate_sessions``); one date for every query of the run, kept when the
+run is copied.  It is saved as ``timestamp`` (with ``timestamp_source``).
 
 Where it departs from the paper, and why:
 * The autorater is one backbone for every baseline (``--uq-model`` on
@@ -73,15 +78,15 @@ Where it departs from the paper, and why:
   no label, its reason saved in ``error``; any other API error is not saved
   and the next uq stage runs the query again.
 
-Records of a query (its line of ``uq/sufficient_context/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema 2::
+Records of a query (its line of ``uq/sufficient_context/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema 3::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
              "documents": 63, "context_chars": 121034,
              "tokens": {"input_tokens": 31034, "output_tokens": 640, "total_tokens": 31674, "num_calls": 1}}
     last    {"record": "final", "query_id": "q1", "confidence": 1.0, "parsed": true, "answer": "Paris",
              "reply": "### EXPLANATION ...", "finish_reason": "stop", "error": null,
              "label": 1, "label_mode": "full", "chunks": null, "calls": 1, "chunk_labels": null,
-             "full_error": null, "timestamp": "2026-11-18", "timestamp_source": "trajectory_mtime"}
+             "full_error": null, "timestamp": "2026-11-18", "timestamp_source": "run_config"}
 
 The common fields (``shared.baseline.final_fields``): ``confidence`` is
 ``float(label)`` (null without a label), ``parsed`` the label was read,
@@ -99,9 +104,11 @@ full call that sent the query to chunks; null in full mode), ``timestamp``
 and ``timestamp_source``.  ``label`` is null when the deciding reply(s)
 state none (``parsed`` false) or ``error`` is set; the evaluation leaves
 such a query out.
+
+Schema 3 (2026-12-07): no "Untitled Document" line before an untitled
+document's text.
 """
 
-from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -111,6 +118,7 @@ from ...shared.baseline import (TrajectoryBaseline, baseline_llm, context_window
                                 last_finish_reason, usage_since)
 from ...shared.prompts import read_prompt
 from ...shared.saved_query import SavedQuery
+from ...shared.uq_llm import request_timeout
 from .parse import sufficiency_label
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
@@ -120,13 +128,14 @@ AUTORATER_TEMPLATE = read_prompt(PROMPT_DIR / "user.txt")
 #: Output tokens of the reply (its questions, answers and explanation; BCP
 #: replies on ~70 documents ran past 4,000 tokens before their label).
 MAX_TOKENS = 16_000
-#: Seconds per call (prompts up to ~165k tokens).
+#: Seconds per API call (prompts up to ~165k tokens; the local server:
+#: ``uq_llm.request_timeout``).
 REQUEST_TIMEOUT = 600.0
 #: Tokens of the context per chunk when the whole context does not fit
 #: (module docstring; paper: 1,600 for FLAMe).
 CHUNK_TOKENS = 32_000
 #: Where the prompt's date comes from (module docstring).
-TIMESTAMP_SOURCE = "trajectory_mtime"
+TIMESTAMP_SOURCE = "run_config"
 
 # The template's placeholders, filled in one pass (the paper's own; the
 # template is not a ``shared.prompts.fill`` one: its JSON example has braces).
@@ -135,9 +144,10 @@ _PLACEHOLDERS = ("<TIMESTAMP>", "timestamp TIMESTAMP.", "<question>", "<context>
 
 def references(docs: List[Dict[str, Any]], max_passage_tokens: Optional[int]) -> List[str]:
     """The documents' blocks of the ``### REFERENCES`` section: each
-    ``{title}\\n{text}`` (the text cut as the agent read it)."""
+    ``{title}\\n{text}`` (the text cut as the agent read it), or the text
+    alone when the document has no title (no placeholder title)."""
     from utils.documents import doc_text, doc_title
-    return [f"{doc_title(d)}\n{doc_text(d, max_passage_tokens)}".strip() for d in docs]
+    return [f"{doc_title(d, default='')}\n{doc_text(d, max_passage_tokens)}".strip() for d in docs]
 
 
 def build_prompt(question: str, context: str, timestamp: str) -> str:
@@ -205,8 +215,12 @@ class SufficientContextUQ(TrajectoryBaseline):
     description = ("an autorater's label of whether the documents the agent retrieved suffice to answer the "
                    "question (chunked when they do not fit); combined with the agent's confidence by a per-run "
                    "logistic regression in the evaluation (Joren et al., ICLR 2025)")
-    schema_version = 2
-    eval_min_schema = 2
+    #: Schema 4 (2026-12-07): the committed answer also reads an ``Exact
+    #: Answer:`` inside a line (``agent_answer``).  Schema 5 (2026-12-07):
+    #: the prompt's date is the run's (``run_config.json``), not the
+    #: trajectory file's modification day.
+    schema_version = 5
+    eval_min_schema = 5
     scores = (Score("SC label", "sc_label", "label", headline=True),)
     calibrated_scores = (Score("SC + confidence (CV)", "sc_cv", "confidence", headline=True),)
     prompt_dir = PROMPT_DIR
@@ -222,23 +236,35 @@ class SufficientContextUQ(TrajectoryBaseline):
                                        self.ctx.run_dir)
 
 
+def run_date(run_dir: Path) -> str:
+    """The agent run's date (module docstring): ``agent.prompt_date``, else
+    the day of the first generate session in ``run_config.json``."""
+    from pipeline.run_config import GENERATE_SESSIONS_KEY
+    from utils.run_files.run_config import read_run_config
+    config = read_run_config(run_dir)
+    saved = (config.get("agent") or {}).get("prompt_date")
+    if saved:
+        return saved
+    sessions = config.get(GENERATE_SESSIONS_KEY) or []
+    if sessions and sessions[0].get("started"):
+        return sessions[0]["started"][:10]
+    raise RuntimeError(f"sufficient_context: {run_dir}/run_config.json has no agent.prompt_date and no "
+                       f"{GENERATE_SESSIONS_KEY}: no date for the prompt")
+
+
 class SufficientContextScorer(UQScorer):
     """The autorater calls of one query at a time on its own generator (its own token count)."""
 
     def __init__(self, llm, max_passage_tokens: Optional[int], run_dir: Path) -> None:
         self.llm = llm
         self.max_passage_tokens = max_passage_tokens
-        self.run_dir = Path(run_dir)
-
-    def _timestamp(self, qid: str) -> str:
-        """The day the query's trajectory file was last modified (module docstring)."""
-        from utils.run_files.trajectory import TRAJECTORY_DIR
-        return date.fromtimestamp((self.run_dir / TRAJECTORY_DIR / f"{qid}.jsonl").stat().st_mtime).isoformat()
+        self.timestamp = run_date(Path(run_dir))
 
     def _call(self, question: str, context: str, timestamp: str) -> Tuple[str, Optional[str]]:
         """One autorater call: its reply and finish reason (raises on an API error)."""
         messages = [{"role": "user", "content": build_prompt(question, context, timestamp)}]
-        reply = self.llm.complete(messages, max_tokens=MAX_TOKENS, request_timeout=REQUEST_TIMEOUT)
+        reply = self.llm.complete(messages, max_tokens=MAX_TOKENS,
+                                  request_timeout=request_timeout(self.llm, REQUEST_TIMEOUT))
         return reply, last_finish_reason(self.llm)
 
     def score(self, saved: SavedQuery, docs_of: Optional[DocsOf],
@@ -247,7 +273,7 @@ class SufficientContextScorer(UQScorer):
         docs = docs_of(ids) if ids else []
         blocks = references(docs, self.max_passage_tokens)
         context = "\n\n".join(blocks)
-        timestamp = self._timestamp(saved.qid)
+        timestamp = self.timestamp
         meta: Dict[str, Any] = {"documents": len(docs), "context_chars": len(context)}
         final = final_fields(committed_answer(saved.answer) if saved.answer else "",
                              label=None, label_mode="full", chunks=None, calls=0, chunk_labels=None,

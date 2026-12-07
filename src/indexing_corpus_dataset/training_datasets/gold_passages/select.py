@@ -12,8 +12,8 @@ Wikipedia gold page without a judged relevant passage gets its first one
               claims of its tree, written by code (``gold_and_report``)
     routes    the pages each fact is judged on: its pages (infoseek_hard:
               its claim's page and the page of a leaf node it targets;
-              frames: its own; webshaper: those the LLM maps it to).  With
-              ``spread`` (webshaper only), a fact without a page is judged
+              frames: its own; webshaper, openresearcher: those the LLM
+              maps it to).  With ``spread`` (webshaper, openresearcher), a fact without a page is judged
               on every page, and a page no fact is judged on gets every
               fact (``routes``)
     window    the passages judged on a page: its first *window* passages
@@ -21,7 +21,7 @@ Wikipedia gold page without a judged relevant passage gets its first one
               infoseek_hard 2, as InfoSeek writes its claims from the first
               1024 tokens of a page; else its ``WINDOW_QUANTILE`` of the
               passages per gold page over every prepared question, frames
-              and webshaper p95); a one-passage page is judged too
+              and webshaper p95, openresearcher p90); a one-passage page is judged too
               (``window_docs``)
     judge     one call per (fact, passage in the window of its routed
               pages) (``judge.judge_pairs``); a passage is relevant when the
@@ -36,7 +36,7 @@ Wikipedia gold page without a judged relevant passage gets its first one
               ``corpus/web.redirected_home``), else ``not_found``; a
               question left with no relevant passage is dropped
               (``no_gold_passage``)
-    pages rule frames, webshaper (the dataset's ``MIN_VERIFIED_SHARE``):
+    pages rule frames, webshaper, openresearcher (the dataset's ``MIN_VERIFIED_SHARE``):
               a question is dropped when no gold page has a judged
               relevant passage (``no_judged_page``), or when fewer than
               that share of its gold pages have a judged one

@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -621,6 +622,41 @@ def _kill_group(proc: subprocess.Popen, sig: int) -> None:
         proc.send_signal(sig)
 
 
+#: The managers whose servers SIGTERM stops (:func:`_register_sigterm`).
+_SIGTERM_MANAGERS: "weakref.WeakSet[VLLMServerManager]" = weakref.WeakSet()
+_SIGTERM_LOCK = threading.Lock()
+_SIGTERM_INSTALLED = False
+
+
+def _register_sigterm(manager: "VLLMServerManager") -> None:
+    """Have SIGTERM (SLURM's end of a job: little time left) stop the servers
+    of *manager* and of every other manager registered, at once, then end the
+    process as Ctrl-C does (the caller's stop path: ``stopping`` is set, so
+    the generate stage saves no query its servers' stop made fail).  One
+    handler for the process, installed by the first manager from the main
+    thread; a handler set before it (not ours) is called after the servers
+    stop, else the process exits with 128 + the signal."""
+    global _SIGTERM_INSTALLED
+    with _SIGTERM_LOCK:
+        _SIGTERM_MANAGERS.add(manager)
+        if _SIGTERM_INSTALLED or threading.current_thread() is not threading.main_thread():
+            return
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def on_sigterm(signum, frame):
+            for m in list(_SIGTERM_MANAGERS):
+                try:
+                    m.shutdown()
+                except Exception as exc:  # stop the other managers' servers too
+                    print(f"[vLLM] SIGTERM: shutdown failed: {exc}", file=sys.stderr)
+            if callable(previous):
+                previous(signum, frame)
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, on_sigterm)
+        _SIGTERM_INSTALLED = True
+
+
 class VLLMServerManager:
     """The vLLM servers of one pipeline run: they get the leftmost GPUs, the
     retriever one of the agent's or the first one they leave (:func:`plan_layout`).
@@ -724,15 +760,7 @@ class VLLMServerManager:
             return
         self._hooked = True
         atexit.register(self.shutdown)
-        if threading.current_thread() is threading.main_thread():
-            # SIGTERM (SLURM's end of a job: little time left) stops the
-            # servers at once, then ends the process as Ctrl-C does (the
-            # caller's stop path: ``stopping`` is set, so the generate stage
-            # saves no query its servers' stop made fail).
-            def on_sigterm(signum, _frame):
-                self.shutdown()
-                raise SystemExit(128 + signum)
-            signal.signal(signal.SIGTERM, on_sigterm)
+        _register_sigterm(self)
 
     @staticmethod
     def _print_plan(servers: List[VLLMServer], plan: GPULayout, total_gpus: int, retriever_gb: float) -> None:

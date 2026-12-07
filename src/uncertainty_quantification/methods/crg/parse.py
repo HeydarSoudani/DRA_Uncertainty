@@ -16,18 +16,20 @@ from pydantic import BaseModel, Field
 SCALE_MIN, SCALE_MAX, SCALE_SUFFIX = 0, 100, "%"
 
 
-class ConfidenceEstimate(BaseModel):
-    """``ConfidenceEstimateLiteLLM``, verbatim."""
+class ConfidenceEstimateLiteLLM(BaseModel):
+    """Structured confidence response used by the LiteLLM graph populator."""
+    # CRG's class (``litellm_models.py``), name and docstring verbatim: they
+    # are sent as the JSON schema's name and description.
     confidence: float = Field(description="calibrated confidence on the scale specified in the prompt")
     rationale: str = Field(description="brief justification for the confidence estimate")
 
 
-def parse_estimate(reply: Optional[str]) -> ConfidenceEstimate:
-    """The reply as a :class:`ConfidenceEstimate` on the scale, whole number
+def parse_estimate(reply: Optional[str]) -> ConfidenceEstimateLiteLLM:
+    """The reply as a :class:`ConfidenceEstimateLiteLLM` on the scale, whole number
     (``_validate_raw_confidence``); ValueError otherwise."""
     if not isinstance(reply, str) or not reply:
         raise ValueError("response is missing structured output content")
-    estimate = ConfidenceEstimate.model_validate_json(reply)
+    estimate = ConfidenceEstimateLiteLLM.model_validate_json(reply)
     if not SCALE_MIN <= estimate.confidence <= SCALE_MAX:
         raise ValueError(f"Confidence must be between {SCALE_MIN} and {SCALE_MAX}: {estimate.confidence}")
     if not float(estimate.confidence).is_integer():

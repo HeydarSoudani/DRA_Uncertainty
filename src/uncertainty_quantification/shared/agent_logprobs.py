@@ -9,11 +9,11 @@ loop iteration).  Here they are cut per agent step (``shared.agent_steps``):
 
 * a search step: every ``turn`` call of its loop iteration (one, or more
   when a reply with reasoning only was sent again);
-* the answer step: the ``turn`` calls after the last search step's
-  iteration (the answer turn) and the forced answers (``force``, after the
-  context or the output budget filled up; the trajectory's
-  ``context_limit`` line);
-* dropped (counted, ``dropped_calls``): a ``turn`` call of an earlier
+* the answer step: the ``turn`` calls of the last iteration, when it comes
+  after the last search step's iteration (the answer turn), and the forced
+  answers (``force``, after the context or the output budget filled up;
+  the trajectory's ``context_limit`` line);
+* dropped (counted, ``dropped_calls``): a ``turn`` call of any other
   iteration without a search step (its calls were empty queries, other
   tools or failed: no trajectory line holds its text), and every call of a
   query without an answer step.
@@ -33,13 +33,17 @@ predicted with probability ~1, would pull every mean towards certainty):
   recipient ``to=functions.search`` and ``<|constrain|>json``).
 
 The tokenizer is the agent's (its server's weights,
-``utils.models.agent_server_model``), loaded once per process.
+``utils.models.agent_server_model``), loaded once per process.  A query's
+calls, read and markup-masked, are cached per process (:func:`_masked_calls`,
+keyed by the file's path, mtime and size), so the white-box methods of one
+stage share them while the query is recent; the cached arrays are read-only.
 """
 
+import functools
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -101,20 +105,27 @@ class AgentTokenizer:
         by_text = {text: i for i, text in added.items()}
         self.header_open = frozenset(by_text[t] for t in HEADER_OPEN if t in by_text)
         self.header_close = by_text.get(HEADER_CLOSE)
+        self._markup_array = np.fromiter(self.markup_ids, dtype=np.int64)
+        self._open_array = np.fromiter(self.header_open, dtype=np.int64)
         self._texts: Dict[int, str] = {}
 
     def content_mask(self, token_ids: Sequence[int]) -> np.ndarray:
-        """True for each token that is not markup (module docstring)."""
-        keep = np.zeros(len(token_ids), dtype=bool)
-        in_header = False
-        for i, tid in enumerate(int(t) for t in token_ids):
-            if tid in self.header_open:
-                in_header = True
-            elif in_header and tid == self.header_close:
-                in_header = False
-            elif not in_header and tid not in self.markup_ids:
-                keep[i] = True
-        return keep
+        """True for each token that is not markup (module docstring): not an
+        added token, not a header opener, and not inside a header (after an
+        opener, up to and including the next closer)."""
+        ids = np.asarray(token_ids, dtype=np.int64).reshape(-1)
+        n = ids.shape[0]
+        if not n:
+            return np.zeros(0, dtype=bool)
+        is_open = np.isin(ids, self._open_array)
+        is_close = ~is_open & (ids == (-2 if self.header_close is None else self.header_close))
+        index = np.arange(n)
+        last_open = np.maximum.accumulate(np.where(is_open, index, -1))
+        last_close = np.maximum.accumulate(np.where(is_close, index, -1))
+        # In a header after token i: an opener with no closer after it.
+        in_after = last_open > last_close
+        in_before = np.concatenate(([False], in_after[:-1]))
+        return ~is_open & ~in_before & ~np.isin(ids, self._markup_array)
 
     def token_text(self, token_id: int) -> str:
         """The text of one token, decoded alone (cached)."""
@@ -138,14 +149,55 @@ def agent_tokenizer(run_config: Dict[str, Any]) -> AgentTokenizer:
         return _TOKENIZERS[weights]
 
 
-def _concat(calls: List[Dict[str, Any]], tokenizer: AgentTokenizer) -> StepTokens:
+#: Queries whose masked calls a process keeps (:func:`_masked_calls`).
+CACHE_QUERIES = 64
+
+
+@dataclass(frozen=True)
+class _MaskedCall:
+    """One call's generated tokens, markup dropped (read-only arrays)."""
+    kind: str
+    iteration: int
+    token_ids: np.ndarray
+    logprobs: np.ndarray
+    top_logprobs: np.ndarray
+    markup: int
+
+
+def _read_only(values: np.ndarray) -> np.ndarray:
+    values.flags.writeable = False
+    return values
+
+
+@functools.lru_cache(maxsize=CACHE_QUERIES)
+def _masked_calls(run_dir: str, qid: str, mtime_ns: int, size: int,
+                  tokenizer: AgentTokenizer) -> Tuple[_MaskedCall, ...]:
+    """The calls of the query's logprobs file (``split_calls``), markup
+    dropped; *mtime_ns* and *size* key the cache to the file's version."""
+    from utils.run_files.logprobs import read_logprobs, split_calls
+
+    arrays = read_logprobs(run_dir, qid)
+    if not arrays:          # removed since its stat
+        return ()
+    out = []
+    for call in split_calls(arrays):
+        keep = tokenizer.content_mask(call["token_ids"])
+        out.append(_MaskedCall(
+            kind=call["kind"], iteration=call["iteration"],
+            token_ids=_read_only(np.asarray(call["token_ids"])[keep]),
+            logprobs=_read_only(np.asarray(call["logprobs"], dtype=np.float64)[keep]),
+            top_logprobs=_read_only(np.asarray(call["top_logprobs"], dtype=np.float64)[keep]),
+            markup=int((~keep).sum())))
+    return tuple(out)
+
+
+def _concat(calls: List[_MaskedCall]) -> StepTokens:
     ids, lps, tops, markup = [], [], [], 0
     for call in calls:
-        keep = tokenizer.content_mask(call["token_ids"])
-        markup += int((~keep).sum())
-        ids.append(np.asarray(call["token_ids"])[keep])
-        lps.append(np.asarray(call["logprobs"], dtype=np.float64)[keep])
-        tops.append(np.asarray(call["top_logprobs"], dtype=np.float64)[keep])
+        markup += call.markup
+        ids.append(call.token_ids)
+        lps.append(call.logprobs)
+        tops.append(call.top_logprobs)
     width = max((t.shape[1] for t in tops), default=0)
     return StepTokens(token_ids=np.concatenate(ids) if ids else np.zeros(0, dtype=np.int32),
                       logprobs=np.concatenate(lps) if lps else np.zeros(0),
@@ -169,21 +221,30 @@ def step_tokens(run_dir: Path, saved: SavedQuery, steps: Sequence[AgentStep],
                 tokenizer: AgentTokenizer) -> Optional[QueryTokens]:
     """The tokens of each agent step of *saved* (in *steps*' order), or None
     when the query has no logprobs file."""
-    from utils.run_files.logprobs import read_logprobs, split_calls
+    from utils.run_files.logprobs import logprobs_path
 
-    arrays = read_logprobs(run_dir, saved.qid)
-    if not arrays:
+    path = logprobs_path(run_dir, saved.qid)
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    calls = _masked_calls(str(run_dir), saved.qid, stat.st_mtime_ns, stat.st_size, tokenizer)
+    if not calls:
         return None
     by_iteration = {saved.iterations[s.iteration].agent_iteration: i for i, s in enumerate(steps)
                     if s.kind == SEARCH}
     last_search = max(by_iteration, default=0)
     answer = next((i for i, s in enumerate(steps) if s.kind == ANSWER), None)
-    groups: Dict[int, List[Dict[str, Any]]] = {}
+    # The answer turn: the last iteration, when no search step holds it.
+    answer_turn = max((c.iteration for c in calls if c.kind == "turn"), default=None)
+    if answer_turn is not None and answer_turn <= last_search:
+        answer_turn = None
+    groups: Dict[int, List[_MaskedCall]] = {}
     dropped = 0
-    for call in split_calls(arrays):
-        if call["kind"] == "turn" and call["iteration"] in by_iteration:
-            index = by_iteration[call["iteration"]]
-        elif call["kind"] != "turn" or call["iteration"] > last_search:
+    for call in calls:
+        if call.kind == "turn" and call.iteration in by_iteration:
+            index = by_iteration[call.iteration]
+        elif call.kind != "turn" or call.iteration == answer_turn:
             index = answer
         else:
             index = None
@@ -191,7 +252,7 @@ def step_tokens(run_dir: Path, saved: SavedQuery, steps: Sequence[AgentStep],
             dropped += 1
         else:
             groups.setdefault(index, []).append(call)
-    return QueryTokens([_concat(groups[i], tokenizer) if i in groups else None for i in range(len(steps))],
+    return QueryTokens([_concat(groups[i]) if i in groups else None for i in range(len(steps))],
                        dropped)
 
 

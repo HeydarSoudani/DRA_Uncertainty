@@ -41,6 +41,8 @@ from .tool_steps import ToolSteps, tool_steps
 TEMPERATURE = 0.0
 #: Seconds per API call (a reply takes about 10 s): a stalled host times
 #: out and the client retries it, instead of waiting LiteLLM's default 600 s.
+#: Calls on the local server wait ``uq_llm.LOCAL_REQUEST_TIMEOUT``
+#: (``uq_llm.request_timeout``).
 API_REQUEST_TIMEOUT = 180.0
 
 

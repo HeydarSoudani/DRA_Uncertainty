@@ -34,6 +34,7 @@ Usage:
 import argparse
 import gzip
 import json
+import os
 import re
 import sys
 import tarfile
@@ -98,17 +99,26 @@ def write_nuggets_jsonl(out_dir: Path, split: str, records) -> Path:
 
 
 def write_corpus_jsonl(out_dir: Path, name: str, records) -> Path:
-    """Write corpus records ``{"id","contents"}`` to corpus/{name}.jsonl."""
+    """Write corpus records ``{"id","contents"}`` to corpus/{name}.jsonl.
+
+    Streamed into a temp file next to it, moved into place when complete: a
+    download that fails midway leaves the previous corpus (or none), never a
+    truncated one that the index builder and lookups would take as whole."""
     path = corpus_path(out_dir, name)
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     n = 0
     progress_interval = 200_000
-    with open(path, "w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            n += 1
-            if n % progress_interval == 0:
-                print(f"  ... {n} docs written")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                n += 1
+                if n % progress_interval == 0:
+                    print(f"  ... {n} docs written")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     print(f"  Wrote {path} ({n} docs)")
     return path
 

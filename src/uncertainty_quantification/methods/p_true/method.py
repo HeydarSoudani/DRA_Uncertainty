@@ -64,9 +64,9 @@ Where it departs from DoG, and why:
   score; a reply without logprobs (a host fault) and any other error are
   not saved, and the next uq stage runs the query again.
 
-Records of a query (its line of ``uq/p_true/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
+Records of a query (its line of ``uq/p_true/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 61234,
              "tokens": {"input_tokens": 11034, "output_tokens": 2, "total_tokens": 11036, "num_calls": 1}}
     last    {"record": "final", "query_id": "q1", "confidence": 0.83, "parsed": true,
@@ -126,8 +126,10 @@ class PTrueUQ(TrajectoryBaseline):
                    "logprobs (Kadavath et al. 2022, as adapted in DoG App. K.1); the local vLLM server, or "
                    "OpenRouter pinned to a host that returns logprobs")
     reads_uq_logprobs = True
-    schema_version = 2
-    eval_min_schema = 2
+    #: Schema 3 (2026-12-07): the committed answer also reads an ``Exact
+    #: Answer:`` inside a line (``agent_answer``).
+    schema_version = 3
+    eval_min_schema = 3
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -181,9 +183,10 @@ class PTrueScorer(UQScorer):
     """One call per query on its own client (its own token count)."""
 
     def __init__(self, model: str, provider: Optional[Dict[str, Any]], max_passage_tokens: Optional[int]) -> None:
-        from ...shared.uq_llm import context_limit, openai_route
+        from ...shared.uq_llm import context_limit, model_request_timeout, openai_route
         # The local server or OpenRouter (pinned to *provider*), reasoning off (shared.uq_llm).
-        self.client, self.model, self.extra_body = openai_route(model, provider, API_REQUEST_TIMEOUT)
+        self.client, self.model, self.extra_body = openai_route(model, provider,
+                                                                    model_request_timeout(model, API_REQUEST_TIMEOUT))
         # On OpenRouter, the local server's context window (None: local).
         self.context_limit = context_limit(model)
         self.max_passage_tokens = max_passage_tokens

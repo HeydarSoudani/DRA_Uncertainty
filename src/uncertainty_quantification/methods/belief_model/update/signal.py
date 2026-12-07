@@ -76,9 +76,10 @@ class BeliefUpdateSignal:
     the step (``BeliefState.belief_lists``); ``reply`` the raw reply, null
     when not called or the call raised).
 
-    The call is made in two halves, ``plan`` (label the documents, gather
-    the turns) and ``apply`` (the parsed reply), so a caller can make the
-    LLM call itself.  ``certainty`` is
+    One call has three parts: ``plan`` (label the documents, cut their
+    text as shown, gather the turns), the updater's call on the plan, and
+    ``apply`` (the parsed reply); an error in ``apply`` keeps ``called``
+    and ``reply`` and adds to ``errors``.  ``certainty`` is
     the certainty score s_t of the belief (``core.certainty.certainty``).
     """
 
@@ -128,7 +129,9 @@ class BeliefUpdateSignal:
 
     def passages(self, docs: List[Dict[str, Any]]) -> Tuple[List[Passage], List[str]]:
         """The passages of *docs* (each labelled by its document's key,
-        ``label_doc``) and the errors of documents without text."""
+        ``label_doc``, its text cut as the call shows it,
+        ``LLMBeliefUpdater.shown_text``) and the errors of documents
+        without text."""
         passages: List[Passage] = []
         errors: List[str] = []
         for d in docs:
@@ -138,7 +141,7 @@ class BeliefUpdateSignal:
                 continue
             key = _doc_key(d, text)
             passages.append(Passage(self._state.label_doc(key, passage_title(text, doc_title(d, default=""))),
-                                    _doc_id(d), text))
+                                    _doc_id(d), self.updater.shown_text(text)))
         return passages, errors
 
     def plan(self, docs: List[Dict[str, Any]], step: int, agent_turn: Optional[str],
@@ -186,6 +189,11 @@ class BeliefUpdateSignal:
             out["reply"] = raw
             out["errors"].extend(f"belief_update: {e}" for e in call_errors)
             if parsed is not None:
-                out.update(self.apply(parsed, step))
+                # A failure in applying the reply keeps the call and its reply.
+                try:
+                    out.update(self.apply(parsed, step))
+                except Exception as e:
+                    logger.warning("BeliefUpdateSignal: applying the reply failed", exc_info=True)
+                    out["errors"].append(f"belief_update: apply: {e}")
         out["beliefs"] = self.beliefs()
         return out

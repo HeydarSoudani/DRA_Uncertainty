@@ -91,7 +91,11 @@ def parse_part(spec: str) -> Tuple[str, Optional[int]]:
 
 
 def _same_file(a: str, b: str) -> bool:
-    return os.path.abspath(a) == os.path.abspath(b)
+    """Whether *a* and *b* name one file (a symbolic or hard link counts);
+    by their resolved paths when one does not exist yet."""
+    if os.path.exists(a) and os.path.exists(b):
+        return os.path.samefile(a, b)
+    return os.path.realpath(a) == os.path.realpath(b)
 
 
 def _header(first: dict, ntotal: int) -> bytes:
@@ -141,6 +145,8 @@ def merge(parts: List[Tuple[str, Optional[int]]], out: str) -> int:
     ntotal = sum(rows)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(out)), suffix=".tmp")
     try:
+        # mkstemp creates the file 0600: give it the first part's mode.
+        os.chmod(tmp, os.stat(parts[0][0]).st_mode & 0o777)
         with os.fdopen(fd, "wb") as dst:
             dst.write(_header(first, ntotal))
             for (path, _), n in zip(parts, rows):
@@ -174,9 +180,14 @@ def _write_backup(index: str, first: dict, keep: int, old_rows: int, backup: str
     read_header(backup)
 
 
+#: Rows compared by ``_backup_matches``: the first, the last and this many
+#: more, evenly spaced.
+_BACKUP_SAMPLE_ROWS = 8
+
+
 def _backup_matches(index: str, first: dict, keep: int, old_rows: int, backup: str) -> bool:
     """Whether *backup* holds rows ``[keep, old_rows)`` of *index* (its
-    size and its first and last rows)."""
+    size, its first and last rows and a few rows evenly spaced between)."""
     h = read_header(backup)
     n, row = old_rows - keep, 4 * first["d"]
     if h["d"] != first["d"] or h["ntotal"] != n:
@@ -184,7 +195,9 @@ def _backup_matches(index: str, first: dict, keep: int, old_rows: int, backup: s
     if n == 0:
         return True
     with open(index, "rb") as a, open(backup, "rb") as b:
-        for i in (0, n - 1):
+        sample = {0, n - 1} | {(n - 1) * k // (_BACKUP_SAMPLE_ROWS + 1)
+                               for k in range(1, _BACKUP_SAMPLE_ROWS + 1)}
+        for i in sorted(sample):
             a.seek(HEADER_SIZE + row * (keep + i))
             b.seek(HEADER_SIZE + row * i)
             if a.read(row) != b.read(row):
@@ -260,11 +273,24 @@ def self_test() -> None:
             # Copy mode, with a PATH:ROWS part.
             merge([(old, 5), (new, None)], f"{tmp}/copy.index")
             check(f"{tmp}/copy.index", want, f"copy mode, {cls.__name__}")
+            if os.stat(f"{tmp}/copy.index").st_mode & 0o777 != os.stat(old).st_mode & 0o777:
+                raise SystemExit(f"self-test failed: copy mode file mode, {cls.__name__}")
             # In-place mode and its backup.
             work = shutil.copy(old, f"{tmp}/work.index")
             merge_in_place(work, 5, [(new, None)], f"{tmp}/backup.index")
             check(work, want, f"in-place mode, {cls.__name__}")
             check(f"{tmp}/backup.index", want_b, f"in-place backup, {cls.__name__}")
+            # A backup differing in a middle row only is not taken as the dropped rows.
+            big = write(cls, d, rng.random((20, d), dtype=np.float32), f"{tmp}/big.index")
+            first_big = read_header(big)
+            _write_backup(big, first_big, 2, 20, f"{tmp}/big_backup.index")
+            if not _backup_matches(big, first_big, 2, 20, f"{tmp}/big_backup.index"):
+                raise SystemExit(f"self-test failed: backup match, {cls.__name__}")
+            with open(f"{tmp}/big_backup.index", "r+b") as fh:
+                fh.seek(HEADER_SIZE + 4 * d * 9)
+                fh.write(np.full(d, -1, dtype=np.float32).tobytes())
+            if _backup_matches(big, first_big, 2, 20, f"{tmp}/big_backup.index"):
+                raise SystemExit(f"self-test failed: backup with a changed middle row matched, {cls.__name__}")
             # Restore from the backup.
             merge_in_place(work, 5, [(f"{tmp}/backup.index", None)], f"{tmp}/backup_new.index")
             check(f"{tmp}/backup_new.index", new, f"restore backup, {cls.__name__}")

@@ -43,11 +43,9 @@ taken first by the next run.
 from collections import Counter
 from typing import Dict, List, Set
 
-from utils.io import iter_jsonl
-
 from ...annotation import rows as annotation_rows
 from ...config import BuildConfig, DatasetPaths
-from ...corpus.web import redirected_home
+from ...corpus.web import redirected_home, web_fetches, web_titles
 from ...gold_passages.select import WEB_KEY_PREFIX, annotations_of, chunk_window, facts_and_gold, gold_docs, qrels_of
 from ...pipeline.relevance import Built
 from .facts import SPEC, TRIPLE_COUNTS, build_facts
@@ -69,13 +67,6 @@ MIN_VERIFIED_SHARE = 0.3
 NO_FACTS = "no_facts"
 
 
-def _web_fetches(paths: DatasetPaths) -> Dict[str, dict]:
-    """The fetch row of each web page by URL (the latest row wins)."""
-    if not paths.web_pages.exists():
-        return {}
-    return {r["url"]: r for r in iter_jsonl(paths.web_pages)}
-
-
 def _empty_pages(records: List[dict], fetches: Dict[str, dict]) -> Set[str]:
     """The keys of the web gold pages whose fetch landed on a site's home
     page (``corpus/web.redirected_home``): their text is not the page's."""
@@ -85,8 +76,8 @@ def _empty_pages(records: List[dict], fetches: Dict[str, dict]) -> Set[str]:
 
 
 def build(cfg: BuildConfig, paths: DatasetPaths, processed: List[dict]) -> Built:
-    fetches = _web_fetches(paths)
-    titles = {url: str(r["title"]).strip() for url, r in fetches.items() if r.get("title")}
+    fetches = web_fetches(paths)
+    titles = web_titles(fetches)
     built = {record["id"]: build_facts(record) for record in processed}
     no_facts = [{"id": r["id"], "source": r["source"], "reasons": [{"status": NO_FACTS}]}
                 for r in processed if not built[r["id"]][0]]

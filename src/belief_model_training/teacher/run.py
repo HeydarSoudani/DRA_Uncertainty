@@ -24,7 +24,7 @@ runs.  A training dataset not built yet is skipped with a warning.
 Belief init runs per query inside the uq stage, right before the
 query's updates: the gold beliefs (made from the dataset's annotation
 with the teacher's texts, as trqa_test's at inference; the TRQA datasets:
-their members; infoseek_hard, frames, webshaper: their facts) are read
+their members; infoseek_hard, frames, webshaper, openresearcher: their facts) are read
 from the dataset's gold bank, or made and added to it.  So ``limit``
 queries make at most ``limit`` belief lists.  The gold beliefs of the rl
 split (no teacher run) and the teacher's silver init beliefs (the targets

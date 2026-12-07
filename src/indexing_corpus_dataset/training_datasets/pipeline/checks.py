@@ -51,6 +51,12 @@ def coverage(name: str, page_words: set) -> float:
     return sum(w in page_words for w in content) / len(content) if content else 0.0
 
 
+def norm_spaces(text) -> str:
+    """*text* lower case with its runs of whitespace one space, stripped
+    (keys of repeated facts, question lookups, value checks)."""
+    return " ".join(str(text).lower().split())
+
+
 # ── Shared checks ───────────────────────────────────────────────────────────
 
 def question_key(text: str) -> str:

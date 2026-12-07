@@ -39,7 +39,7 @@ predictive entropy").  Here the tokens the agent generated at the step
 (``shared.agent_logprobs``: its reasoning and its tool call or answer, the
 chat template's markup dropped; ``shared.token_measures.mean_nll``), from
 the run's saved logprobs (an agent on vLLM).  The observation quality is
-RUPA's keyword check (``_observation_quality``).
+set from the search outcome (``nodes``: 1.0 without a document, else 0.0).
 
 Where it departs from RUPA's code, and why:
 * Steps: one agent node per search iteration (its searches as tool calls,
@@ -54,6 +54,17 @@ Where it departs from RUPA's code, and why:
   the runs it reports).
 * The formula is the code's (U multiplies the propagation terms); the
   paper writes the risk as a weighted sum of U and the propagated term.
+  The code also matches steps by token overlap, the paper's fallback to
+  its bge-m3 embeddings, and weighs each edge type by a fixed strength (the
+  paper's Table of edge strengths), not by the reliability rho_tau the
+  paper learns from unlabeled trajectories (its appendix); its defaults
+  are the paper's hyperparameter table.
+* The observation quality: RUPA's keyword check (``ERROR_HINTS``:
+  "error", "exception", "failed", ...) reads a tool failure in a terminal
+  or API output; our observations are retrieved documents, which hold
+  those words as content (3 to 6 of 22 to 50 document observations of 3
+  browsecomp_plus queries, 2026-12-07).  The quality is the search outcome
+  instead (``nodes``; ``trajectory_tau._given_quality``).
 
 The search scores every configuration on the same states, built once
 (``memo.memoized``: the overlaps and lower-cased texts every configuration
@@ -61,9 +72,9 @@ recomputes are kept per query; the values are the port's, checked equal).
 
 Run: ``uq/rupa/``.
 
-Records of a query (its line of ``uq/rupa/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
+Records of a query (its line of ``uq/rupa/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 4::
 
-    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
              "agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160, "dropped_calls": 0}
     steps   {"record": "step", "query_id": "q1", "step": 1, "kind": "search", "searches": 2,
              "calls": 1, "tokens": 512, "u": 0.31,
@@ -88,6 +99,8 @@ but U and the confidences, to 6 (``Precise``: RUPA ranks them unrounded, and
 Schema 3 (2026-12-07): U_i from the agent's token logprobs, RUPA's own
 keyword check for the observation, no LLM; schema 2's U was a judge LLM's
 (``--step-u``, removed).
+Schema 4 (2026-12-07): the observation quality from the search outcome,
+not RUPA's keyword check.
 """
 
 from typing import Any, Callable, Dict, Optional
@@ -127,8 +140,8 @@ class RupaUQ(UQMethod):
     uses_llm = False
     reads_documents = True
     needs_logprobs = True
-    schema_version = 3
-    eval_min_schema = 3
+    schema_version = 4
+    eval_min_schema = 4
     scores = (Score("RUPA (default)", "rupa_default", "confidence", headline=True, probability=False),)
     calibrated_scores = (Score("RUPA (tuned, CV)", "rupa_cv", "confidence", headline=True, probability=False),)
 

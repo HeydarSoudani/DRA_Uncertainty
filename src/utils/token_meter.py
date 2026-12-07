@@ -21,8 +21,10 @@ from typing import Dict
 class TokenMeter:
     """Accumulate LLM token usage for a single agent/client.
 
-    Thread-safe: one generator (and so one meter) is shared by the worker
-    threads of a stage.
+    Each worker thread of a stage has its own client and so its own meter
+    (the generate stage builds one agent per thread, the uq stage one scorer
+    per thread), so a per-query snapshot counts that query's calls only.
+    Updates still take a lock, so a meter shared by threads stays exact.
     """
 
     input_tokens: int = 0

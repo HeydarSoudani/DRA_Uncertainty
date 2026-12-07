@@ -1,8 +1,9 @@
 """The LLM belief update of the belief model.
 
 One call implements b_t = f(query, b_{t-1}, o_t) (Agent-BRACE style), the
-observation o_t being the agent's turns since the last call (its
-reasoning; at the end, its reasoning and final answer) and the passages
+observation o_t being the agent's turns since the last call (their
+reasoning; the final update reads the answer turn's reasoning only, its
+final answer left out) and the passages
 of the call: those its last search returned, new or shown before (a
 passage keeps its label; ``BeliefUpdateSignal`` decides when a call is
 made).  The call reads every belief (id "B<k>") with its statement, the
@@ -23,7 +24,8 @@ three lists:
   The statement shown next time is built by code
   (``views.belief_text.belief_statement``).
 
-The answer turn is read as any other turn (its reasoning and final answer).
+The answer turn's reasoning is read as any other turn; the final answer
+is read by the final scorer only (``update.final_score``).
 
 The same prompt serves the prompted teacher and the trained student, so a
 training sample is one call.  ``BeliefState.apply`` keeps the valid parts.
@@ -87,7 +89,8 @@ class LLMBeliefUpdater:
 
     def shown_text(self, text: str) -> str:
         """A passage's text as the call shows it (cut as the agent's view
-        of it); its spans are checked against this text only."""
+        of it); its spans are checked against this text only.  Cut once,
+        when the passage is made (``BeliefUpdateSignal.passages``)."""
         return cut_passage(text, self._max_passage_tokens)
 
     def prompt(self, query: str, state: BeliefState, turns: List[Turn],
@@ -95,7 +98,7 @@ class LLMBeliefUpdater:
         """The messages of one call: *state* is b_{t-1}, *turns* the agent's
         turns since the last call (each labelled "t<step>"), *passages* the
         call's passages."""
-        shown = "\n\n".join(PASSAGE_TEMPLATE.format(label=p.label, text=self.shown_text(p.text).strip())
+        shown = "\n\n".join(PASSAGE_TEMPLATE.format(label=p.label, text=p.text.strip())
                              for p in passages)
         turn_text = "\n\n".join(TURN_TEMPLATE.format(label=f"t{step}", text=text.strip()) for step, text in turns)
         return [
@@ -110,8 +113,8 @@ class LLMBeliefUpdater:
         step *step*: the span of a claim checked against the call's turns
         (its turn, and so its step, is the latest one the span occurs in),
         those of a document observation against its
-        passage as the call showed it (``shown_text``: a span from past the
-        cut is not verified; its step is *step*), the items of one
+        passage as the call showed it (``Passage.text``, already cut: a span
+        from past the cut is not verified; its step is *step*), the items of one
         belief, passage, candidate and stance merged; None unless the
         reply is a JSON object with the three lists (``REPLY_KEYS``)."""
         data = parse_json_object(raw or "")
@@ -140,7 +143,7 @@ class LLMBeliefUpdater:
 
         # Per passage label: its document, the text the call showed and that
         # text's index (built when the reply first cites the passage).
-        by_label = {p.label: (p.doc_id, self.shown_text(p.text)) for p in passages}
+        by_label = {p.label: (p.doc_id, p.text) for p in passages}
         indexes: Dict[str, Tuple[str, List[int]]] = {}
         docs: Dict[Tuple[str, str, str, str], Observation] = {}
         for item in data["passage_observations"]:

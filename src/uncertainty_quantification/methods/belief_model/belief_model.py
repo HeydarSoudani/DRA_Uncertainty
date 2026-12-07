@@ -1,8 +1,8 @@
 """BeliefModel: the per-sample belief of a deep research agent.
 
 ``reset`` makes the beliefs of a sample, ``observe`` updates the belief
-once per search iteration and stores the step record, ``finish`` updates
-the belief on the answer turn's reasoning (one more step record) and
+once per search iteration and stores the step record, ``finish_answer``
+updates the belief on the answer turn's reasoning (one more step record) and
 stores the final record (the final scorer on b_T and the final answer).  The flow and every field of the
 step and final records are described in ``README.md``."""
 
@@ -14,7 +14,6 @@ from utils.documents import doc_id as _doc_id, unique_docs
 from .core.types import Belief
 from .init.sources import BeliefSource
 from .eval_signals.retrieval_gain import RetrievalGainSignal
-from uncertainty_quantification.shared.agent_turn import split_answer_turn
 from .update.final_score import LLMFinalScorer, build_final_scorer
 from .update.signal import BeliefUpdateSignal
 from .update.updater import LLMBeliefUpdater, build_belief_updater
@@ -168,27 +167,17 @@ class BeliefModel:
         now = self._token_meter.snapshot()
         return {k: now[k] - self._tokens_at_reset[k] for k in now}
 
-    def finish(self, answer_turn: Optional[str]) -> None:
-        """Read the agent's answer turn (``uncertainty_quantification.shared.agent_turn.agent_turn_text``
-        with the answer), in two calls on a short-answer query.  First the
-        final belief update on its reasoning, the final answer left out
-        (``final_update``; labelled "t<last step + 1>", with the turns still
-        waiting), stored as one more step record (``final_update`` true, no
-        documents).  Then the final scorer on b_T and the final answer only;
-        its record is ``final``.  A report makes no call: its ``final``
-        record has s_T = the certainty of the last step's belief.  Nothing
-        without an answer turn; no final record when the update call raised
-        before any reply.  Called once, after the last
-        step; the answer turn is split at its ``Final answer:`` line
-        (``split_answer_turn``), else use ``finish_answer``."""
-        if answer_turn is None:
-            return
-        self.finish_answer(*split_answer_turn(answer_turn))
-
     def finish_answer(self, reasoning: str, answer: Optional[str]) -> None:
-        """``finish`` on the answer turn's *reasoning* and the final
-        *answer* given apart (the uq stage: no parsing of a joined
-        turn).  Nothing without an answer."""
+        """Read the agent's answer turn, its *reasoning* and final *answer*
+        given apart, in two calls on a short-answer query.  First the final
+        belief update on the reasoning (``final_update``; labelled "t<last
+        step + 1>", with the turns still waiting), stored as one more step
+        record (``final_update`` true, no documents).  Then the final
+        scorer on b_T and the final answer only; its record is ``final``.
+        A report makes no call: its ``final`` record has s_T = the
+        certainty of the last step's belief.  Nothing without an answer; no
+        final record when the update call raised before any reply.  Called
+        once, after the last step."""
         if not self._tracks_state or not answer or not answer.strip():
             return
         step = self._step + 1
@@ -261,12 +250,6 @@ class BeliefModel:
             **fields,
             "errors": errors,
         }
-
-    def close(self) -> None:
-        """Drop every model reference (the updater, the final scorer) so
-        their GPU memory can be freed."""
-        self._belief = None
-        self._final_scorer = None
 
     # ------------------------------------------------------------------
     # Per-step observation

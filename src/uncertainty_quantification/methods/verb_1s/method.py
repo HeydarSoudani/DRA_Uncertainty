@@ -9,7 +9,9 @@ Code:         Tian et al.: none released (none found, 2026-11-30).  DoG: no
               repository; its baseline is in the paper's playground,
               https://calibration-playground.vercel.app/ (JS bundle
               ``/assets/index-DleNUVks.js``, fetched 2026-12-01: ``lp``,
-              ``pp``, ``fp``, ``mp``), ported here.
+              ``pp``, ``fp``, ``mp``), ported here.  Re-checked against
+              the same bundle 2026-12-07: prompts byte-identical, ``mp``
+              and the call (``xp``, ``Sf``) unchanged.
 
 What it does.  The model is told the answer is its own from an earlier
 pass over the question, and gives it as G1 verbatim with P1, the
@@ -40,9 +42,9 @@ Where it departs from DoG's code, and why:
   as DoG's failed calls; any other API error is not saved and the next uq
   stage runs the query again, as for every uq method.
 
-Records of a query (its line of ``uq/verb_1s/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
+Records of a query (its line of ``uq/verb_1s/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 4::
 
-    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
+    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
              "tool_steps": 13, "prompt_chars": 61234,
              "tokens": {"input_tokens": 17034, "output_tokens": 40, "total_tokens": 17074, "num_calls": 1}}
     last    {"record": "final", "query_id": "q1", "confidence": 0.7, "parsed": true,
@@ -70,6 +72,7 @@ from ...shared.baseline import (API_REQUEST_TIMEOUT, TrajectoryBaseline, baselin
                                 context_window_error, final_fields, last_finish_reason, usage_since)
 from ...shared.prompts import fill, read_prompt
 from ...shared.saved_query import SavedQuery
+from ...shared.uq_llm import request_timeout
 from ...shared.tool_steps import steps_text
 from .parse import first_guess, reply_confidence, same_answer
 
@@ -95,8 +98,10 @@ class Verb1SUQ(TrajectoryBaseline):
     name = "verb_1s"
     description = ("P1 of the judge's 4 guesses with probabilities, G1 the agent's answer, given its "
                    "trajectory (Tian et al. 2023 Verb. 1S top-k, as in DoG's reference code)")
-    schema_version = 3
-    eval_min_schema = 3
+    #: Schema 4 (2026-12-07): the committed answer also reads an ``Exact
+    #: Answer:`` inside a line (``agent_answer``).
+    schema_version = 4
+    eval_min_schema = 4
     scores = (Score("Verb-1S", "verb_1s", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -124,7 +129,8 @@ class Verb1SScorer(UQScorer):
         progress("Verb-1S call")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
         try:
-            reply = self.llm.complete(messages, max_tokens=MAX_TOKENS, request_timeout=API_REQUEST_TIMEOUT)
+            reply = self.llm.complete(messages, max_tokens=MAX_TOKENS,
+                                      request_timeout=request_timeout(self.llm, API_REQUEST_TIMEOUT))
         except Exception as exc:  # noqa: BLE001
             error = context_window_error(exc)
             if error is None:  # not saved: the next uq stage runs it again

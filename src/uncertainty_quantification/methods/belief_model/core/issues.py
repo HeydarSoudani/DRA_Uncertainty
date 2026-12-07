@@ -65,6 +65,7 @@ ISSUE_UNKNOWN_WITH_SUPPORT = "unknown_with_support"
 # Notes (not errors).
 ISSUE_CANDIDATE_READDED = "candidate_readded"
 ISSUE_SPAN_OFF_FACT = "span_off_fact"
+ISSUE_SUPPORT_LOST = "support_lost"
 
 ISSUES: Dict[str, IssueCode] = {i.code: i for i in (
     IssueCode(ISSUE_UNKNOWN_BELIEF, DROPPED, gate=True,
@@ -116,6 +117,8 @@ ISSUES: Dict[str, IssueCode] = {i.code: i for i in (
     IssueCode(ISSUE_CANDIDATE_READDED, NOTE, meaning="a name the belief dropped before, written again"),
     IssueCode(ISSUE_SPAN_OFF_FACT, NOTE,
               meaning="a supporting span of an aspect's fact that shares no content word with it"),
+    IssueCode(ISSUE_SUPPORT_LOST, NOTE,
+              meaning="a belief with no candidate with a + passage left: set to 'unknown', no most probable"),
 )}
 
 # A reply with one of these fails the format gate.

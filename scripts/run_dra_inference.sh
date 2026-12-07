@@ -29,9 +29,9 @@
 #   STAGE=uq UQ_METHOD=belief_model,crg ...                  # GPUS (default 4): the uq model's vLLM server, a copy per GPU
 #                                                           # (also: qwen3.5_4b / the trained models with any LLM
 #                                                           # method, p_true on qwen3.5_9b)
-#   STAGE=uq UQ_METHOD=tracer,r2c ...                        # 1 GPU: TRACER's embedder, a sampling method's retriever
+#   STAGE=uq UQ_METHOD=tracer,saup,r2c ...                   # 1 GPU: TRACER's embedder, SAUP's distance model, a sampling method's retriever
 #                                                           # (+ a vllm run's agent server: GPUS=2 or more)
-#   STAGE=uq UQ_METHOD=p_true,dog,rupa,saup ...              # no GPU (rome): the CPU methods and the OpenRouter ones
+#   STAGE=uq UQ_METHOD=p_true,dog,rupa ...                   # no GPU (rome): the CPU methods and the OpenRouter ones
 #   UQ_VLLM_API_BASE=http://... ...                         # the uq model on a server of your own: no GPU for it
 #   UQ_BACKEND=api|vllm ...                                 # every method on one backend (debugging; default auto)
 #   STAGE=eval ... scripts/run_dra_inference.sh              # no GPU (rome partition)
@@ -60,7 +60,7 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     fi
     if (( ON_VLLM )) && [[ -z "${UQ_VLLM_API_BASE:-}" ]]; then
         UQ_N=${GPUS:-4}
-    elif [[ "$METHODS" =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer|tracer_text), ]]; then
+    elif [[ "$METHODS" =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer|tracer_text|saup), ]]; then
         UQ_N=1
     else
         UQ_N=0
@@ -76,8 +76,8 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     if (( N == 0 )); then
         exec sbatch --partition=rome --gpus=0 --cpus-per-task=16 --mem=32GB --export="$EXPORT" "$0" "$@"
     fi
-    # Per GPU of a gpu_h100 node: 16 CPUs, 180 GB (scripts/run_interactive_node.sh).
-    exec sbatch --gpus="$N" --cpus-per-task=$(( 16 * N )) --mem="$(( 180 * N ))GB" --export="$EXPORT" "$0" "$@"
+    # Per GPU of a gpu_h100 node: 16 CPUs, 160 GB (scripts/run_interactive_node.sh).
+    exec sbatch --gpus="$N" --cpus-per-task=$(( 16 * N )) --mem="$(( 160 * N ))GB" --export="$EXPORT" "$0" "$@"
 fi
 
 # Loads modules, venv and project env vars; run from the repo root (paths are relative).

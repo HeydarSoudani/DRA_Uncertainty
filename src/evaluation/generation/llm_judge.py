@@ -198,6 +198,9 @@ class AccuracyEvaluator:
         self.judge_model = judge_model
         self.max_concurrent_judges = max_concurrent_judges
         self._client: Optional[LiteLLMClient] = None
+        # The plan ``pending`` made, ``(results, run_dir, plan)``, reused
+        # once by ``score`` on the same results (one read of accuracy.jsonl).
+        self._pending_plan: Optional[Tuple[Any, Any, Tuple[List[Dict[str, Any]], List[Tuple]]]] = None
 
     @classmethod
     def from_setup(cls, setup: EvalSetup) -> Optional["AccuracyEvaluator"]:
@@ -262,7 +265,9 @@ class AccuracyEvaluator:
     def pending(self, ctx: EvalContext) -> int:
         """The queries :meth:`score` would judge now (no saved verdict for
         their current input, or a saved judge error); no LLM call."""
-        return len(self._plan(ctx.results, ctx.run_dir)[1])
+        plan = self._plan(ctx.results, ctx.run_dir)
+        self._pending_plan = (ctx.results, ctx.run_dir, plan)
+        return len(plan[1])
 
     def _plan(self, results: Dict[str, Dict[str, Any]], run_dir) -> Tuple[List[Dict[str, Any]], List[Tuple]]:
         """``(records, to_judge)``: the records known without a judge call
@@ -297,7 +302,11 @@ class AccuracyEvaluator:
             logger.warning("No queries with ground-truth answers to evaluate")
             return {}
 
-        per_query, to_judge = self._plan(results, run_dir)
+        planned, self._pending_plan = self._pending_plan, None
+        if planned is not None and planned[0] is results and planned[1] == run_dir:
+            per_query, to_judge = planned[2]
+        else:
+            per_query, to_judge = self._plan(results, run_dir)
         empty = [r["query_id"] for r in per_query if r.get("reasoning") == "Empty generation"]
         if empty:
             logger.warning(f"Empty generation for {len(empty)} query(ies), marked incorrect: {', '.join(empty[:10])}")

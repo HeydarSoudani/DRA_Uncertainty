@@ -8,10 +8,12 @@ themselves (their settings, starting and stopping them) are in
 from __future__ import annotations
 
 import asyncio
+import random
+import time
 import weakref
 from typing import Any, Dict, List, Optional, Tuple, Type
 
-from openai import AsyncOpenAI, OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, OpenAI
 
 from utils.token_meter import TokenMeter
 
@@ -27,6 +29,25 @@ _OPENAI_PARAMS = frozenset({
     "response_format", "tools", "tool_choice", "parallel_tool_calls", "user",
     "stream", "stream_options", "timeout",
 })
+
+
+def _retryable(exc: Exception) -> bool:
+    """Whether a local server's failed request is asked again when
+    timeouts are not (``VLLMGenerator(retry_timeouts=False)``): a dropped
+    connection, a 429 or a 5xx reply, never a timeout (at temperature 0 the
+    same long reply would run again) nor another 4xx (a prompt past the
+    context window among them)."""
+    if isinstance(exc, APITimeoutError):
+        return False
+    if isinstance(exc, APIConnectionError):
+        return True
+    return isinstance(exc, APIStatusError) and (exc.status_code == 429 or exc.status_code >= 500)
+
+
+def _retry_delay(retry: int) -> float:
+    """Seconds before retry *retry* (1, 2, ...): the OpenAI SDK's backoff,
+    0.5 s doubling up to 8 s, less up to a quarter of jitter."""
+    return min(0.5 * 2 ** (retry - 1), 8.0) * (1 - 0.25 * random.random())
 
 
 def _response_format(value: Any) -> Any:
@@ -66,10 +87,17 @@ class VLLMGenerator(BaseGenerator):
                      (top_k, min_p, repetition_penalty, ...) in ``extra_body``.
         timeout:     Seconds per request (``request_timeout``, the API
                      backend's name for it, is taken too, also per call).
-        max_retries: Retries, with the SDK's exponential backoff, of a failed
-                     connection, a timeout, a 429 or a 5xx reply.  Any other
-                     error, a prompt past the context window among them,
-                     raises at once.
+        max_retries: Retries, with exponential backoff (the SDK's), of a
+                     failed connection, a timeout, a 429 or a 5xx reply (the
+                     SDK's own retries, which also take a 408 or 409).  Any
+                     other error, a prompt past the context window among
+                     them, raises at once.
+        retry_timeouts: False: a request that timed out raises at once
+                     (the uq models' calls, ``uncertainty_quantification.
+                     shared.uq_llm``: at temperature 0 a retry generates the
+                     same reply again); *max_retries* then covers dropped
+                     connections, 429 and 5xx replies only, retried here
+                     (``_retryable``) instead of by the SDK.
 
     Thread-safe: the sync methods share one connection pool, the async ones
     get a client per event loop.
@@ -85,6 +113,7 @@ class VLLMGenerator(BaseGenerator):
         max_tokens: int = 4000,
         timeout: float = 600.0,
         max_retries: int = 5,
+        retry_timeouts: bool = True,
         **params: Any,
     ):
         self.model_name = bare_model_name(model_name)
@@ -97,8 +126,10 @@ class VLLMGenerator(BaseGenerator):
         if "request_timeout" in params:
             timeout = params.pop("request_timeout")
         self._params: Dict[str, Any] = {"temperature": temperature, "max_tokens": max_tokens, **params}
+        # Without timeout retries the SDK retries nothing: _create does.
+        self._retries = 0 if retry_timeouts else max_retries
         self._client_kwargs = {"base_url": self.api_base, "api_key": api_key,
-                               "timeout": timeout, "max_retries": max_retries}
+                               "timeout": timeout, "max_retries": max_retries if retry_timeouts else 0}
         self._sync = OpenAI(**self._client_kwargs)
         self._async: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, AsyncOpenAI]" = weakref.WeakKeyDictionary()
 
@@ -120,12 +151,12 @@ class VLLMGenerator(BaseGenerator):
 
     def complete(self, messages: List[Dict[str, Any]], *, strip_think: bool = True,
                  return_reasoning_fallback: bool = False, **params: Any) -> str:
-        response = self._sync.chat.completions.create(**self._request(messages, params))
+        response = self._create(self._request(messages, params))
         return self._reply(response, strip_think, return_reasoning_fallback)
 
     async def acomplete(self, messages: List[Dict[str, Any]], *, strip_think: bool = True,
                         return_reasoning_fallback: bool = False, **params: Any) -> str:
-        response = await self._async_client().chat.completions.create(**self._request(messages, params))
+        response = await self._acreate(self._request(messages, params))
         return self._reply(response, strip_think, return_reasoning_fallback)
 
     # ── Structured output (vLLM guided decoding on the JSON schema) ──────────
@@ -133,12 +164,12 @@ class VLLMGenerator(BaseGenerator):
     def complete_with_structured_output(self, messages: List[Dict[str, Any]], response_format: Type[T],
                                         **params: Any) -> T:
         request = self._request(messages, {**params, "response_format": json_schema_format(response_format)})
-        return self._structured(self._sync.chat.completions.create(**request), response_format)
+        return self._structured(self._create(request), response_format)
 
     async def acomplete_with_structured_output(self, messages: List[Dict[str, Any]], response_format: Type[T],
                                                **params: Any) -> T:
         request = self._request(messages, {**params, "response_format": json_schema_format(response_format)})
-        return self._structured(await self._async_client().chat.completions.create(**request), response_format)
+        return self._structured(await self._acreate(request), response_format)
 
     # ── Tool calls (the server needs a tool parser: ServerSpec.tool_parser) ──
 
@@ -146,13 +177,13 @@ class VLLMGenerator(BaseGenerator):
                             tool_choice: Any = "auto", *, strip_think: bool = True,
                             **params: Any) -> Tuple[str, List[Dict[str, Any]]]:
         request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
-        return self._tool_reply(self._sync.chat.completions.create(**request), strip_think)
+        return self._tool_reply(self._create(request), strip_think)
 
     async def acomplete_with_tools(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
                                    tool_choice: Any = "auto", *, strip_think: bool = True,
                                    **params: Any) -> Tuple[str, List[Dict[str, Any]]]:
         request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
-        return self._tool_reply(await self._async_client().chat.completions.create(**request), strip_think)
+        return self._tool_reply(await self._acreate(request), strip_think)
 
     def complete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
                            tool_choice: Any = "auto", **params: Any) -> Dict[str, Any]:
@@ -161,12 +192,12 @@ class VLLMGenerator(BaseGenerator):
         "tool_calls": [{"id", "name", "arguments"}]}``, each call's
         ``arguments`` the raw JSON string the model wrote."""
         request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
-        return self._tool_turn(self._sync.chat.completions.create(**request))
+        return self._tool_turn(self._create(request))
 
     async def acomplete_tool_turn(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]],
                                   tool_choice: Any = "auto", **params: Any) -> Dict[str, Any]:
         request = self._request(messages, {**params, "tools": tools, "tool_choice": tool_choice})
-        return self._tool_turn(await self._async_client().chat.completions.create(**request))
+        return self._tool_turn(await self._acreate(request))
 
     # ── Stop on a regex ──────────────────────────────────────────────────────
     # For plain strings pass ``stop=[...]`` to ``complete``: the server stops
@@ -177,7 +208,7 @@ class VLLMGenerator(BaseGenerator):
     def complete_with_stop_on_pattern(self, messages: List[Dict[str, Any]], stop_patterns: List[str],
                                       **params: Any) -> Tuple[str, Optional[str]]:
         scan = PatternScan(stop_patterns)
-        with self._sync.chat.completions.create(**self._stream_request(messages, params)) as stream:
+        with self._create(self._stream_request(messages, params)) as stream:
             for chunk in stream:
                 if scan.feed(chunk, self.token_meter):
                     break
@@ -186,7 +217,7 @@ class VLLMGenerator(BaseGenerator):
     async def acomplete_with_stop_on_pattern(self, messages: List[Dict[str, Any]], stop_patterns: List[str],
                                              **params: Any) -> Tuple[str, Optional[str]]:
         scan = PatternScan(stop_patterns)
-        stream = await self._async_client().chat.completions.create(**self._stream_request(messages, params))
+        stream = await self._acreate(self._stream_request(messages, params))
         async with stream:
             async for chunk in stream:
                 if scan.feed(chunk, self.token_meter):
@@ -229,6 +260,29 @@ class VLLMGenerator(BaseGenerator):
         if extra_body:
             request["extra_body"] = extra_body
         return request
+
+    def _create(self, request: Dict[str, Any]) -> Any:
+        """``chat.completions.create`` of *request*, asked again on a
+        ``_retryable`` error up to ``_retries`` times.  With
+        ``retry_timeouts`` True the SDK retries and ``_retries`` is 0; with
+        it False the SDK retries nothing and these retries apply."""
+        for retry in range(self._retries + 1):
+            try:
+                return self._sync.chat.completions.create(**request)
+            except Exception as exc:
+                if retry == self._retries or not _retryable(exc):
+                    raise
+            time.sleep(_retry_delay(retry + 1))
+
+    async def _acreate(self, request: Dict[str, Any]) -> Any:
+        """The async :meth:`_create`."""
+        for retry in range(self._retries + 1):
+            try:
+                return await self._async_client().chat.completions.create(**request)
+            except Exception as exc:
+                if retry == self._retries or not _retryable(exc):
+                    raise
+            await asyncio.sleep(_retry_delay(retry + 1))
 
     def _stream_request(self, messages: List[Dict[str, Any]], params: Dict[str, Any]) -> Dict[str, Any]:
         return self._request(messages, {**params, "stream": True, "stream_options": {"include_usage": True}})

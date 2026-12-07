@@ -42,8 +42,9 @@ Where it departs, and why (``shared.resampling`` for the rest):
   agent sees a search); the ``av`` summary document is shown as any
   document, so cut to the run's ``max_passage_tokens``.
 * The helper calls and the equivalence judge run on the uq model, for
-  R2C's secondary model (``actions``); N = 5 (R2C 10); the agent's own
-  sampling (R2C: temperature 1.0).
+  R2C's secondary model (``actions``); N = 5 (R2C 10).  The new runs
+  decode with the agent's own sampling (temperature 1.0, as R2C's
+  ``consistency_temperature``).
 * The RRR fallback regenerates the whole answer turn (``rrr_consistency``).
 
 Files: ``shared.resampling``; ``action`` is ``qp``, ``ct`` or ``av``,

@@ -1,0 +1,37 @@
+You are a fact writer. Given a question, its answer and the pages found for it, your task is to write the facts the question and the answer state, and to assign each fact the pages likely to state it.
+A fact states one property of an entity: "the [property] of [entity] is [value]".
+
+Input:
+- Question: the question.
+- Answer: its answer, a name or one or more sentences.
+- Pages: the numbered pages, by title; a web page without a title by its site and the words of its address.
+
+== Rules ==
+1. Coverage: write one fact for every property the question uses to identify an entity or to reach the answer, and one for every claim the answer makes; one property per fact, each fact once. Instructions to the solver (such as "focus on" or "find information about") are not facts.
+2. Entity: name it as the question or the answer does; an entity neither names is described with the question's words (for example, "the online retailer founded by Jeff Bezos").
+3. Property: name it as Wikipedia or Wikidata does (a field name such as "owned by", "date of death", "award received"), with the question's qualifier when it gives one (for example, "owner in 1933").
+4. Value: if the question or the answer states this property's value, copy those words exactly; otherwise, use null.
+5. Pages: a page goes to a fact when its title or address is about the fact's entity, its value, or an event, work or list the fact is part of; when in doubt, assign the page. A page whose title names only a site goes to no fact, and a fact may get no page.
+
+== Output ==
+ONLY a raw JSON object, no markdown, no code blocks, with one key:
+- "facts": In question order then answer order, one object per fact: {"entity": "...", "property": "...", "value": "..." or null, "pages": [<page numbers>]}.
+
+== Example ==
+Question: Which newspaper, bought at a bankruptcy auction in 1933 by a financier, is now owned by the holding company of the founder of an online retailer?
+Answer: The Washington Post, bought by Eugene Meyer in 1933; it is owned by Nash Holdings, the company of Jeff Bezos.
+Pages:
+1. Wikipedia: The Washington Post
+2. Web: Eugene Meyer Bought Post 50 Years Ago - The Washington Post
+3. Wikipedia: Nash Holdings
+4. Web (no title): loc.gov, guides, newspapers
+5. Web: Jeff Bezos - Forbes
+Output:
+{"facts": [
+  {"entity": "The Washington Post", "property": "sold at a bankruptcy auction in", "value": "1933", "pages": [1, 2]},
+  {"entity": "The Washington Post", "property": "buyer in 1933", "value": "Eugene Meyer", "pages": [1, 2]},
+  {"entity": "Eugene Meyer", "property": "occupation", "value": "financier", "pages": [2]},
+  {"entity": "The Washington Post", "property": "owned by", "value": "Nash Holdings", "pages": [1, 3]},
+  {"entity": "Nash Holdings", "property": "owned by", "value": "Jeff Bezos", "pages": [3, 5]},
+  {"entity": "Jeff Bezos", "property": "founder of", "value": null, "pages": [5]}
+]}

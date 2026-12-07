@@ -14,8 +14,9 @@ model, settings and search tool; the confidence is the share of the N
 answers equivalent to the agent's answer (``shared.answer_equivalence``).
 
 As R2C's code: each new run is a full ``inference`` from the question.
-Where it departs (``shared.resampling``): N = 5 (R2C 10); the agent's own
-sampling (R2C: temperature 1.0).
+Where it departs (``shared.resampling``): N = 5 (R2C 10).  The new runs
+decode with the agent's own sampling (``utils.models.AGENT_SAMPLING``:
+temperature 1.0, as R2C's ``consistency_temperature``).
 
 Files: ``shared.resampling`` (one step line per new run; ``cut`` 0).
 """

@@ -11,7 +11,13 @@ chosen on the training part of each fold only and applied to the held-out
 queries: 2 repeats of stratified 10-fold cross-validation (shuffled,
 seeded by the repeat; ``uq/cv.py``, the protocol of the TRACER, DoG and
 Sufficient Context evaluations), a query's score the mean of its two
-held-out confidences.
+held-out confidences.  Each fold's configuration differs and so does its
+score's scale, so a held-out confidence is first mapped to its percentile
+among the same configuration's confidences on the fold's training part
+(``cv.train_percentiles``, an empirical CDF in [0, 1]); the
+pooled scores then share one scale for the pooled AUROC.  A percentile is a
+rank, not a probability: the score is AUROC only (``Score.probability``
+False).
 
 Rows: the queries with a default score (complete U), all search
 confidences and an answer verdict (a judge error leaves the query out), in
@@ -19,8 +25,8 @@ the accuracy records' order; fewer than ``cv.MIN_PER_CLASS`` correct or
 wrong: no score (logged).
 
 Rows (``uncertainty`` group, ``uq_scores``), for the score of
-``RupaUQ.calibrated_scores`` (``RUPA (tuned, CV)``): ``{label} AUROC``,
-``{label} Brier``, ``{label} ECE`` and ``{label}: left out``; per query its
+``RupaUQ.calibrated_scores`` (``RUPA (tuned, CV)``): ``{label} AUROC`` and
+``{label}: left out``; per query its
 column (``rupa_cv``).  No LLM call.
 """
 
@@ -29,6 +35,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from ...shared.context import UQ_RUN, EvalContext, EvalSetup
 from ...shared.result import GroupResult
 from ..cv import REPEATS, calibrated_result, enough_per_class, outer_folds, paired_rows
+from ..cv import train_percentiles
 
 
 def chosen_config(confidences: Any, y: Sequence[int], train: Any) -> int:
@@ -49,14 +56,16 @@ def chosen_config(confidences: Any, y: Sequence[int], train: Any) -> int:
 
 
 def tuned_scores(search: List[List[float]], y: List[int]) -> List[float]:
-    """Each query's out-of-fold confidence (module docstring); *search* holds
-    each query's search confidences."""
+    """Each query's out-of-fold confidence, as its percentile among the
+    fold's training confidences (module docstring); *search* holds each
+    query's search confidences."""
     import numpy as np
 
     confidences = np.asarray(search, dtype=float).T          # (configs, queries)
     total = np.zeros(len(y))
     for _, train, test in outer_folds(y):
-        total[test] += confidences[chosen_config(confidences, y, train), test]
+        j = chosen_config(confidences, y, train)
+        total[test] += train_percentiles(confidences[j, train], confidences[j, test])
     return list(total / REPEATS)
 
 

@@ -101,9 +101,8 @@ observe(...)             called once per search iteration of the saved
                          documents and the agent's turn; returns and stores
                          the step record
 finish_answer(reasoning, answer)
-finish(answer_turn)      once, after the last step (the reasoning and the
-                         answer apart, or a joined answer turn split at its
-                         "Final answer:" line): on a short-answer query
+                         once, after the last step (the reasoning and the
+                         answer apart): on a short-answer query
                          the final update on the answer turn's reasoning
                          (stored as one more step record, final_update
                          true), then the final scorer on b_T and the final
