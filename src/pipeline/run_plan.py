@@ -25,12 +25,30 @@ QUANTIFIES = ("uq", "all")
 
 #: The method-specific CLI settings given to the uq methods
 #: (``UQContext.options``, ``UQMethod.check_inputs``).
-UQ_OPTION_KEYS = ("belief_source", "max_beliefs", "step_u")
+UQ_OPTION_KEYS = ("belief_source", "max_beliefs")
 
 
 def uq_options(kwargs: dict) -> dict:
     """The method-specific settings of the pipeline *kwargs*."""
     return {k: kwargs.get(k) for k in UQ_OPTION_KEYS}
+
+
+def _check_logprobs(run_dir: str, run_config: dict, methods, task: str) -> None:
+    """Stop when a method reading the agent's token logprobs
+    (``UQMethod.needs_logprobs``) is asked of a run whose agent saved none
+    (an API agent): the saved ``run_config.json``'s agent section, else this
+    call's (a run generated in this call)."""
+    from uncertainty_quantification import method_class
+    from uncertainty_quantification.shared.agent_logprobs import run_has_logprobs
+    from utils.run_files.run_config import read_run_config
+
+    needing = [n for n in methods if method_class(n).needs_logprobs and task in method_class(n).tasks]
+    if not needing:
+        return
+    saved = read_run_config(run_dir)
+    if not run_has_logprobs(saved if saved.get("agent") else run_config):
+        raise SystemExit(f"{', '.join(needing)} read the agent's token logprobs (logprobs/{{qid}}.npz): "
+                         f"{run_dir} has none (an agent on --agent-backend api; generate on vllm)")
 
 
 # Retrievers whose hits are read from the corpus file by row (DenseRetriever).
@@ -192,6 +210,8 @@ def prepare_run(data_path: str, output_path: str, agent_model: str, subset: Opti
         # only the evaluation settings (e.g. the judge) may change.
         check_run_dataset(run_dir, run_config)
         update_run_config_evaluation(run_dir, run_config)
+    if stage in QUANTIFIES:
+        _check_logprobs(run_dir, run_config, kwargs["uq_methods"], DATASET_SPECS[dataset].task)
 
     if stage not in GENERATES:
         queries = {}

@@ -31,7 +31,7 @@
 #                                                           # agent's server and retriever on GPUs of their own: 2+)
 #   STAGE=uq UQ_BACKEND=api ... scripts/run_dra_inference.sh   # no GPU (rome), or 1 GPU when UQ_METHOD has a
 #                                                           # sampling method (retriever, a vllm run's agent),
-#                                                           # tracer or saup (their own models)
+#                                                           # tracer, tracer_text or saup (their own models)
 #   STAGE=uq UQ_BACKEND=vllm UQ_VLLM_API_BASE=http://... ...  # the uq model on a server of your own: as UQ_BACKEND=api
 #   STAGE=eval ... scripts/run_dra_inference.sh              # no GPU (rome partition)
 #   STAGE=all: the larger of the generate and uq requests.
@@ -50,7 +50,7 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     # method loads itself.
     if [[ "$UQ_BE" == vllm && -z "${UQ_VLLM_API_BASE:-}" ]]; then
         UQ_N=${GPUS:-4}
-    elif [[ ",${UQ_METHOD:-verbalized_confidence}," =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer|saup), ]]; then
+    elif [[ ",${UQ_METHOD:-verbalized_confidence}," =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer|tracer_text|saup), ]]; then
         UQ_N=1
     else
         UQ_N=0

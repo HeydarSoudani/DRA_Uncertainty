@@ -1,9 +1,9 @@
-"""TRACER's evaluation, once per tracer run (``uq/tracer/``; group ``uncertainty``).
+"""TRACER's evaluation, once per tracer_text run (``uq/tracer_text/``; group ``uncertainty``).
 
     tuned.py   TracerEvaluator: DoG's TRACER grid chosen by Brier on each
                fold's training part, applied out of fold; QA datasets
 
-Its rows are named by ``TracerUQ.calibrated_scores`` (``uq/metrics.py``).
+Its rows are named by ``TracerTextUQ.calibrated_scores`` (``uq/metrics.py``).
 """
 
 from .tuned import TracerEvaluator, tracer_scores

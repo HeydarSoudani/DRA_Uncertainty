@@ -40,7 +40,7 @@ evaluation/
                        dog/              calibration.py  DogCalibrationEvaluator (uncertainty; QA, dog runs: nested CV)
                        sufficient_context/  selective.py SufficientContextEvaluator (uncertainty; QA, sufficient_context
                                          runs: CV logistic on label + confidence, and on confidence alone)
-                       tracer/           tuned.py   TracerEvaluator         (uncertainty; QA, tracer runs: DoG's grid by
+                       tracer/           tuned.py   TracerEvaluator         (uncertainty; QA, tracer_text runs: DoG's grid by
                                          Brier, out of fold)
                        rupa/             tuned.py   RupaEvaluator           (uncertainty; QA, rupa runs: RUPA's search by
                                          AUROC then AUPRC, out of fold)

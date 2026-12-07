@@ -76,7 +76,6 @@ logging.getLogger("asyncio.sslproto").setLevel(logging.CRITICAL)
 
 from indexing_corpus_dataset.shared.layout import BELIEF_SOURCES, DATASETS, GOLD_BELIEFS
 from uncertainty_quantification import UQ_METHODS, parse_methods
-from uncertainty_quantification.shared.step_u import DEFAULT_STEP_U, STEP_U_FUNCTIONS
 from utils.paths import OUTPUT_ROOT
 
 from utils.models import (
@@ -304,9 +303,8 @@ def parse_args():
     # ── Uncertainty quantification ─────────────────────────────────────────
     parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
     parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(UQ_MODEL_ROUTES), help="The LLM of the uq methods that call one, on --uq-backend (their runs uq/{method}/{model}_{backend}/, one per model and backend; src/utils/models.py UQ_MODEL_ROUTES): qwen3.6_27b (vllm: Qwen/Qwen3.6-27B-FP8; api: openrouter/qwen/qwen3.6-27b, fp8 hosts), qwen3.5_9b (vllm: Qwen/Qwen3.5-9B; api: openrouter/qwen/qwen3.5-9b, bf16 hosts), qwen3.5_4b and the trained belief models (vllm only). The belief model uses it for its three calls: belief init (banked under the LLM id), belief update and final score; every baseline uses it too. p_true reads token logprobs: from the local server on vllm; on api from the host pinned in src/utils/models.py LOGPROB_OPENROUTER_PROVIDER (qwen3.6_27b -> Reka; qwen3.5_9b has none).")
-    parser.add_argument("--uq-backend", type=str, default=DEFAULT_UQ_BACKEND, choices=list(UQ_BACKENDS), help="Where the uq model runs, the same requests on both: vllm (one server for the uq stage on the job's GPUs, a copy per GPU; beside the run's agent server and retriever for the sampling methods of a vllm run, which then need 2 or more GPUs; token logprobs from it) or api (OpenRouter, hosts pinned by the code; no GPU, except for the sampling methods' retriever and tracer's embedder). A model without the route stops.")
+    parser.add_argument("--uq-backend", type=str, default=DEFAULT_UQ_BACKEND, choices=list(UQ_BACKENDS), help="Where the uq model runs, the same requests on both: vllm (one server for the uq stage on the job's GPUs, a copy per GPU; beside the run's agent server and retriever for the sampling methods of a vllm run, which then need 2 or more GPUs; token logprobs from it) or api (OpenRouter, hosts pinned by the code; no GPU, except for the sampling methods' retriever, tracer's and tracer_text's embedder and saup's distance model). A model without the route stops.")
     parser.add_argument("--belief-source", type=str, default=GOLD_BELIEFS, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default gold.")
-    parser.add_argument("--step-u", type=str, default=DEFAULT_STEP_U, choices=list(STEP_U_FUNCTIONS), help="rupa and saup methods: their step uncertainty U_i per agent step, computed with --uq-model (src/uncertainty_quantification/shared/step_u STEP_U_FUNCTIONS, one folder per function): " + "; ".join(f"{name}: {cls.description}" for name, cls in STEP_U_FUNCTIONS.items()) + ". Recorded in each method's settings (the runs stay uq/rupa/{uq-model}/ and uq/saup/{uq-model}/; another function runs every query again); saup reads the U of rupa's files made with the same settings instead of calling again; the step-local functions' call also judges the step before's documents, which rupa reads as its observation uncertainty; for p_true_prefix the answer step's U comes from the p_true run when it has the call (p_true and rupa run first when asked together). Default " + DEFAULT_STEP_U + ".")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, each uq method's trajectories left without a file of its own. The evaluation still scores every finished query of the run (as with --query-ids-file).")
     parser.add_argument("--quiet", type=parse_bool, nargs="?", const=True, default=False, help="Print minimal logs (overrides verbose)")
@@ -369,10 +367,14 @@ if __name__ == "__main__":
 # ============================================================================
 # EXAMPLE USAGE
 # ============================================================================
-#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 1 --workers 1   # workers: YAML override
-#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki2 --limit 3 --agent-backend api --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 64 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki1 --limit 64 --quiet
 
-#   python experiments/inference/dra_inference.py --stage uq --dataset browsecomp_plus --limit 1
+#   Need LLM:   belief_model, p_true, verb_1s, hedging, dog, crg, sufficient_context (--uq-model; no GPU with --uq-backend api, GPUs for the uq model's server with --uq-backend vllm);
+#               self_consistency, reasoning_consistency, rrr_consistency, r2c        (rerun the agent: always a GPU for the retriever, + the agent's server on a vllm run: 2+ GPUs)
+#   No LLM:     verbalized_confidence, sp, perplexity, mte, self_certainty, rupa (CPU only);
+#               tracer, tracer_text (embedder), saup (RoBERTa distance model): 1 GPU
+#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset browsecomp_plus --limit 1
 #   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 47 --quiet # p_true verb_1s hedging dog crg sufficient_context
 
 #   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet

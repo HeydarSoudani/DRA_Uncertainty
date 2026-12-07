@@ -217,7 +217,9 @@ class ChatToolAgent(BasicAgent):
         room the context window leaves, at least :data:`MIN_CALL_TOKENS`: the
         estimate is above a trimmed history's size, so the call is sent even
         when it says the context is full); the reply's text, None when the
-        host says the context is full.  Any other error propagates."""
+        host says the context is full.  Any other error propagates.  A reply
+        without text, or a broken tool call, keeps no logprobs (the fallback
+        call that follows has its own)."""
         max_tokens = self._max_tokens_per_call
         room = self._context_room(messages)
         if room is not None:
@@ -235,6 +237,8 @@ class ChatToolAgent(BasicAgent):
             logger.warning("Force answer failed, the reply is a broken tool call: %r", text[:200])
             del self._logprob_calls[kept_logprobs:]
             return None
+        if not text:
+            del self._logprob_calls[kept_logprobs:]
         return text
 
     def _forced_answer(self, messages: List[Any], query: str, reasoning_path: List[Dict[str, Any]],
@@ -436,6 +440,7 @@ class ChatToolAgent(BasicAgent):
                 empty_replies += 1
                 logger.warning("Iteration %d: empty reply (finish=%s), retry %d/%d",
                                iteration, finish, empty_replies, MAX_EMPTY_REPLIES)
+                del self._logprob_calls[kept_logprobs:]
                 time.sleep(2 ** empty_replies)
                 continue
             empty_replies = 0

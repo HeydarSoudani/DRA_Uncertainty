@@ -1,1 +1,0 @@
-{label}: <the probability between 0.0 and 1.0 that the claim is true>

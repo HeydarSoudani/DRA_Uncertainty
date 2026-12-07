@@ -15,7 +15,7 @@
 #               --belief-source   (default below)
 #   shared:     --limit  --quiet
 #   The uq and eval stages need no GPU with --uq-backend api (except the sampling methods' retriever and
-#   tracer's embedder: 1 GPU): run them on a CPU node.
+#   tracer's and tracer_text's embedder, saup's distance model: 1 GPU): run them on a CPU node.
 #
 # Precedence (lowest -> highest):
 #   built-in fallback  <  this file  <  explicit CLI flag

@@ -8,7 +8,7 @@ the evaluation scores them.  A method is:
 
 * a :class:`UQMethod` subclass, registered by its ``name`` in
   ``uncertainty_quantification.UQ_METHODS``: its class attributes say what
-  it needs (an LLM, the documents' text, a GPU of the job for a model of
+  it needs (an LLM, the documents' text, the agent's token logprobs, a GPU of the job for a model of
   its own, the tasks it applies to), the
   schema of its files and which fields of its final line are scores
   (:class:`Score`); an instance is built per stage from a
@@ -43,7 +43,8 @@ class Score:
     Attributes:
         label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} Brier``, ``{label} ECE``).
         column:      Its per-query column (``per_query.csv``, prefixed with the run).
-        field:       The final line's field holding it, in [0, 1].
+        field:       The final line's field holding it, in [0, 1] (see
+                     ``probability``).
         headline:    The method's main score: the queries scored are those
                      with it (one per method).
         requires:    A final-line field that must be set for the score to
@@ -53,6 +54,10 @@ class Score:
                      ``{label}: missing`` row); None: such a query is left out.
         label_field: A final-line field copied to the per-query column
                      ``{column}_label`` (e.g. the WEP of the score); None: none.
+        probability: The value is a probability of a correct answer, in
+                     [0, 1]: scored by AUROC, Brier and ECE; False: a
+                     confidence on another scale (higher = more likely
+                     correct, e.g. a log-probability), scored by AUROC only.
     """
     label: str
     column: str
@@ -61,6 +66,7 @@ class Score:
     requires: Optional[str] = None
     missing: Optional[float] = None
     label_field: Optional[str] = None
+    probability: bool = True
 
 
 @dataclass
@@ -153,6 +159,10 @@ class UQMethod(ABC):
     #: It runs the run's agent again: on a ``vllm`` run, the agent's server
     #: gets GPUs of its own, apart from the uq model's.
     runs_agent: ClassVar[bool] = False
+    #: It reads the agent's token logprobs (``logprobs/{qid}.npz``, an agent
+    #: on vLLM; ``shared.agent_logprobs``): a run without them stops the
+    #: stage before any query runs (``pipeline.run_plan``).
+    needs_logprobs: ClassVar[bool] = False
     #: The schema of its files; a file of another schema is run again.
     schema_version: ClassVar[int] = 1
     #: The oldest schema the evaluation still reads.
@@ -167,9 +177,6 @@ class UQMethod(ABC):
     #: The final-line field compared with a report's nugget coverage (report
     #: datasets); None: not scored on reports.
     report_field: ClassVar[Optional[str]] = None
-    #: The methods whose saved files it reuses (e.g. rupa's U in saup): when
-    #: they are asked for in the same uq stage, they run first.
-    reuses: ClassVar[Tuple[str, ...]] = ()
 
     def __init__(self, ctx: UQContext) -> None:
         self.ctx = ctx

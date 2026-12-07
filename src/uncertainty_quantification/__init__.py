@@ -12,8 +12,10 @@ Layout:
                   their base class, input and LLM client; ``shared.tool_steps``:
                   the trajectory as DoG's code records it; ``shared.resampling``:
                   the sampling methods' new runs of the agent and their agreement;
-                  ``shared.agent_steps`` and ``shared.step_u``: the propagation
-                  methods' agent steps and step uncertainty U_i)
+                  ``shared.agent_steps``, ``shared.agent_logprobs`` and
+                  ``shared.token_measures``: the agent steps, the agent's token
+                  logprobs per step and the measures on them, of the white-box
+                  and propagation methods)
     methods/      one package per method:
         belief_model/   the belief model (a belief state over the query's
                         beliefs, updated per search iteration, and a final score)
@@ -34,19 +36,23 @@ Layout:
         sufficient_context/  an autorater's label of whether the retrieved
                         documents suffice (Joren et al. 2025); combined with
                         the agent's confidence in the evaluation
-        tracer/         TRACER text-only: embedding-based repetition and
-                        coherence per step, top-k + max risk (ported from
-                        sinatayebati/agent-tracer; tuned out of fold in the
-                        evaluation, as DoG App. K.4 tunes it)
+        tracer/         TRACER: embedding-based repetition and coherence per
+                        step, top-k + max risk (ported from
+                        sinatayebati/agent-tracer), as ``tracer`` (the
+                        original, with the agent's token uncertainty U_i of
+                        Eq. 7) and ``tracer_text`` (text-only, U = 0, tuned
+                        out of fold in the evaluation, as DoG App. K.4)
         rupa/           RUPA: relational uncertainty propagation of the step
                         uncertainty U_i over the trajectory (ported from
-                        icip-cas/RUPA; U_i from the U function ``--step-u``,
-                        ``shared/step_u/``, one folder per function; tuned
-                        out of fold in the evaluation)
-        saup/           SAUP-P and SAUP-D: weighted RMS of the same U_i with
-                        position or RoBERTa SQuAD v2 distance weights, and the
-                        uniform RMS (from the paper's text; RUPA's saved U
-                        reused)
+                        icip-cas/RUPA; U_i the mean -logprob of the agent's
+                        step tokens; tuned out of fold in the evaluation)
+        saup/           SAUP-P and SAUP-D: weighted RMS of the same U_i (its
+                        Eq. 3) with position or RoBERTa SQuAD v2 distance
+                        weights, and the uniform RMS (from the paper's text)
+        white_box/      SP, perplexity, mean token entropy and self-certainty
+                        of the agent's tokens per step, last/mean/max over the
+                        trajectory (arXiv 2611.35777 App. B.1; ``sp``,
+                        ``perplexity``, ``mte``, ``self_certainty``)
         self_consistency/     the sampling-based methods (ported from R2C's
         reasoning_consistency/  code, HeydarSoudani/R2C): N new runs of the
         rrr_consistency/      run's agent from the question, from a random
@@ -75,14 +81,18 @@ from .methods.saup.method import SaupUQ
 from .methods.rrr_consistency.method import RrrConsistencyUQ
 from .methods.self_consistency.method import SelfConsistencyUQ
 from .methods.sufficient_context.method import SufficientContextUQ
-from .methods.tracer.method import TracerUQ
+from .methods.tracer.method import TracerTextUQ, TracerUQ
 from .methods.verb_1s.method import Verb1SUQ
 from .methods.verbalized_confidence.method import VerbalizedConfidenceUQ
+from .methods.white_box.method import (MeanTokenEntropyUQ, PerplexityUQ, SelfCertaintyUQ,
+                                      SequenceProbabilityUQ)
 
 #: Every method, by its ``--uq-method`` name.
 UQ_METHODS: Dict[str, Type[UQMethod]] = {cls.name: cls for cls in (BeliefModelUQ, VerbalizedConfidenceUQ, PTrueUQ, Verb1SUQ, HedgingUQ,
+                                                                   SequenceProbabilityUQ, PerplexityUQ,
+                                                                   MeanTokenEntropyUQ, SelfCertaintyUQ,
                                                                    DogUQ, CrgUQ, SufficientContextUQ, TracerUQ,
-                                                                   RupaUQ, SaupUQ,
+                                                                   TracerTextUQ, RupaUQ, SaupUQ,
                                                                    SelfConsistencyUQ, ReasoningConsistencyUQ,
                                                                    RrrConsistencyUQ, R2CUQ)}
 

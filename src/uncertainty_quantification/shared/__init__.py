@@ -6,9 +6,10 @@ the post-hoc baselines read: the trajectory as DoG's code records it
 method class, input and LLM client (``baseline``) and their prompt files
 (``prompts``); what the sampling methods share: new runs of the run's agent
 (``resampling``) and the agreement of their answers (``answer_equivalence``);
-what the propagation methods (``rupa``, ``saup``) share: the agent steps
-(``agent_steps``) and the step uncertainty U_i per step (``step_u``, one
-folder per U function)."""
+what the white-box and propagation methods (``white_box``, ``rupa``,
+``saup``, ``tracer``) share: the agent steps (``agent_steps``), the agent's
+token logprobs per step (``agent_logprobs``) and the measures on them
+(``token_measures``)."""
 
 from .agent_answer import answer_candidates, committed_answer
 from .agent_turn import (FINAL_ANSWER_HEADER, agent_turn_text, answer_reasoning, answer_turn, full_answer_reasoning,

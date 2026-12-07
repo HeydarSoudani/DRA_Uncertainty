@@ -3,8 +3,7 @@
 The generate stage runs the agent and saves each query's trajectory
 (``trajectory/{qid}.jsonl``) and generation (``generation/{qid}.md``); no
 uncertainty method is part of that run, and none changes what the agent
-does.  This stage runs each method of ``--uq-method`` (in order, a method
-after the ones whose files it reuses: ``method_order``) over the
+does.  This stage runs each method of ``--uq-method`` (in order) over the
 finished queries: it reads each query's saved run back
 (``uncertainty_quantification.shared.read_saved_query``: per search
 iteration its queries, the documents it showed and the agent's turn, then
@@ -102,7 +101,7 @@ class MethodWork:
 
 
 def run_uq(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
-    """Run every method of ``kwargs["uq_methods"]`` (``method_order``) over the
+    """Run every method of ``kwargs["uq_methods"]`` (in order) over the
     run's finished trajectories without a file of their own; the other uq
     runs of the run directory are left as they are.  A method that does not
     apply to the dataset's task is skipped.
@@ -125,7 +124,7 @@ def run_uq(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
         _note_running_server(uq_model)
     finished = scan_queries(run_dir)[0]
     works = []
-    for name in method_order(kwargs["uq_methods"]):
+    for name in kwargs["uq_methods"]:
         cls = method_class(name)
         if task not in cls.tasks:
             print(f"\n[UQ] {name}: not for {task} datasets ({plan.dataset}); skipped")
@@ -246,28 +245,6 @@ def _record_settings(run_dir: Path, work: MethodWork) -> None:
         # never leaves old files under the new settings.
         shutil.rmtree(uq_dir(run_dir, work.run), ignore_errors=True)
     set_uq_config(run_dir, work.run, work.section)
-
-
-def method_order(names: List[str]) -> List[str]:
-    """*names* in the order they run: as given, but a method after the ones
-    of *names* it reuses (``UQMethod.reuses``), said when that moves one."""
-    from uncertainty_quantification import method_class
-
-    order: List[str] = []
-
-    def place(name: str) -> None:
-        if name in order:
-            return
-        for first in method_class(name).reuses:
-            if first in names:
-                place(first)
-        order.append(name)
-
-    for name in names:
-        place(name)
-    if order != list(names):
-        print(f"[UQ] Methods run as {', '.join(order)}: a method after the ones whose files it reuses")
-    return order
 
 
 def uq_run_names(kwargs: dict) -> List[str]:

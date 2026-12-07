@@ -23,8 +23,8 @@ here, a method's own diagnostics in its directory.
                    regression on the sufficiency label and the agent's
                    verbalized confidence, and on the confidence alone;
                    QA                                        group ``uncertainty``
-    tracer/        TracerEvaluator: DoG's TRACER grid chosen by Brier out
-                   of fold; QA                               group ``uncertainty``
+    tracer/        TracerEvaluator: DoG's text-only TRACER grid chosen by
+                   Brier out of fold (tracer_text); QA                               group ``uncertainty``
     rupa/          RupaEvaluator: the configuration of RUPA's search chosen
                    by AUROC (then AUPRC) out of fold; QA     group ``uncertainty``
 

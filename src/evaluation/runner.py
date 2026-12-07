@@ -59,7 +59,7 @@ EVALUATORS = (
     ReportUncertaintyEvaluator,   # uncertainty (reports, reads ctx.report), every method
     DogCalibrationEvaluator,      # uncertainty (QA, reads ctx.accuracy), dog: nested CV
     SufficientContextEvaluator,   # uncertainty (QA, reads ctx.accuracy), sufficient_context: CV logistic
-    TracerEvaluator,              # uncertainty (QA, reads ctx.accuracy), tracer: DoG grid, out of fold
+    TracerEvaluator,              # uncertainty (QA, reads ctx.accuracy), tracer_text: DoG grid, out of fold
     RupaEvaluator,                # uncertainty (QA, reads ctx.accuracy), rupa: RUPA's search, out of fold
     CostEvaluator,                # cost, every method recording tokens
     EvidenceUptakeEvaluator,      # belief (QA), belief_model

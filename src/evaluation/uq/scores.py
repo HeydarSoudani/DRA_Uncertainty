@@ -7,7 +7,8 @@ of the final answer (the accuracy verdicts, ``eval/generation/accuracy.jsonl``;
 a judge error leaves the query out).  The scores are those the run's method
 declares (``UQMethod.scores``, :class:`uncertainty_quantification.Score`),
 each read from the field it names in the query's final line
-(``uq/{run}/{qid}.jsonl``), in [0, 1]:
+(``uq/{run}/{qid}.jsonl``), in [0, 1] (a score with ``probability`` False:
+any scale, higher = more likely correct; AUROC only):
 
 * ``headline``: the method's main score; the queries measured are the judged
   ones with it;
@@ -31,7 +32,7 @@ judged queries the score is not measured on: no final line, no value, or
 no headline score; only when there is one, so a parse failure of the
 method shows), ``{label} AUROC`` (bootstrap CI over queries), ``{label}
 Brier`` and ``{label} ECE`` (10 equal-width bins; bootstrap CI over
-queries).  Per query: each score's column (the raw value, blank when
+queries; not for a score with ``probability`` False).  Per query: each score's column (the raw value, blank when
 missing) and its ``_label`` column when it has one.  No LLM call.
 """
 
@@ -102,6 +103,8 @@ def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: L
             res.add(m.GROUP, m.left_out_row(s.label), len(judged) - len(scored), n=len(judged))
         res.add(m.GROUP, m.auroc_row(s.label), stat(auroc, s.column)(scored),
                 *bootstrap_ci(scored, stat(auroc, s.column)), len(scored))
+        if not s.probability:       # a confidence on another scale: a ranking only
+            continue
         res.add(m.GROUP, m.brier_row(s.label), stat(brier, s.column)(scored), n=len(scored))
         res.add(m.GROUP, m.ece_row(s.label), stat(ece, s.column)(scored),
                 *bootstrap_ci(scored, stat(ece, s.column)), len(scored))

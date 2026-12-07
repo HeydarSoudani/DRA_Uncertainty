@@ -22,6 +22,6 @@ transformers 4 `QuestionAnsweringPipeline` (Apache License 2.0), dropped in tran
 model is `deepset/roberta-base-squad2` (CC-BY-4.0).
 
 What the paper leaves out and is chosen here (stated in `method.py`): SAUP-P's weights, the
-"extra logical term", Dis's checkpoint and score, the argument order of D_a, the confidence maps,
-and the step uncertainty U_i (RUPA's, `shared/step_u/`: a judge LLM's step-local P(True) or stated
-probability, in place of token log-likelihoods).
+"extra logical term", Dis's checkpoint and score, the argument order of D_a and the confidence
+map. The step uncertainty U_i is the paper's Eq. 3 (the mean -logprob of the step's generated
+tokens, from the agent's saved logprobs: `shared/agent_logprobs.py`, `shared/token_measures.py`).

@@ -1,5 +1,7 @@
 """TRACER's tuned score: DoG's text-only TRACER grid (App. K.4) chosen by
-Brier on correctness labels, out of fold, per uq run (``uq/tracer/``; QA).
+Brier on correctness labels, out of fold, per uq run (``uq/tracer_text/``;
+QA; the original TRACER, ``uq/tracer/``, is scored at its default
+configuration only, as the paper).
 
 DoG tunes TRACER's α, β, top-k percentile, ensemble weight w and a polarity
 bit (``c = 1 - clip(score)`` or ``c = clip(score)``) over 63,778
@@ -22,9 +24,9 @@ the query out), in the accuracy records' order; fewer than
 ``cv.MIN_PER_CLASS`` correct or wrong: no score (logged).
 
 Rows (``uncertainty`` group, ``uq_scores``), for the score of
-``TracerUQ.calibrated_scores`` (``TRACER (tuned, CV)``): ``{label} AUROC``,
-``{label} Brier``, ``{label} ECE`` and ``{label}: left out``; per query its column
-(``tracer_cv``).  No LLM call.
+``TracerTextUQ.calibrated_scores`` (``TRACER text-only (tuned, CV)``):
+``{label} AUROC``, ``{label} Brier``, ``{label} ECE`` and ``{label}: left
+out``; per query its column (``tracer_text_cv``).  No LLM call.
 """
 
 from typing import Any, Dict, List, Optional, Sequence
@@ -71,8 +73,8 @@ def tuned_scores(queries: List[Dict[str, List[Optional[float]]]], y: List[int]) 
 
 def tracer_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
                   scores: Sequence[Any]) -> GroupResult:
-    """The tuned rows of a tracer run for *scores*
-    (``TracerUQ.calibrated_scores``); empty when no query has signals or a
+    """The tuned rows of a tracer_text run for *scores*
+    (``TracerTextUQ.calibrated_scores``); empty when no query has signals or a
     class has too few rows."""
     pairs = paired_rows(finals, accuracy_per_query, lambda final: final.get("da") is not None)
     if not pairs or not scores:
@@ -87,11 +89,11 @@ def tracer_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_quer
 
 
 class TracerEvaluator:
-    """:func:`tracer_scores` of each tracer run; QA datasets whose answers are scored."""
+    """:func:`tracer_scores` of each tracer_text run; QA datasets whose answers are scored."""
 
     name = "tracer"
     scope = UQ_RUN
-    methods = ("tracer",)
+    methods = ("tracer_text",)
     provides = None
 
     @classmethod

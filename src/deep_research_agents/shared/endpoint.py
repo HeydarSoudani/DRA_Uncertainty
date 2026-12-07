@@ -185,7 +185,10 @@ def _token_id(token: str) -> int:
 
 
 def _finite(value: Optional[float]) -> float:
-    """*value*, -inf for a missing or NaN one."""
-    if value is None or (isinstance(value, float) and math.isnan(value)):
+    """*value*, -inf for a missing or NaN one and for vLLM's stand-in of a
+    masked token (``utils.run_files.logprobs.MASKED_LOGPROB``)."""
+    from utils.run_files.logprobs import MASKED_LOGPROB
+
+    if value is None or (isinstance(value, float) and math.isnan(value)) or value <= MASKED_LOGPROB:
         return -math.inf
     return float(value)

@@ -13,11 +13,10 @@ Weights (one per step, i from 1):
 * distance (SAUP-D, Algorithm 1's plain distance): W_i = D_a,i + D_o,i;
 * uniform (the paper's RMS row of its simple propagation, Table 3): W_i = 1.
 
-Confidence, in [0, 1], higher = more likely correct: 1 - U_agent for the
-position and uniform weights (U_i and W_i in [0, 1], so U_agent is too);
-1 / (1 + U_agent) for the distance weights (a distance is in [1, inf), so
-U_agent has no upper bound; RUPA's map of its τ).  Both are decreasing in
-U_agent: the ranking (AUROC) is U_agent's.
+Confidence, in (0, 1], higher = more likely correct: 1 / (1 + U_agent)
+for every weighting (U_i, the mean -logprob of a step's tokens, has no
+upper bound; a distance is in [1, inf); RUPA's map of its τ).  Decreasing
+in U_agent: the ranking (AUROC) is U_agent's.
 """
 
 import math
@@ -34,11 +33,6 @@ def position_weights(n: int) -> List[float]:
     return [i / n for i in range(1, n + 1)]
 
 
-def bounded_confidence(u_agent: float) -> float:
-    """1 - U_agent, for U_agent in [0, 1]."""
-    return 1.0 - u_agent
-
-
-def unbounded_confidence(u_agent: float) -> float:
+def confidence(u_agent: float) -> float:
     """1 / (1 + U_agent), for U_agent in [0, inf)."""
     return 1.0 / (1.0 + u_agent)

@@ -223,8 +223,6 @@ def assemble_pipeline_kwargs(args, llm_client_factory, workers: int, verbose: bo
     pipeline_kwargs["uq_workers"] = args.workers
     pipeline_kwargs["max_beliefs"] = args.max_beliefs
     pipeline_kwargs["belief_source"] = args.belief_source
-    # The rupa and saup methods' step uncertainty U function (--step-u; absent from callers without it).
-    pipeline_kwargs["step_u"] = getattr(args, "step_u", None)
 
     pipeline_kwargs["workers"] = workers
     pipeline_kwargs["agent_model_cli"] = args.agent_model_cli

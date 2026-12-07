@@ -65,7 +65,8 @@ def _scores(rows: List[Row]) -> List[str]:
 
 
 def run_log_line(rows: List[Row]) -> Optional[str]:
-    """A uq run's line: each score's AUROC, Brier and ECE (QA; with its missing
+    """A uq run's line: each score's AUROC, Brier and ECE (Brier and ECE when
+    it has them; QA; with its missing
     and left-out counts when it has them), or s_T against nugget coverage
     (reports); None without either."""
     labels = _scores(rows)
@@ -74,9 +75,10 @@ def run_log_line(rows: List[Row]) -> Optional[str]:
         for label in labels:
             missing = next((r for r in rows if r.group == GROUP and r.metric.startswith(f"{label}: missing")), None)
             left_out = get(rows, GROUP, left_out_row(label))
-            parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}"
-                         f" Brier {val(rows, GROUP, brier_row(label))}"
-                         f" ECE {ci(rows, GROUP, ece_row(label))}"
+            # A ranking-only score (``Score.probability`` False) has no Brier/ECE row.
+            calibration = (f" Brier {val(rows, GROUP, brier_row(label))} ECE {ci(rows, GROUP, ece_row(label))}"
+                           if get(rows, GROUP, brier_row(label)) else "")
+            parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}{calibration}"
                          f" (n {n(rows, GROUP, auroc_row(label))}"
                          + (f", missing {val(rows, GROUP, missing.metric)}" if missing else "")
                          + (f", left out {val(rows, GROUP, left_out_row(label))}" if left_out else "") + ")")

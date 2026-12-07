@@ -16,6 +16,11 @@ call).  The arrays of a query's calls are saved together, in call order:
 An API run (or one with logprobs off) has no such file.  Written before the
 trajectory's meta line (``utils.run_files.save_query_outputs``), so a
 finished query has its file.
+
+vLLM writes a masked token's logprob (``-inf``: a token the tool grammar or
+the chat format rules out) as :data:`MASKED_LOGPROB`, JSON having no
+``-inf``; it is saved and read back as ``-inf`` (:func:`unmask`; files saved
+before hold it as -10000 in float16, read back as ``-inf`` too).
 """
 
 import os
@@ -26,6 +31,14 @@ from typing import Any, Dict, List, Sequence, Union
 import numpy as np
 
 LOGPROBS_DIR = "logprobs"
+#: vLLM's stand-in for a ``-inf`` logprob; this value or below is masked.
+MASKED_LOGPROB = -9999.0
+
+
+def unmask(values: np.ndarray) -> np.ndarray:
+    """*values* as float64, every :data:`MASKED_LOGPROB` (or below) as ``-inf``."""
+    values = np.asarray(values, dtype=np.float64)
+    return np.where(values <= MASKED_LOGPROB, -np.inf, values)
 
 
 def logprobs_path(run_dir: Union[str, Path], query_id: str) -> Path:
@@ -75,12 +88,14 @@ def read_logprobs(run_dir: Union[str, Path], query_id: str) -> Dict[str, np.ndar
 
 def split_calls(arrays: Dict[str, np.ndarray]) -> List[Dict[str, Any]]:
     """The arrays of :func:`read_logprobs` cut per call: one dict per call
-    with its ``kind``, ``iteration`` and its rows of the token arrays."""
+    with its ``kind``, ``iteration`` and its rows of the token arrays (the
+    logprobs as float64, masked ones ``-inf``: :func:`unmask`)."""
     offsets = arrays["call_offsets"]
+    logprobs, top = unmask(arrays["logprobs"]), unmask(arrays["top_logprobs"])
     return [{
         "kind": str(arrays["call_kind"][c]),
         "iteration": int(arrays["call_iteration"][c]),
         "token_ids": arrays["token_ids"][offsets[c]:offsets[c + 1]],
-        "logprobs": arrays["logprobs"][offsets[c]:offsets[c + 1]],
-        "top_logprobs": arrays["top_logprobs"][offsets[c]:offsets[c + 1]],
+        "logprobs": logprobs[offsets[c]:offsets[c + 1]],
+        "top_logprobs": top[offsets[c]:offsets[c + 1]],
     } for c in range(len(offsets) - 1)]

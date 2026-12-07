@@ -32,7 +32,9 @@ Per agent message, in order:
   calls);
 * Do_agent (tool-calling messages only) = the semantic distance between the
   message's text and its observations joined by " | ".
-U_i = 0: no log-probabilities.
+U_i: the agent's token uncertainty of the step (``tracer``, TRACER's Eq. 7,
+``shared.token_measures.tracer_u``), or 0 (``tracer_text``, DoG App. K.4:
+no log-probabilities).
 
 Aggregate (``calculate_tracer_score``, MAX variant):
 ``risk_i = max(U_i, α·Da_i, β·Do_agent_i, γ·Do_user_i)``;
@@ -125,12 +127,15 @@ def step_signals(messages: List[AgentMessage], embed: Embed) -> List[Dict[str, A
     return steps
 
 
-def tracer_score(da: Sequence[Optional[float]], do_agent: Sequence[Optional[float]], config: TracerConfig) -> float:
-    """``calculate_tracer_score`` with U_i = 0 and no user steps."""
+def tracer_score(da: Sequence[Optional[float]], do_agent: Sequence[Optional[float]], config: TracerConfig,
+                 u: Optional[Sequence[float]] = None) -> float:
+    """``calculate_tracer_score`` with no user steps; *u*: U_i per step
+    (None: U_i = 0, the text-only variant)."""
     if not da:
         return 0.0
-    risks = [max(0.0, config.alpha * (a or 0.0), config.beta * (d or 0.0), config.gamma * 0.0)
-             for a, d in zip(da, do_agent)]
+    us = u if u is not None else [0.0] * len(da)
+    risks = [max(ui, config.alpha * (a or 0.0), config.beta * (d or 0.0), config.gamma * 0.0)
+             for ui, a, d in zip(us, da, do_agent)]
     if config.top_k_percentile >= 1.0:
         top = risks
     else:

@@ -28,7 +28,7 @@ AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS H100s (default 4
 AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm and oss_120b want 2 or more
 AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 H100 (the retriever's) and its 16 CPUs
 STAGE=uq scripts/run_dra_inference.sh                    # no GPU (rome): UQ_BACKEND=api, UQ_METHOD=verbalized_confidence
-STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: a sampling method, tracer or saup on the API
+STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: a sampling method, tracer, tracer_text or saup on the API
 STAGE=uq UQ_BACKEND=vllm scripts/run_dra_inference.sh    # GPUS H100s (default 4): the uq model's server
 STAGE=eval scripts/run_dra_inference.sh                  # no GPU (rome)
 ```
@@ -54,7 +54,6 @@ python experiments/inference/dra_inference.py \
 | `--uq-model` | the LLM of the methods that call one, one of `UQ_MODEL_ROUTES` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default), the trained belief models; see [uq model backends](#uq-model-backends-vllm-and-api) |
 | `--uq-backend` | `api` (default) or `vllm`: where the uq model runs, OpenRouter or one vLLM server for the uq stage on the job's GPUs; the same requests on both; see [uq model backends](#uq-model-backends-vllm-and-api) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
-| `--step-u` | the step uncertainty U_i of the `rupa` and `saup` methods, computed with `--uq-model` (`STEP_U_FUNCTIONS`, `src/uncertainty_quantification/shared/step_u/`, one folder per function), one judge call per agent step: `p_true_local` (default; 1 - P(True) that step i is a correct and useful step, the judge reading the question, the step before with its documents and step i without its documents, no final answer, so the prompt does not grow), `verbal_local` (the same window and claims, the probability stated by the judge), `p_true_prefix` (ablation: 1 - P(True) of the final answer given the trajectory up to the step, the `p_true` prompt; the prompt grows with the step). The step-local call also judges whether the step before's documents hold what its searches asked for: `rupa` reads that as the step's observation uncertainty (in place of its keyword check). Recorded in each method's settings: another function runs every query again. `saup` reads the U of a query's `rupa` file made with the same settings; for `p_true_prefix` the answer step's U is read from the `p_true` run when it has that call with the same settings (the stage runs `p_true`, then `rupa`, before the methods reusing them, when asked together) |
 | `--agent-backend` | `vllm` (default) or `api`: where `oss_20b`, `oss_120b` and `glm` run, the local vLLM server or OpenRouter (`OPENROUTER_API_KEY`); see [Agent backends](#agent-backends-vllm-and-api). Part of the run folder's name (`{agent}_{backend}_{model}`): the uq and eval stages of an API run need `--agent-backend api` too. `api` on an agent without an OpenRouter route stops; other agents run where they run |
 | `--limit N` | each stage runs at most N queries |
 | `--quiet` | minimal logs |
@@ -105,7 +104,8 @@ differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_researc
   retries a timeout, a lost connection, a rate limit or a server error twice before the agent sees it. The
   sampling uq methods' agents use the default 300 s (`run_config.json` does not record the setting).
 - `vllm` also returns the logprobs of every generated token, reasoning included, with the 20 most likely tokens'
-  (`AGENT_TOP_LOGPROBS`), saved per query in `logprobs/{qid}.npz` (`src/utils/run_files/logprobs.py`);
+  (`AGENT_TOP_LOGPROBS`), saved per query in `logprobs/{qid}.npz` (`src/utils/run_files/logprobs.py`;
+  vLLM's -9999 for a masked token, e.g. under the tool grammar, is saved and read as -inf);
   `build_agent(logprobs=False)` asks for none and writes no file (the sampling uq methods). The gpt-oss
   prompt states a date (`VLLM_SYSTEM_START_DATE`): the run's first day, kept on resume (`agent.prompt_date`).
 - An agent without an OpenRouter route stops with `--agent-backend api` (no silent switch to vLLM).
@@ -317,7 +317,7 @@ runs the method again; a server this run did not start is recorded as `{"reused"
 with a context-window error and no score, as on OpenRouter.
 
 GPUs (`plan_uq_gpus` in `src/pipeline/resources.py`). `api`: none, except for what a method loads itself (the sampling
-methods' retriever, tracer's embedder, saup's distance model: 1 GPU). `vllm`: one server (the uq port, see
+methods' retriever, tracer's and tracer_text's embedder, saup's distance model: 1 GPU). `vllm`: one server (the uq port, see
 [Ports](#vllm-server-ports)), laid out only for the methods with queries to run: started before the first of them,
 stopped after the last, so `--stage all` starts it once the generate stage released its GPUs; one copy per GPU (TP
 group) of the job. On a `vllm` run the sampling methods run after the other methods, under a second server of one
@@ -326,7 +326,7 @@ copy beside the run's agent server:
 | methods | layout |
 |---|---|
 | no method loading a model itself | the uq model on every GPU |
-| a sampling method on an `api` run, tracer or saup | the uq model on every GPU, each copy keeping free the largest memory a method of the group loads itself (a sampling method: the retriever's encoder and in-process rerankers, e.g. 20 GB for qwen3_emb_8b; tracer's embedder 12 GB; saup's distance model 2 GB); those models on the last GPU |
+| a sampling method on an `api` run, tracer, tracer_text or saup | the uq model on every GPU, each copy keeping free the largest memory a method of the group loads itself (a sampling method: the retriever's encoder and in-process rerankers, e.g. 20 GB for qwen3_emb_8b; tracer's and tracer_text's embedder 12 GB; saup's distance model 2 GB); those models on the last GPU |
 | a sampling method on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
 
 `scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_BACKEND`, `UQ_METHOD`, `GPUS`). Weights
@@ -346,8 +346,11 @@ answer is correct. Adding a method is a new package with its `method.py`, listed
 |---|---|---|---|---|
 | `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/{qid}.jsonl` |
 | `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}_{backend}/{qid}.jsonl`, `.md` |
-| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) of the U function `--step-u`, propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation | `--uq-model` | QA | `uq/rupa/{model}_{backend}/{qid}.jsonl` |
-| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (read from the `rupa` files when made with the same `--step-u` settings, else computed) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; needs a GPU), and the uniform RMS | `--uq-model` | QA | `uq/saup/{model}_{backend}/{qid}.jsonl` |
+| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) = the mean -logprob of the agent's tokens at the step (as RUPA's code), propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation (AUROC only: the confidence 1/(1+τ) is a ranking); needs the agent's logprobs (a `vllm` agent run) | none | QA | `uq/rupa/{qid}.jsonl` |
+| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; needs a GPU), and the uniform RMS; confidence 1/(1+U_agent), AUROC only; needs the agent's logprobs | none | QA | `uq/saup/{qid}.jsonl` |
+| `tracer` | TRACER (ported from sinatayebati/agent-tracer): per step max(U_i, Da, Do_agent), U_i TRACER's Eq. 7 (the mean -logprob of the step's content tokens), Da/Do from Qwen3-Embedding-4B (needs a GPU); default configuration, confidence = -risk (AUROC only); needs the agent's logprobs | none | QA | `uq/tracer/{qid}.jsonl` |
+| `tracer_text` | TRACER text-only as DoG App. K.4 (U = 0): default configuration, and DoG's grid picked by Brier out of fold in the evaluation (needs a GPU) | none | QA | `uq/tracer_text/{qid}.jsonl` |
+| `sp`, `perplexity`, `mte`, `self_certainty` | white-box baselines (arXiv 2611.35777 App. B.1) on the agent's tokens per step: sequence probability, perplexity, mean token entropy (top-20 renormalized), self-certainty (raw top-20); the last step (headline), mean and max over the trajectory; confidence -u, AUROC only; need the agent's logprobs | none | QA | `uq/{method}/{qid}.jsonl` |
 
 A method not for the dataset's task (`verbalized_confidence` on a report dataset) is skipped by the uq stage.
 
@@ -635,7 +638,7 @@ columns of `per_query.csv` prefixed `{run}/` and their section (update issues) t
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
 | trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached | all |
-| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], Brier, `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER (tuned, CV); RUPA (tuned, CV) | QA |
+| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], Brier and ECE (not for a ranking-only score: `tracer`, `rupa`, `saup` and the white-box methods), `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `tracer_text`: TRACER text-only (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `sp`, `perplexity`, `mte`, `self_certainty`: SP, Perplexity, MTE, Self-certainty, each (last), (mean), (max); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER text-only (tuned, CV); RUPA (tuned, CV) | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
 | cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM | all |
 | belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |
