@@ -183,7 +183,7 @@ def run_environment(agent_model: str, llm_model: str, backend: str) -> Dict[str,
             server = {"model": spec.model, "max_model_len": spec.max_model_len, "max_num_seqs": spec.max_num_seqs,
                       "enable_prefix_caching": spec.enable_prefix_caching, "enforce_eager": spec.enforce_eager,
                       "dtype": spec.dtype, "tool_parser": spec.tool_parser,
-                      "reasoning_parser": spec.reasoning_parser}
+                      "reasoning_parser": spec.reasoning_parser, "tool_strict_level": spec.tool_strict_level}
             revision = weights_revision(spec.model)
     return {"packages": {name: _package_version(name) for name in names},
             "agent_server": server, "weights_revision": revision}

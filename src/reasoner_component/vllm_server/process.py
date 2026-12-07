@@ -391,6 +391,8 @@ def server_command(spec: ServerSpec, tp_size: int, dp_size: int = 1) -> List[str
             cmd += ["--max-lora-rank", str(spec.max_lora_rank)]
     if spec.tool_parser:
         cmd += ["--enable-auto-tool-choice", "--tool-call-parser", spec.tool_parser]
+        if spec.tool_strict_level:
+            cmd += ["--tool-strict-level", spec.tool_strict_level]
     if spec.reasoning_parser:
         cmd += ["--reasoning-parser", spec.reasoning_parser]
     cmd += spec.extra_args

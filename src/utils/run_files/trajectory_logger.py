@@ -47,6 +47,9 @@ AGENT_META_KEYS: Tuple[str, ...] = (
     "token_usage", "citation_to_doc_id",
     # The OpenRouter hosts of the query's calls ({host: calls}; API runs).
     "served_by",
+    # The query's replies whose text was a broken tool call, sampled again
+    # (ChatToolAgent; written when any).
+    "malformed_replies",
 )
 
 _BACKTICK_RUN = re.compile(r"`+")

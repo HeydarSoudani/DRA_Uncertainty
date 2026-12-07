@@ -107,6 +107,7 @@ class ServerSpec:
     dtype: Optional[str] = None
     tool_parser: Optional[str] = None           # --enable-auto-tool-choice --tool-call-parser
     reasoning_parser: Optional[str] = None      # --reasoning-parser: the reply's reasoning apart from its text
+    tool_strict_level: Optional[str] = None     # --tool-strict-level: auto | function | parameter (None: the parser's default)
     lora: Optional[Tuple[str, str]] = None      # (alias, adapter): --lora-modules alias=adapter
     max_lora_rank: Optional[int] = None
     extra_args: Tuple[str, ...] = ()
@@ -184,14 +185,27 @@ AGENT_MAX_NUM_SEQS = 64
 # needs a reasoning parser: without one vLLM returns its thinking inside the
 # text ("...</think>"), where OpenRouter returns it apart (checked 2026-12-05);
 # gpt-oss's reasoning is split by vLLM's Harmony path itself.
+#
+# gpt-oss runs with --tool-strict-level parameter: every tool call is
+# generated under a grammar (vLLM's Harmony structural tag), its header
+# well formed, its tool one of the request's and its arguments the tool's
+# schema.  Without it (the openai parser's default level is auto) gpt-oss
+# at temperature 1.0 wrote broken call headers (no <|message|>, calls to
+# its trained browser tool "open", calls in the analysis channel), and
+# vLLM 0.34 returns those as the reply's text: 8 of 14 browsecomp_plus
+# queries ended with such text as their answer (2026-12-07).  The grammar
+# masks tokens only: the logprobs returned are the model's raw ones
+# (logprobs_mode raw_logprobs).  GLM's parser constrains calls by default
+# (level function).
 
 _SPECS: Tuple[ServerSpec, ...] = (
     # ── Agents ────────────────────────────────────────────────────────────────
     _agent("openai/gpt-oss-20b", "GPT-OSS-20B", max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS,
-           enable_prefix_caching=True, model_gb=13.0, allowed_tp=(1,), tool_parser="openai"),   # mxfp4
+           enable_prefix_caching=True, model_gb=13.0, allowed_tp=(1,), tool_parser="openai",
+           tool_strict_level="parameter"),                                 # mxfp4
     _agent("openai/gpt-oss-120b", "GPT-OSS-120B", tp_size=2, max_model_len=131072,
            max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
-           model_gb=63.0, tool_parser="openai"),                           # mxfp4 MoE
+           model_gb=63.0, tool_parser="openai", tool_strict_level="parameter"),   # mxfp4 MoE
     _agent("zai-org/GLM-4.7-Flash", "GLM-4.7-Flash", max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS,
            enable_prefix_caching=True, model_gb=60.0, tool_parser="glm47",
            reasoning_parser="glm47",                                       # 20 heads: TP | 20

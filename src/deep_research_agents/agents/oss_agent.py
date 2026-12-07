@@ -9,6 +9,7 @@ Retrieval  : the run's shared search tool
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -67,6 +68,16 @@ def clean_tool_arguments(arguments: str) -> str:
     return text[start:end + 1]
 
 
+#: A Harmony special token (``<|start|>``, ``<|channel|>``, ``<|call|>``,
+#: ``<|reserved_200590|>``, ...).  vLLM 0.34 returns a reply it cannot parse
+#: (a call header without ``<|message|>``, a call to the trained browser tool
+#: "open" in the analysis channel) as its raw text, with these tokens; the
+#: agent took it as the answer (8 of 14 browsecomp_plus queries, 2026-12-07).
+#: The server constrains calls since (``--tool-strict-level``, see
+#: ``reasoner_component.vllm_server.registry``); this catches what is left.
+_HARMONY_TOKEN = re.compile(r"<\|[a-z0-9_]+\|>")
+
+
 #: The reply to a tool call the server did not pass on, as the Tongyi agent
 #: words it.
 INVALID_TOOL_CALL_MESSAGE = ("Error: Tool call not valid. The only available tool is search, with one argument "
@@ -77,7 +88,8 @@ class OSS_Agent(ChatToolAgent):
     """GPT-OSS deep research agent: :class:`ChatToolAgent` with the OSS
     prompts, reasoning effort high, one call up to the whole output-token
     setting (no budget per query), leaked Harmony text cleaned from tool
-    calls, and the model told when it called a tool that is not there."""
+    calls, replies of raw Harmony text sampled again, and the model told
+    when it called a tool that is not there."""
 
     AGENT_NAME = "OSS"
     REASONING_ONLY_ENDS_ANSWER_ONLY = True
@@ -117,6 +129,11 @@ class OSS_Agent(ChatToolAgent):
             return
         messages.append(assistant)
         messages.append({"role": "user", "content": INVALID_TOOL_CALL_MESSAGE})
+
+    def _malformed_text(self, text: str) -> bool:
+        """True when *text* holds a Harmony special token: a call the server
+        could not parse, returned as text."""
+        return bool(_HARMONY_TOKEN.search(text))
 
     def _unknown_tool_reply(self, name: str) -> str:
         return (f"Error: Tool {name} not found. "

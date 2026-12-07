@@ -14,6 +14,11 @@ one call and of the whole query, how a turn's tool calls are read (GLM:
 calls written in its reasoning; OSS: Harmony text leaked into a call), what
 follows a reply with reasoning only, and the reply to an unknown tool.
 
+Malformed replies: text the agent marks as a broken tool call
+(``_malformed_text``; gpt-oss: Harmony tokens, which vLLM 0.34 returns as
+the reply's text when it cannot parse a call) is never an answer: the turn
+is sampled again, and a forced answer with it counts as failed.
+
 Errors: a full context (the request's prompt and ``max_tokens`` past the
 model's window, or too little room left for a call) ends the loop in the
 forced final answer.  Any other error, a server error whose retries are used
@@ -50,6 +55,11 @@ MAX_REASONING_ONLY = 5
 #: hosts return them) in a row: the same iteration is sent again this many
 #: times, with a growing wait, then the query fails (not saved).
 MAX_EMPTY_REPLIES = 3
+
+#: Replies whose text is a broken tool call (``_malformed_text``) in a row:
+#: the same iteration is sent again this many times (a new sample, nothing
+#: kept), then the reply counts as one with reasoning only.
+MAX_MALFORMED_RESAMPLES = 3
 
 #: Server-side failures (5xx, timeout, lost connection, rate limit) that
 #: survive the OpenAI client's own retries: the same iteration is sent again
@@ -140,6 +150,9 @@ class ChatToolAgent(BasicAgent):
         self._extras: Dict[str, Any] = {}
         self._logprob_calls: List[CallLogprobs] = []
         self._hosts: Counter = Counter()
+        # The query's replies whose text was a broken tool call (turns and
+        # forced answers; ``_malformed_text``).
+        self._malformed_replies = 0
         self._cumulative_output_tokens = 0
         # The prompt tokens of the query's last turn and the message it
         # ended with (``_context_room``); None before the first turn.
@@ -209,13 +222,20 @@ class ChatToolAgent(BasicAgent):
         room = self._context_room(messages)
         if room is not None:
             max_tokens = min(max_tokens, max(room, MIN_CALL_TOKENS))
+        kept_logprobs = len(self._logprob_calls)
         try:
-            return self._chat(messages, max_tokens=max_tokens, kind="force").choices[0].message.content
+            text = self._chat(messages, max_tokens=max_tokens, kind="force").choices[0].message.content
         except openai.APIStatusError as e:
             if not is_context_length_error(e):
                 raise
             logger.warning("Force answer failed, the context is full: %s", e)
             return None
+        if text and self._malformed_text(text):
+            self._malformed_replies += 1
+            logger.warning("Force answer failed, the reply is a broken tool call: %r", text[:200])
+            del self._logprob_calls[kept_logprobs:]
+            return None
+        return text
 
     def _forced_answer(self, messages: List[Any], query: str, reasoning_path: List[Dict[str, Any]],
                        action_type: str) -> str:
@@ -258,6 +278,11 @@ class ChatToolAgent(BasicAgent):
     def _unknown_tool_reply(self, name: str) -> str:
         """The tool output of a call to a tool other than search."""
         return f"Error: Tool {name} not found"
+
+    def _malformed_text(self, text: str) -> bool:
+        """True when a reply's *text* is a tool call the server did not
+        parse, not an answer (none by default)."""
+        return False
 
     # ── Main loop ─────────────────────────────────────────────────────────────
 
@@ -302,6 +327,7 @@ class ChatToolAgent(BasicAgent):
         self._extras = {}
         self._logprob_calls = []
         self._hosts = Counter()
+        self._malformed_replies = 0
         self._measured = None
 
         template = self._report_template if self.task == "report" else self._query_template
@@ -318,6 +344,7 @@ class ChatToolAgent(BasicAgent):
 
         reasoning_only = 0
         empty_replies = 0
+        malformed = 0
         transient_retries = 0
         iteration = 1
         last_completed = 0
@@ -344,6 +371,7 @@ class ChatToolAgent(BasicAgent):
                     prediction = self._forced_answer(messages, query, reasoning_path, "context_limit")
                     break
                 max_tokens = min(max_tokens, room)
+            kept_logprobs = len(self._logprob_calls)
             try:
                 response = self._chat(messages, max_tokens=max_tokens, tools=tools, kind="turn", iteration=iteration)
             except TRANSIENT_API_ERRORS as e:
@@ -379,6 +407,23 @@ class ChatToolAgent(BasicAgent):
                       f"| tool_calls={[(c['name'], c['arguments'][:80]) for c in calls]}", flush=True)
 
             calls = self._turn_calls(reasoning, calls, tools)
+
+            # Text that is a broken tool call is not an answer: the same
+            # iteration is sent again, nothing kept (its logprobs neither);
+            # when they go on, the reply counts as reasoning only.
+            if text and not calls and self._malformed_text(text):
+                self._malformed_replies += 1
+                if malformed < MAX_MALFORMED_RESAMPLES:
+                    malformed += 1
+                    logger.warning("Iteration %d: the reply's text is a broken tool call (finish=%s), "
+                                   "resample %d/%d: %r", iteration, response.choices[0].finish_reason,
+                                   malformed, MAX_MALFORMED_RESAMPLES, text[:200])
+                    del self._logprob_calls[kept_logprobs:]
+                    continue
+                logger.warning("Iteration %d: %d broken tool calls in a row, the reply counts as reasoning only",
+                               iteration, malformed + 1)
+                text = None
+            malformed = 0
 
             # An empty reply (no reasoning, no text, no tool call): the same
             # iteration is sent again, nothing kept; the query fails when
@@ -569,12 +614,15 @@ class ChatToolAgent(BasicAgent):
 
     def _result_extras(self) -> Dict[str, Any]:
         """The query's citations (reports), its OpenRouter hosts
-        (``served_by``: calls per host) and, on vLLM, its token logprobs
+        (``served_by``: calls per host), its replies that were broken tool
+        calls (``malformed_replies``, when any) and, on vLLM, its token logprobs
         (``logprobs``: one :class:`CallLogprobs` per call, saved by
         ``utils.run_files.save_query_outputs``)."""
         extras = dict(self._extras)
         if self._hosts:
             extras["served_by"] = dict(self._hosts)
+        if self._malformed_replies:
+            extras["malformed_replies"] = self._malformed_replies
         if self._logprob_calls:
             extras["logprobs"] = list(self._logprob_calls)
         return extras
