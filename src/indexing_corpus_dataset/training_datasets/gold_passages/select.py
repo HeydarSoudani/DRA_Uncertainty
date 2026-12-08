@@ -13,9 +13,11 @@ Wikipedia gold page without a judged relevant passage gets its first one
     routes    the pages each fact is judged on: its pages (infoseek_hard:
               its claim's page and the page of a leaf node it targets;
               frames: its own; webshaper, openresearcher: those the LLM
-              maps it to).  With ``spread`` (webshaper, openresearcher), a fact without a page is judged
-              on every page, and a page no fact is judged on gets every
-              fact (``routes``)
+              maps it to).  With ``spread`` (webshaper), a fact without a
+              page is judged on every page, and a page no fact is judged on
+              gets every fact (``routes``); without it (openresearcher), a
+              fact without a page is not judged and a page no fact maps to
+              is not judged
     window    the passages judged on a page: its first *window* passages
               (``chunk_window``: the dataset's ``CHUNK_WINDOW``,
               infoseek_hard 2, as InfoSeek writes its claims from the first
@@ -39,10 +41,15 @@ Wikipedia gold page without a judged relevant passage gets its first one
     pages rule frames, webshaper, openresearcher (the dataset's ``MIN_VERIFIED_SHARE``):
               a question is dropped when no gold page has a judged
               relevant passage (``no_judged_page``), or when fewer than
-              that share of its gold pages have a judged one
-              (``few_verified_pages``); an ``empty_web``
-              page is no gold page there (a failed fetch, as a page lost
-              at data_prepare)
+              that share of its judged-on gold pages (those some fact is
+              routed to) have a judged one (``few_verified_pages``); an
+              ``empty_web`` page is no gold page there (a failed fetch, as
+              a page lost at data_prepare)
+    answer    openresearcher (``require_answer``): a question is dropped
+              when none of its answer facts (the fact LLM's ``answer``
+              flag: the fact names the answer or states its claim) has a
+              judged relevant passage (``answer_not_verified``): its
+              passages must support the answer, not only its clues
     qrels     binary: every relevant passage (relevance 1); the row's
               ``doc_ids`` are the same passages in page order
     facts     the query's line of the annotations file
@@ -78,11 +85,13 @@ from .judge import DIFFERENT, fact_key, judge_pairs, label_counts, relevant
 
 # Why a question is dropped: its facts failed for good; it has no relevant
 # passage (no gold page with one); the pages rule (``pages_check``): no
-# gold page with a judged relevant passage, too few with a verified one.
+# gold page with a judged relevant passage, too few with a verified one; no
+# answer fact with a judged relevant passage (``require_answer``).
 FACTS_FAILED = "facts_failed"
 NO_GOLD_PASSAGE = "no_gold_passage"
 NO_JUDGED_PAGE = "no_judged_page"
 FEW_VERIFIED_PAGES = "few_verified_pages"
+ANSWER_NOT_VERIFIED = "answer_not_verified"
 # Where the relevant passages of a gold page come from: the judge; else,
 # a Wikipedia page, its one passage or its first passage; else, a web
 # page, none (a fetch without the page's text, or no judged passage).
@@ -95,12 +104,12 @@ WEB_KEY_PREFIX = "web:"
 
 
 def routes(facts: List[dict], chunks: Dict[str, List[str]], spread: bool = False
-           ) -> Tuple[Dict[str, List[str]], int, int]:
+           ) -> Tuple[Dict[str, List[str]], int, int, int]:
     """The gold pages each fact is judged on (*chunks*: page key -> passage
     ids, in page order): its own pages; with *spread*, every page for a
     fact without one, and a page no fact is judged on is added to every
-    fact.  Returns the routes by fact id, the facts sent to every page and
-    the pages added to every fact."""
+    fact.  Returns the routes by fact id, the facts sent to every page, the
+    pages added to every fact and the pages no fact is judged on."""
     pages = [key for key, ids in chunks.items() if ids]
     out: Dict[str, List[str]] = {}
     to_all = 0
@@ -110,13 +119,13 @@ def routes(facts: List[dict], chunks: Dict[str, List[str]], spread: bool = False
             own = list(pages)
             to_all += 1
         out[f["id"]] = own
-    if not spread or not facts:
-        return out, to_all, 0
     covered = {key for keys in out.values() for key in keys}
     orphans = [key for key in pages if key not in covered]
+    if not spread or not facts:
+        return out, to_all, 0, len(orphans)
     if orphans:
         out = {fid: keys + orphans for fid, keys in out.items()}
-    return out, to_all, len(orphans)
+    return out, to_all, len(orphans), 0
 
 
 def chunk_window(paths: DatasetPaths, fixed: Optional[int], quantile: Optional[float]) -> int:
@@ -164,23 +173,36 @@ def page_sources(chunks: Dict[str, List[str]], docs: Set[str], empty: AbstractSe
     return sources
 
 
-def pages_check(sources: Dict[str, str], min_verified: Optional[float]) -> Optional[dict]:
+def pages_check(sources: Dict[str, str], routed: AbstractSet[str], min_verified: Optional[float]
+                ) -> Optional[dict]:
     """The pages rule on the gold pages of a question (*sources*: page key
-    -> ``SOURCES``, the pages found in the corpus): the drop reason when
-    no page is ``judged`` (``no_judged_page``) or fewer than *min_verified*
-    of the pages are ``judged`` (``few_verified_pages``); an
-    ``empty_web`` page is not counted (its fetch failed).  None when it
-    passes or without a rule (*min_verified* None)."""
+    -> ``SOURCES``, the pages found in the corpus; *routed*: the pages some
+    fact is judged on): the drop reason when no page is ``judged``
+    (``no_judged_page``) or fewer than *min_verified* of the routed pages
+    are ``judged`` (``few_verified_pages``; a page no fact is judged on
+    cannot be verified, and a search hit unrelated to every fact does not
+    count); an ``empty_web`` page is not counted (its fetch failed).  None
+    when it passes or without a rule (*min_verified* None)."""
     if min_verified is None:
         return None
-    counts = {"pages": sum(s != EMPTY_WEB for s in sources.values()),
-              "judged": sum(s == JUDGED for s in sources.values()),
-              "verified": sum(s == JUDGED for s in sources.values())}
+    counts = {"pages": sum(s != EMPTY_WEB for key, s in sources.items() if key in routed),
+              "judged": sum(s == JUDGED for s in sources.values())}
     if not counts["judged"]:
         return {"status": NO_JUDGED_PAGE, **counts}
-    if counts["verified"] < min_verified * counts["pages"]:
+    if counts["judged"] < min_verified * counts["pages"]:
         return {"status": FEW_VERIFIED_PAGES, **counts, "min_share": min_verified}
     return None
+
+
+def answer_check(facts: List[dict], judged: Dict[str, List[str]]) -> Optional[dict]:
+    """The answer rule: the drop reason (``answer_not_verified``) when no
+    answer fact (``answer`` true) of a question has a judged relevant
+    passage (*judged*: fact id -> its judged relevant passages), else
+    None."""
+    answer = [f["id"] for f in facts if f.get("answer")]
+    if any(judged.get(fid) for fid in answer):
+        return None
+    return {"status": ANSWER_NOT_VERIFIED, "answer_facts": len(answer)}
 
 
 def fact_docs(item: dict) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
@@ -236,20 +258,23 @@ def _distinct_counts(groups: Iterable[Set[str]]) -> Dict[str, int]:
 
 def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dict], window: int,
                     spread: bool = False, empty: AbstractSet[str] = frozenset(),
-                    min_verified: Optional[float] = None) -> Tuple[List[dict], List[dict], List[str], dict]:
+                    min_verified: Optional[float] = None, require_answer: bool = False
+                    ) -> Tuple[List[dict], List[dict], List[str], dict]:
     """*items*: one per question, ``{"record", "chunks": {page key: passage
     ids}, "facts": [...]}``; *empty*: the web pages whose fetch holds no
-    page text (``page_sources``); *min_verified*: the pages rule
-    (``pages_check``, None: no rule).  Returns the finished items (each with
+    page text (``page_sources``); *min_verified*: the
+    pages rule (``pages_check``, None: no rule); *require_answer*: the
+    answer rule (``answer_check``).  Returns the finished items (each with
     ``docs``: its relevant passages, the passages given to the pages
     without a judged one included (``page_sources``), ``judged``: fact id -> its judged
     relevant passages, ``sources``: page key -> ``SOURCES``, ``routes``:
     fact id -> its pages, ``report``: the facts as in the report,
     ``annotation``: its line of the annotations file), the
-    dropped questions (``no_gold_passage``, the pages rule), the ids of the unfinished ones
+    dropped questions (``no_gold_passage``, the pages and answer rules), the ids of the unfinished ones
     and the stats of the judgments."""
     for item in items:
-        item["routes"], item["to_every_page"], item["added_pages"] = routes(item["facts"], item["chunks"], spread)
+        item["routes"], item["to_every_page"], item["added_pages"], item["unjudged_pages"] = routes(
+            item["facts"], item["chunks"], spread)
     pairs = [(f, d) for item in items for f in item["facts"]
              for _, d in window_docs(item["routes"][f["id"]], item["chunks"], window)]
     values: Dict[Tuple[str, str], str] = {}
@@ -276,7 +301,8 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
                 break
             judged[f["id"]] = [d for _, d, label in got if relevant(label)]
             report.append({"id": f["id"], "statement": f["statement"], "value": f["value"],
-                           "value_of": f.get("value_of"), "pages": f["pages"], "routed": item["routes"][f["id"]],
+                           "value_of": f.get("value_of"), **({"answer": f["answer"]} if "answer" in f else {}),
+                           "pages": f["pages"], "routed": item["routes"][f["id"]],
                            "judged": len(got),
                            "relevant": [{"doc_id": d, "label": label,
                                          **({"value": values[(key, d)]} if (key, d) in values else {})}
@@ -291,7 +317,9 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
             dropped.append({"id": record["id"], "source": record["source"],
                             "reasons": [{"status": NO_GOLD_PASSAGE, "pages": len(sources)}]})
             continue
-        failed = pages_check(sources, min_verified)
+        routed = {key for keys in item["routes"].values() for key in keys}
+        failed = pages_check(sources, routed, min_verified) or (answer_check(item["facts"], judged)
+                                                                if require_answer else None)
         if failed:
             dropped.append({"id": record["id"], "source": record["source"], "reasons": [failed]})
             continue
@@ -321,6 +349,7 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
              "facts_unknown_value": sum(f["value"] is None for f in facts),
              "facts_to_every_page": sum(i["to_every_page"] for i in kept),
              "pages_added_to_every_fact": sum(i["added_pages"] for i in kept),
+             "pages_not_judged": sum(i["unjudged_pages"] for i in kept),
              "facts_not_judged": not_judged,
              "facts_with_relevant": sum(n > 0 for n in per_fact),
              "relevant_per_fact": _mean(per_fact),
@@ -334,6 +363,11 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
              "fact_docs_added": {k: fact_docs_added[k] for k in GIVEN}}
     if variables:
         stats["variables"] = _distinct_counts(variables.values())
+    if require_answer:
+        answer = [f for i in kept for f in i["facts"] if f.get("answer")]
+        stats["answer_facts"] = len(answer)
+        stats["answer_facts_with_relevant"] = sum(bool(i["judged"][f["id"]]) for i in kept
+                                                  for f in i["facts"] if f.get("answer"))
     return kept, dropped, pending, stats
 
 
@@ -364,14 +398,15 @@ def write_report(paths: DatasetPaths, kept: List[dict]) -> None:
                     "qrels": gold_docs(item)}, ensure_ascii=False) + "\n" for item in kept))
 
 
-def gold_and_report(cfg: BuildConfig, paths: DatasetPaths, items: List[dict], window: int, spread: bool = False,
-                    empty: AbstractSet[str] = frozenset(), min_verified: Optional[float] = None
+def gold_and_report(cfg: BuildConfig, paths: DatasetPaths, items: List[dict], window: int,
+                    spread: bool = False, empty: AbstractSet[str] = frozenset(),
+                    min_verified: Optional[float] = None, require_answer: bool = False
                     ) -> Tuple[List[dict], List[dict], List[str], dict]:
     """``judge_questions`` on *items*, then the report.  Returns the kept
     items, the dropped questions, the ids of the unfinished ones and the
     ``gold_passages`` section of ``stats.json``."""
     kept, dropped, pending, judge_stats = judge_questions(cfg.gold_passages, paths, items, window, spread, empty,
-                                                       min_verified)
+                                                       min_verified, require_answer)
     write_report(paths, kept)
     section = {"judge": {"model": cfg.gold_passages.model}, **judge_stats,
                "qrels": sum(len(item["docs"]) for item in kept)}
@@ -380,11 +415,12 @@ def gold_and_report(cfg: BuildConfig, paths: DatasetPaths, items: List[dict], wi
 
 def facts_and_gold(cfg: BuildConfig, paths: DatasetPaths, spec: FactSpec, found: List[Tuple[dict, List[dict]]],
                    window: int, spread: bool = False, empty: AbstractSet[str] = frozenset(),
-                   min_verified: Optional[float] = None) -> Tuple[List[dict], List[dict], List[str], dict]:
+                   min_verified: Optional[float] = None, require_answer: bool = False
+                   ) -> Tuple[List[dict], List[dict], List[str], dict]:
     """The facts (the dataset's LLM) and gold passages of the questions of
     *found* (record, its gold pages as the fact LLM sees them; each record
-    holds the passage ids of its pages, ``features.page_chunks``).  Returns
-    as ``gold_and_report``, with the fact LLM in the section."""
+    holds the passage ids of its pages, ``features.page_chunks``).  Returns as ``gold_and_report``, with
+    the fact LLM in the section."""
     facts = fill_facts(cfg.facts, paths, spec, found)
     items, pending, dropped = [], [], []
     for record, _ in found:
@@ -397,6 +433,6 @@ def facts_and_gold(cfg: BuildConfig, paths: DatasetPaths, spec: FactSpec, found:
         else:
             items.append({"record": record, "chunks": record["features"]["page_chunks"], "facts": got["facts"]})
     kept, no_gold, unjudged, section = gold_and_report(cfg, paths, items, window, spread, empty,
-                                                          min_verified)
+                                                          min_verified, require_answer)
     section = {"judge": section.pop("judge"), "fact_llm": {"model": cfg.facts.model}, **section}
     return kept, dropped + no_gold, pending + unjudged, section

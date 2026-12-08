@@ -7,22 +7,35 @@ The release's gold pages are search hits and the pages its agent read, not
 one page per fact (frames), and it has no formalization to write facts from
 in code (webshaper): the LLM writes the facts and maps them in one call.
 
-    entity     as the question or the answer names it, or described with
-               the question's words when neither names it
-    property   the property, with the question's qualifier
-    value      copied from the question or the answer (the judge checks
-               it); a value they do not state is dropped (unknown: the
-               judge extracts it, ``facts.stated_value``)
+    entity     the answer's name when the answer names it (a clue
+               describes the answer's entity, passages name it), else as
+               the question names it, else described with its words
+    property   a Wikipedia or Wikidata field when one fits, else a short
+               relation in the question's or the answer's words (a clue
+               has no field), with the question's qualifier
+    value      what a passage would give as the property's value, copied
+               from the question or the answer (the judge checks it); a
+               value they do not state is dropped (unknown: the judge
+               extracts it, ``facts.stated_value``); a claim that something
+               is so takes its object as the value, never a word that only
+               confirms the property
+    answer     true when the fact names the answer (its entity or value is
+               the answer or part of it) or states a claim of the answer
+               (``select.answer_check``: a kept question has one with a
+               judged relevant passage); at least one fact is an answer
+               fact
     pages      the gold pages the LLM maps the fact to; none is allowed
-               (the fact is then judged on every page, ``spread``)
+               (the fact is then not judged, no ``spread``)
 
 The question's clues and every claim of the answer make facts (a long
-answer makes several).  A repeated fact (same entity, property and value,
-case and spaces aside) is dropped, its pages added to the first one (no
-pages, every page, when either has none).  A page number outside the list
-is dropped from its fact; a fact with only such numbers is skipped, the
-rest of the reply kept (any other malformed fact makes the reply invalid,
-asked again with the problems named)."""
+answer makes several), except a claim that something was not found or does
+not exist (no passage states it).  The LLM uses only the question's and the
+answer's words.  A repeated fact (same entity, property and value, case and
+spaces aside) is dropped, its pages added to the first one (no pages when
+either has none) and an answer fact when either is.  A page number
+outside the list is dropped from its fact; a fact with only such numbers
+is skipped, the rest of the reply kept (any other malformed fact, or no answer fact, makes
+the reply invalid, asked again with the problems named)."""
 
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -48,6 +61,10 @@ def parse(record: dict, pages: List[dict], data: Dict[str, Any]) -> Tuple[List[d
         if not entity or not prop:
             problems.append(f"a fact without an entity or a property: {item}")
             continue
+        answer = item.get("answer")
+        if not isinstance(answer, bool):
+            problems.append(f"a fact whose \"answer\" is not true or false: {item}")
+            continue
         try:
             got = [int(p) for p in item.get("pages") or []]
         except (TypeError, ValueError):
@@ -58,19 +75,24 @@ def parse(record: dict, pages: List[dict], data: Dict[str, Any]) -> Tuple[List[d
             # Only page numbers outside the list: the fact is skipped (not
             # spread to every page), the rest of the reply kept.
             continue
-        found.append((entity, prop, stated_value(item.get("value"), record), list(dict.fromkeys(valid))))
+        found.append((entity, prop, stated_value(item.get("value"), record), list(dict.fromkeys(valid)), answer))
+    if not problems and found and not any(answer for *_, answer in found):
+        problems.append("no fact is an answer fact (\"answer\": true)")
     if problems:
         return [], problems
     facts: Dict[tuple, dict] = {}
-    for entity, prop, value, got in found:
+    for entity, prop, value, got, answer in found:
         keys = [pages[p - 1]["key"] for p in got]
         key = (norm_spaces(entity), norm_spaces(prop), norm_spaces(value) if value is not None else None)
         if key in facts:
-            # No pages (every page) in either copy: every page.
+            # No pages in either copy: none (the fact is judged on no page
+            # of its own).
             old = facts[key]["pages"]
             facts[key]["pages"] = list(dict.fromkeys(old + keys)) if old and keys else []
+            facts[key]["answer"] = facts[key]["answer"] or answer
             continue
-        facts[key] = fact(len(facts) + 1, entity, prop, value, property_statement(entity, prop, value), keys, [])
+        facts[key] = {**fact(len(facts) + 1, entity, prop, value, property_statement(entity, prop, value), keys, []),
+                      "answer": answer}
     return list(facts.values()), []
 
 
