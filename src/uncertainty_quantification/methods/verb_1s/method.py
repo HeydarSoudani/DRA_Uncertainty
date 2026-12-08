@@ -42,15 +42,15 @@ Where it departs from DoG's code, and why:
   as DoG's failed calls; any other API error is not saved and the next uq
   stage runs the query again, as for every uq method.
 
-Records of a query (its line of ``uq/verb_1s/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 4::
+Its line of ``uq/verb_1s/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 5::
 
-    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
-             "tool_steps": 13, "prompt_chars": 61234,
-             "tokens": {"input_tokens": 17034, "output_tokens": 40, "total_tokens": 17074, "num_calls": 1}}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.7, "parsed": true,
-             "answer": "Matthew Arnum Barnor", "reply": "G1: Matthew Arnum Barnor\\nP1: 0.7\\n...",
-             "finish_reason": "stop", "error": null,
-             "p_index": 1, "g1": "Matthew Arnum Barnor", "g1_is_answer": true}
+    {"query_id": "q1",
+     "meta": {"tool_steps": 13, "prompt_chars": 61234,
+              "tokens": {"input_tokens": 17034, "output_tokens": 40, "total_tokens": 17074, "num_calls": 1}},
+     "final": {"confidence": 0.7, "parsed": true, "finish_reason": "stop", "error": null,
+               "p_index": 1, "g1": "Matthew Arnum Barnor", "g1_is_answer": true}}
+
+``reply`` is saved only when it was not parsed.
 
 ``confidence`` is null when the reply has no P line (``parsed`` false) or
 the prompt did not fit (``error``); the evaluation leaves such a query out.
@@ -99,9 +99,9 @@ class Verb1SUQ(TrajectoryBaseline):
     description = ("P1 of the judge's 4 guesses with probabilities, G1 the agent's answer, given its "
                    "trajectory (Tian et al. 2023 Verb. 1S top-k, as in DoG's reference code)")
     #: Schema 4 (2026-12-07): the committed answer also reads an ``Exact
-    #: Answer:`` inside a line (``agent_answer``).
-    schema_version = 4
-    eval_min_schema = 4
+    #: Answer:`` inside a line (``agent_answer``).  Schema 5 (2026-12-08):
+    #: the summary line of ``utils.run_files.uq``, no ``answer``.
+    schema_version = 5
     scores = (Score("Verb-1S", "verb_1s", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -124,7 +124,7 @@ class Verb1SScorer(UQScorer):
         given = baseline_input(saved, docs_of, self.max_passage_tokens)
         prompt = build_user_prompt(given.question, given.answer, steps_text(given.steps.steps))
         meta: Dict[str, Any] = {"tool_steps": len(given.steps.steps), "prompt_chars": len(prompt)}
-        final = final_fields(given.answer, p_index=None, g1=None, g1_is_answer=None)
+        final = final_fields(p_index=None, g1=None, g1_is_answer=None)
         before = self.llm.token_meter.snapshot()
         progress("Verb-1S call")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]

@@ -10,12 +10,12 @@ The generate stage writes, per query (:func:`save_query_outputs`):
 
 The uq stage reads a query's saved run back
 (``uncertainty_quantification.shared.read_saved_query``) and writes
-``uq/{run}/queries.jsonl`` (one line per query; the belief model: one
-``uq/{run}/{qid}.jsonl`` per query), one folder per uncertainty
+``uq/{run}/queries.jsonl`` (one line per query) and, for a method with
+steps or detail fields, ``uq/{run}/queries/{qid}.jsonl``, one folder per uncertainty
 quantification run (``{method}/{model}`` or ``{method}``, ``uq``); both write
 ``run_config.json`` (``pipeline.run_config``; read by ``run_config``).  The
 evaluation only reads these files (:func:`load_result_from_saved_files`,
-``uq.load_uq_files``) and writes its own under ``eval/``
+``uq.load_uq_queries``) and writes its own under ``eval/``
 (``evaluation.shared.files``).
 """
 
@@ -27,8 +27,9 @@ from .logprobs import save_logprobs
 from .retrieval import CITED_DIR, SEEN_DIR, SURFACED_DIR, save_retrieval
 from .trajectory import TRAJECTORY_DIR, read_trajectory, save_trajectory, scan_queries
 from .trajectory_logger import AGENT_META_KEYS
-from .uq import (QUERIES_FILE, UQ_DIR, append_uq_query, compact_uq_queries, load_uq_files, read_uq_file,
-                 save_uq_file, uq_dir, uq_done_queries, uq_queries_file, uq_runs, uq_schemas)
+from .uq import (DETAIL_DIR, QUERIES_FILE, UQ_DIR, UQQuery, compact_uq_queries, load_uq_queries, load_uq_steps,
+                 read_uq_detail, read_uq_query, save_uq_query, uq_detail_file, uq_dir, uq_done_queries,
+                 uq_queries_file, uq_runs)
 
 #: Per-query output directories of the generate stage (``uq/`` is the uq
 #: stage's, created by its writer).
@@ -105,6 +106,7 @@ def load_result_from_saved_files(run_dir: Union[str, Path], query_id: str) -> Di
 #: modules (``retrieval``, ``run_config``, ``trajectory``, ``uq``, ...).
 __all__ = [
     "QUERY_OUTPUT_DIRS", "setup_output_dirs", "save_query_outputs", "load_result_from_saved_files", "scan_queries",
-    "QUERIES_FILE", "UQ_DIR", "append_uq_query", "compact_uq_queries", "load_uq_files", "read_uq_file",
-    "save_uq_file", "uq_dir", "uq_done_queries", "uq_queries_file", "uq_runs", "uq_schemas",
+    "DETAIL_DIR", "QUERIES_FILE", "UQ_DIR", "UQQuery", "compact_uq_queries", "load_uq_queries", "load_uq_steps",
+    "read_uq_detail", "read_uq_query", "save_uq_query", "uq_detail_file", "uq_dir", "uq_done_queries",
+    "uq_queries_file", "uq_runs",
 ]

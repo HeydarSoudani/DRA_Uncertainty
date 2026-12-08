@@ -25,8 +25,8 @@ the accuracy records' order; fewer than ``cv.MIN_PER_CLASS`` correct or
 wrong: no score (logged).
 
 Rows (``uncertainty`` group, ``uq_scores``), for the score of
-``RupaUQ.calibrated_scores`` (``RUPA (tuned, CV)``): ``{label} AUROC`` and
-``{label}: left out``; per query its
+``RupaUQ.calibrated_scores`` (``RUPA (tuned, CV)``): ``{label} AUROC``, ``{label} PRR``
+and ``{label}: left out``; per query its
 column (``rupa_cv``).  No LLM call.
 """
 

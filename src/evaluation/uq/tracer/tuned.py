@@ -18,7 +18,7 @@ temperature τ it does not give).  Its released code
 search by AUROC, the quantity the pairwise loss stands in for: a coarse
 grid, a fine search over α and k, then w; followed here.  U_i is in every
 step's risk; γ is left out (no user steps).  The confidence is ``-score``
-(a risk with no upper bound): AUROC only (``Score.probability`` False).
+(a risk with no upper bound): AUROC and PRR only (``Score.probability`` False).
 
 Both: the configuration is chosen on the training part of each fold only
 and applied to the held-out queries: 2 repeats of stratified 10-fold
@@ -30,7 +30,7 @@ bound), so a held-out confidence is first mapped to its percentile among
 the same configuration's confidences on the fold's training part
 (``cv.train_percentiles``, an empirical CDF in [0, 1]); the pooled scores
 then share one scale for the pooled AUROC.  A percentile is a rank, not a
-probability: the score stays AUROC only.  ``tracer_text`` needs no mapping:
+probability: the score stays AUROC and PRR only.  ``tracer_text`` needs no mapping:
 every configuration's confidence is already a probability in [0, 1], and
 its Brier and ECE read it as one.
 
@@ -45,7 +45,7 @@ than ``cv.MIN_PER_CLASS`` correct or wrong: no score (logged).
 
 Rows (``uncertainty`` group, ``uq_scores``), for the score of the method's
 ``calibrated_scores`` (``TRACER text-only (tuned, CV)``, ``TRACER (tuned,
-CV)``): ``{label} AUROC`` (and ``{label} Brier``, ``{label} ECE`` for
+CV)``): ``{label} AUROC``, ``{label} PRR`` (and ``{label} Brier``, ``{label} ECE`` for
 ``tracer_text``) and ``{label}: left out``; per query its column
 (``tracer_text_cv``, ``tracer_cv``).  No LLM call.
 """
@@ -92,12 +92,13 @@ def tuned_scores(queries: List[Dict[str, List[Optional[float]]]], y: List[int]) 
     return list(total / REPEATS)
 
 
-def tracer_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
+def tracer_scores(signals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
                   scores: Sequence[Any]) -> GroupResult:
     """The tuned rows of a tracer_text run for *scores*
-    (``TracerTextUQ.calibrated_scores``); empty when no query has signals or a
-    class has too few rows."""
-    pairs = paired_rows(finals, accuracy_per_query, lambda final: final.get("da") is not None)
+    (``TracerTextUQ.calibrated_scores``) from each query's *signals* (its
+    step score columns, None without a score); empty when no query has
+    signals or a class has too few rows."""
+    pairs = paired_rows(signals, accuracy_per_query, lambda final: final.get("da") is not None)
     if not pairs or not scores:
         return GroupResult()
     y = [label for _, _, label in pairs]
@@ -125,12 +126,13 @@ def tuned_risk_confidences(queries: List[Dict[str, List[Optional[float]]]], y: L
     return list(total / REPEATS)
 
 
-def tracer_u_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
+def tracer_u_scores(signals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
                     scores: Sequence[Any]) -> GroupResult:
     """The tuned rows of a tracer run for *scores*
-    (``TracerUQ.calibrated_scores``); empty when no query has U_i and
-    signals or a class has too few rows."""
-    pairs = paired_rows(finals, accuracy_per_query,
+    (``TracerUQ.calibrated_scores``) from each query's *signals* (as in
+    :func:`tracer_scores`); empty when no query has U_i and signals or a
+    class has too few rows."""
+    pairs = paired_rows(signals, accuracy_per_query,
                         lambda final: final.get("u") is not None and final.get("da") is not None)
     if not pairs or not scores:
         return GroupResult()
@@ -161,4 +163,7 @@ class TracerEvaluator:
         if not ctx.accuracy or not scores:
             return GroupResult()
         score = tracer_u_scores if ctx.method.name == "tracer" else tracer_scores
-        return score(ctx.finals, ctx.accuracy["per_query"], scores)
+        # Each scored query's step score columns (``u``, ``da``, ``do_agent``).
+        signals = {q: f.step_scores if (f.final or {}).get("tracer_score") is not None else None
+                   for q, f in ctx.uq_files.items()}
+        return score(signals, ctx.accuracy["per_query"], scores)

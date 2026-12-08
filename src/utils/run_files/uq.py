@@ -1,42 +1,44 @@
-"""Files of the uq stage: ``uq/{run}/queries.jsonl``, or one file per query.
+"""Files of the uq stage: ``uq/{run}/queries.jsonl``, and per query the
+detail of a method that has one (``uq/{run}/queries/{qid}.jsonl``).
 
 One folder per uncertainty quantification run of the generation (a *run*:
 ``{method}/{model}`` for a method that calls an LLM, e.g.
 ``belief_model/qwen3.5_9b_vllm``, or ``{method}`` for one that calls none, e.g.
 ``verbalized_confidence``; ``uncertainty_quantification.UQMethod.run_name``).
-A method's output per query is three kinds of record, so one reader serves
-every method:
+A method returns per query a ``meta`` record, zero or more ``step`` records
+and a ``final`` record (``UQOutput``); :func:`save_uq_query` saves them in
+two places:
 
-    meta    {"record": "meta", "schema_version": <the method's>, "query_id": "q1",
-             "question": "...", ...the method's meta,
-             "tokens": {"input_tokens": .., "output_tokens": .., "total_tokens": .., "num_calls": ..}}
-                                                            (a method calling an LLM)
-    step    {"record": "step", "query_id": "q1", ...}       zero or more, the method's steps
-    final   {"record": "final", "query_id": "q1", ...}      the method's final scores
+* the summary, ``uq/{run}/queries.jsonl`` (:data:`QUERIES_FILE`, every
+  method): one line per query, the index the uq stage resumes from and the
+  evaluation reads::
 
-They are saved in one of two layouts (``UQMethod.per_query_files``):
+      {"query_id": "q1", "meta": {...}, "step_scores": {"step": [1, 2], "u": [0.4, 0.2]},
+       "final": {...}}
 
-* one file for the run, ``uq/{run}/queries.jsonl`` (:data:`QUERIES_FILE`;
-  every method but the belief model): one line per query,
-  ``{"query_id", "schema_version", "question", "meta": {...}, "steps": [...],
-  "final": {...}}`` (``meta``, ``steps`` and ``final`` without the
-  ``record`` and ``query_id`` keys above).  Lines are appended as queries
-  end (:func:`append_uq_query`, under a lock); the last line of a query
-  counts, and an unfinished last line left by a killed job is skipped
-  (:func:`compact_uq_queries` rewrites the file without both).
-* one file per query, ``uq/{run}/{query_id}.jsonl`` (the belief model: large
-  step records, a readable view ``uq/{run}/{query_id}.md``, read per query
-  by the belief training): the meta line, the step lines, the final line
-  (:func:`save_uq_file`, written last and atomically).
+  ``meta`` is left out when empty; ``step_scores`` holds the method's step
+  scores as columns (``UQMethod.step_scores``, keyed by its ``step_key``),
+  only for a method with step scores; ``final`` is the final record
+  without its detail fields (``UQMethod.detail_fields``), and without
+  ``reply`` once the reply was parsed (``parsed`` true).  Lines are appended
+  as queries end (under a lock); the last line of a query counts, and an
+  unfinished last line left by a killed job is skipped
+  (:func:`compact_uq_queries` rewrites the file without both).  A query is
+  done once its line is saved.
+* the detail, ``uq/{run}/queries/{qid}.jsonl`` (:data:`DETAIL_DIR`; only
+  when the query has steps or detail fields): its step records (without the
+  step scores the summary holds) as ``{"record": "step", ...}`` lines, then
+  ``{"record": "final", ...}`` with the final's detail fields; and the
+  readable view ``{qid}.md`` of a method that writes one (the belief model).
+  Written before the summary line, atomically.
 
+No line carries the question or the schema: the method's
+``schema_version`` is one of its settings in ``run_config.json``
+(``uq_methods``), and a run of another schema is run again from scratch.
+:func:`read_uq_query` joins both places back into ``(meta, steps, final)``.
 The fields of each method's records are described with the method
 (``uncertainty_quantification/methods/<method>/method.py``); the scores the
-evaluation reads from the final record are the method's ``scores``.  A
-query is done when its output is saved with the method's current schema; one
-of another schema is stale and run again.  The readers below take either
-layout: ``queries.jsonl`` when the folder has one.  The run's settings are in
-``run_config.json`` (``uq_methods``), the correctness labels in the
-evaluation's files (``eval/generation/``).
+evaluation reads from the final record are the method's ``scores``.
 """
 
 import json
@@ -44,18 +46,19 @@ import logging
 import math
 import os
 import threading
-from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from utils.io import atomic_open, drop_partial_line, file_lock, read_jsonl
+from utils.io import atomic_open, atomic_write_text, drop_partial_line, file_lock, read_jsonl
 
 logger = logging.getLogger(__name__)
 
 #: The root of the uq stage's folders: ``{run_dir}/uq/{run}/`` (:func:`uq_dir`).
 UQ_DIR = "uq"
-#: The one file of a run saved in one file (``uq/{run}/queries.jsonl``).
+#: The summary of a run (``uq/{run}/queries.jsonl``).
 QUERIES_FILE = "queries.jsonl"
+#: The folder of the per-query detail files (``uq/{run}/queries/``).
+DETAIL_DIR = "queries"
 
 
 def uq_dir(run_dir: Union[str, Path], run: str) -> Path:
@@ -65,22 +68,30 @@ def uq_dir(run_dir: Union[str, Path], run: str) -> Path:
 
 
 def uq_queries_file(run_dir: Union[str, Path], run: str) -> Path:
-    """``{run_dir}/uq/{run}/queries.jsonl``: the file of a run saved in one file."""
+    """``{run_dir}/uq/{run}/queries.jsonl``: the run's summary."""
     return uq_dir(run_dir, run) / QUERIES_FILE
 
 
+def uq_detail_file(run_dir: Union[str, Path], run: str, query_id: str, suffix: str = ".jsonl") -> Path:
+    """``{run_dir}/uq/{run}/queries/{query_id}{suffix}``: a query's detail
+    (``.jsonl``) or readable view (``.md``)."""
+    return uq_dir(run_dir, run) / DETAIL_DIR / f"{query_id}{suffix}"
+
+
 def uq_runs(run_dir: Union[str, Path]) -> List[str]:
-    """The uq runs with a folder in the run directory, sorted: a method
-    folder holding ``queries.jsonl`` or query files is a run (``{method}``),
-    else each of its sub-folders is one (``{method}/{model}``)."""
+    """The uq runs with a summary in the run directory, sorted: a method
+    folder holding ``queries.jsonl`` is a run (``{method}``), else each of
+    its sub-folders holding one is (``{method}/{model}``)."""
     root = Path(run_dir) / UQ_DIR
     if not root.is_dir():
         return []
     runs = []
     for method in sorted(p for p in root.iterdir() if p.is_dir()):
-        if any(method.glob("*.jsonl")):
+        if (method / QUERIES_FILE).exists():
             runs.append(method.name)
-        runs += [f"{method.name}/{p.name}" for p in sorted(method.iterdir()) if p.is_dir()]
+            continue
+        runs += [f"{method.name}/{p.name}" for p in sorted(method.iterdir())
+                 if p.is_dir() and (p / QUERIES_FILE).exists()]
     return runs
 
 
@@ -128,21 +139,18 @@ def _dump(obj: Dict[str, Any]) -> str:
     return json.dumps(clean_record(obj), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
-def save_uq_file(run_dir: Union[str, Path], run: str, query_id: str, question: str, schema_version: int,
-                 meta: Dict[str, Any], steps: List[Dict[str, Any]], final: Optional[Dict[str, Any]]) -> None:
-    """Write ``{run_dir}/uq/{run}/{query_id}.jsonl`` (a run saved per query):
-    the *meta* line (with *schema_version*), one line per step record and
-    the *final* record (none when None).  Writes to a temporary file first,
-    so an interrupted write never leaves a truncated file."""
-    out_dir = uq_dir(run_dir, run)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    header = {"record": "meta", "schema_version": schema_version, "query_id": query_id, "question": question, **meta}
-    with atomic_open(out_dir / f"{query_id}.jsonl") as f:
-        f.write(_dump(header) + "\n")
-        for step in steps:
-            f.write(_dump({"record": "step", "query_id": query_id, **step}) + "\n")
-        if final is not None:
-            f.write(_dump({"record": "final", "query_id": query_id, **final}) + "\n")
+def step_score_columns(steps: Sequence[Dict[str, Any]], step_key: str,
+                       fields: Sequence[str]) -> Tuple[Optional[Dict[str, List[Any]]], List[Dict[str, Any]]]:
+    """``(columns, steps)``: the step scores *fields* of *steps* as columns
+    (``{step_key: [...], field: [...]}``, a field only when a step has it;
+    None when no step has any) and the steps without them (none when they
+    hold nothing else than *step_key*: the columns are the whole steps)."""
+    present = [f for f in fields if any(f in s for s in steps)]
+    if not steps or not present:
+        return None, list(steps)
+    columns = {step_key: [s.get(step_key) for s in steps], **{f: [s.get(f) for s in steps] for f in present}}
+    rest = [{k: v for k, v in s.items() if k not in present} for s in steps]
+    return columns, [] if all(set(s) <= {step_key} for s in rest) else rest
 
 
 #: One lock per process for the appends to the runs' ``queries.jsonl``
@@ -150,21 +158,43 @@ def save_uq_file(run_dir: Union[str, Path], run: str, query_id: str, question: s
 _APPEND_LOCK = threading.Lock()
 
 
-def append_uq_query(run_dir: Union[str, Path], run: str, query_id: str, question: str, schema_version: int,
-                    meta: Dict[str, Any], steps: List[Dict[str, Any]], final: Optional[Dict[str, Any]]) -> None:
-    """Append *query_id*'s line to ``{run_dir}/uq/{run}/queries.jsonl`` (a
-    run saved in one file; the records as :func:`save_uq_file` takes them),
-    flushed to disk before it returns: the query is done once it returns.
-    Under a lock of the process and of the file; an unfinished last line
-    left by a killed job is cut first, so the line starts on its own."""
+def save_uq_query(run_dir: Union[str, Path], run: str, query_id: str, *, meta: Dict[str, Any],
+                  steps: List[Dict[str, Any]], final: Optional[Dict[str, Any]], step_key: str = "step",
+                  step_fields: Sequence[str] = (), detail_fields: Sequence[str] = (),
+                  md: Optional[str] = None) -> None:
+    """Save one query's output (module docstring): its detail file and
+    readable view when it has steps, detail fields or *md*, then its
+    summary line, flushed to disk before it returns (the query is done
+    once it returns).  *step_key*, *step_fields* and *detail_fields*: the
+    method's ``step_key``, ``step_scores`` and ``detail_fields``."""
+    columns, steps = step_score_columns(steps, step_key, step_fields)
+    summary = dict(final) if final is not None else None
+    detail: Dict[str, Any] = {}
+    if summary is not None:
+        detail = {k: summary.pop(k) for k in detail_fields if k in summary}
+        if summary.get("parsed") is True:
+            summary.pop("reply", None)
+    if md is not None:
+        atomic_write_text(uq_detail_file(run_dir, run, query_id, ".md"), md)
+    if steps or detail:
+        with atomic_open(uq_detail_file(run_dir, run, query_id)) as f:
+            for step in steps:
+                f.write(_dump({"record": "step", **step}) + "\n")
+            if detail:
+                f.write(_dump({"record": "final", **detail}) + "\n")
+    line: Dict[str, Any] = {"query_id": query_id}
+    if meta:
+        line["meta"] = meta
+    if columns:
+        line["step_scores"] = columns
+    line["final"] = summary
     path = uq_queries_file(run_dir, run)
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = _dump({"query_id": query_id, "schema_version": schema_version, "question": question,
-                  "meta": meta, "steps": steps, "final": final}) + "\n"
+    text = _dump(line) + "\n"
     with _APPEND_LOCK, file_lock(path):
         drop_partial_line(path)
         with open(path, "a", encoding="utf-8") as f:
-            f.write(line)
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
 
@@ -213,127 +243,65 @@ def compact_uq_queries(run_dir: Union[str, Path], run: str) -> None:
                 total - len(lines), skipped)
 
 
-#: Text fields no evaluation reads (dropped by ``load_uq_files``, which
-#: keeps every query of a run in memory).
-_TEXT_KEYS = ("agent_turn", "reply", "references", "trajectory", "perturbation")
-
-UQFile = Tuple[Optional[Dict], List[Dict], Optional[Dict]]
-
-
-def _light(record: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in record.items() if k not in _TEXT_KEYS}
+class UQQuery(NamedTuple):
+    """A query's summary line: ``meta`` (``{}`` when none), ``step_scores``
+    (None when none) and ``final`` (None when none)."""
+    meta: Dict[str, Any]
+    step_scores: Optional[Dict[str, List[Any]]]
+    final: Optional[Dict[str, Any]]
 
 
-def read_uq_file(path: Union[str, Path], light: bool = False) -> UQFile:
-    """``(meta, steps, final)`` of a query's own uq file (``(None, [],
-    None)`` when missing); *light* drops the text fields no evaluation
-    reads."""
-    path = Path(path)
-    lines = read_jsonl(path) if path.exists() else []
-    if light:
-        lines = [_light(r) for r in lines]
-    meta = next((r for r in lines if r.get("record") == "meta"), None)
-    final = next((r for r in lines if r.get("record") == "final"), None)
-    return meta, [r for r in lines if r.get("record") == "step"], final
-
-
-def _query_records(line: Dict[str, Any], light: bool = False) -> UQFile:
-    """``(meta, steps, final)`` of a ``queries.jsonl`` line, shaped as a
-    query's own file gives them (:func:`read_uq_file`)."""
-    qid = line.get("query_id")
-    meta = {"record": "meta", "schema_version": line.get("schema_version"), "query_id": qid,
-            "question": line.get("question"), **(line.get("meta") or {})}
-    steps = [{"record": "step", "query_id": qid, **s} for s in line.get("steps") or []]
-    final = line.get("final")
-    final = None if final is None else {"record": "final", "query_id": qid, **final}
-    if light:
-        meta, steps, final = _light(meta), [_light(s) for s in steps], (None if final is None else _light(final))
-    return meta, steps, final
-
-
-def _read_run(run_dir: Union[str, Path], run: str, query_ids: Optional[Iterable[str]] = None,
-              light: bool = False) -> Dict[str, UQFile]:
-    """``{qid: (meta, steps, final)}`` of the run *run*, either layout: the
-    queries of *query_ids* (None: every query saved)."""
-    path = uq_queries_file(run_dir, run)
+def load_uq_queries(run_dir: Union[str, Path], run: str,
+                    query_ids: Optional[Iterable[str]] = None) -> Dict[str, UQQuery]:
+    """``{qid: UQQuery}`` of the run *run*'s summary: the queries of
+    *query_ids* (None: every query saved); a query without a line is left
+    out."""
     wanted = None if query_ids is None else set(query_ids)
-    out: Dict[str, UQFile] = {}
-    if path.exists():
-        lines, skipped, _ = _query_lines(path)
-        if skipped:
-            logger.warning("%s: %d unreadable line(s) of %s skipped (the uq stage runs them again)",
-                           run, skipped, path)
-        for qid, line in lines.items():
-            if wanted is None or qid in wanted:
-                out[qid] = _query_records(line, light)
-        return out
-    folder = uq_dir(run_dir, run)
-    if not folder.is_dir():
-        return out
-    qids = sorted(p.stem for p in folder.glob("*.jsonl")) if wanted is None else sorted(wanted)
-    for qid in qids:
-        meta, steps, final = read_uq_file(folder / f"{qid}.jsonl", light=light)
-        if meta is not None:
-            out[qid] = (meta, steps, final)
-    return out
-
-
-def _schemas(run_dir: Union[str, Path], run: str) -> Dict[str, Any]:
-    """``{qid: schema_version}`` of the run *run*'s saved queries, either
-    layout (only the meta records are read; None: a file without one)."""
     path = uq_queries_file(run_dir, run)
-    if path.exists():
-        return {qid: line.get("schema_version") for qid, line in _query_lines(path)[0].items()}
-    folder = uq_dir(run_dir, run)
-    out: Dict[str, Any] = {}
-    for path in sorted(folder.glob("*.jsonl")) if folder.is_dir() else []:
-        try:
-            with open(path) as f:
-                out[path.stem] = json.loads(f.readline() or "{}").get("schema_version")
-        except (OSError, ValueError, AttributeError):
-            out[path.stem] = None
-    return out
+    lines, skipped, _ = _query_lines(path)
+    if skipped:
+        logger.warning("%s: %d unreadable line(s) of %s skipped (the uq stage runs them again)",
+                       run, skipped, path)
+    return {qid: UQQuery(line.get("meta") or {}, line.get("step_scores"), line.get("final"))
+            for qid, line in lines.items() if wanted is None or qid in wanted}
 
 
-def load_uq_files(run_dir: Union[str, Path], run: str, query_ids: Iterable[str], schema_version: int,
-                  min_schema: int) -> Dict[str, UQFile]:
-    """``{qid: (meta, steps, final)}`` of the uq run *run* (light, see
-    :func:`read_uq_file`; either layout), read once for every evaluation; a
-    query without an output is left out.  An output of an older schema from
-    *min_schema* on (the oldest whose fields the evaluation reads under
-    their current names) is kept and counted in an info line; an older one
-    (or one with no schema) is left out, with a warning."""
-    out: Dict[str, UQFile] = {}
-    old: Counter = Counter()
-    too_old: Counter = Counter()
-    for qid, (meta, steps, final) in _read_run(run_dir, run, query_ids, light=True).items():
-        schema = meta.get("schema_version")
-        if not isinstance(schema, int) or schema < min_schema:
-            too_old[schema] += 1
-            continue
-        if schema != schema_version:
-            old[schema] += 1
-        out[qid] = (meta, steps, final)
-    if too_old:
-        logger.warning("%s: %d query output(s) older than schema %d (%s) left out of the evaluation;"
-                       " run the uq stage again", run, sum(too_old.values()), min_schema, dict(too_old))
-    if old:
-        logger.info("%s: %d query output(s) of an older schema (%s), not %d: evaluated as they are",
-                    run, sum(old.values()), dict(old), schema_version)
-    return out
+def uq_done_queries(run_dir: Union[str, Path], run: str) -> set:
+    """The query ids saved in the run *run*'s summary."""
+    return set(_query_lines(uq_queries_file(run_dir, run))[0])
 
 
-def uq_schemas(run_dir: Union[str, Path], run: str) -> Dict[Any, int]:
-    """``{schema_version: queries}`` of the uq run *run*'s saved queries."""
-    return dict(Counter(_schemas(run_dir, run).values()))
+def read_uq_detail(run_dir: Union[str, Path], run: str, query_id: str,
+                   step_scores: Optional[Dict[str, List[Any]]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """``(steps, detail)`` of a query's detail file (``([], {})`` when it
+    has none): its step records, each with its scores of *step_scores* (the
+    query's summary columns) put back, and the final's detail fields."""
+    path = uq_detail_file(run_dir, run, query_id)
+    records = read_jsonl(path) if path.exists() else []
+    steps = [{k: v for k, v in r.items() if k != "record"} for r in records if r.get("record") == "step"]
+    detail = next(({k: v for k, v in r.items() if k != "record"} for r in records if r.get("record") == "final"), {})
+    if step_scores:
+        n = len(next(iter(step_scores.values())))
+        if not steps:
+            steps = [{} for _ in range(n)]
+        if len(steps) != n:
+            raise ValueError(f"{path}: {len(steps)} step records, {n} step scores in {QUERIES_FILE}")
+        steps = [{**s, **{k: col[i] for k, col in step_scores.items()}} for i, s in enumerate(steps)]
+    return steps, detail
 
 
-def uq_done_queries(run_dir: Union[str, Path], run: str, schema_version: int) -> Tuple[set, set]:
-    """``(done, stale)`` query ids of the uq run *run*: done when saved
-    with *schema_version*, stale when with another schema (the uq stage runs
-    the query again; the evaluation scores it as it is until then)."""
-    done, stale = set(), set()
-    for qid, schema in _schemas(run_dir, run).items():
-        (done if schema == schema_version else stale).add(qid)
-    return done, stale
+def load_uq_steps(run_dir: Union[str, Path], run: str,
+                  queries: Dict[str, UQQuery]) -> Dict[str, List[Dict[str, Any]]]:
+    """``{qid: steps}`` of *queries* (:func:`load_uq_queries`), read from
+    their detail files with their step scores (:func:`read_uq_detail`)."""
+    return {qid: read_uq_detail(run_dir, run, qid, q.step_scores)[0] for qid, q in queries.items()}
 
+
+def read_uq_query(run_dir: Union[str, Path], run: str, query_id: str,
+                  query: UQQuery) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """``(meta, steps, final)`` of one query, both places joined: *query*
+    (its summary line, :func:`load_uq_queries`), its steps with their
+    scores and its final with its detail fields."""
+    steps, detail = read_uq_detail(run_dir, run, query_id, query.step_scores)
+    final = None if query.final is None else {**query.final, **detail}
+    return query.meta, steps, final

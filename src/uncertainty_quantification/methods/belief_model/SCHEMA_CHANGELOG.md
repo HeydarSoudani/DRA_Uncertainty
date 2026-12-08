@@ -1,11 +1,25 @@
 # Belief file schema history
 
-How the per-query belief file (`uq/belief_model/{model}/{query_id}.jsonl` since
-the uq stage, `belief/{model}/{query_id}.jsonl` before; written by
-`utils.run_files.save_uq_file`) changed from one `schema_version` to the next,
-newest first. The current schema is described in [README.md](README.md) ("Saved records")
+How the belief model's files (since schema 59: the summary line in
+`uq/belief_model/{model}/queries.jsonl` and the detail file
+`uq/belief_model/{model}/queries/{query_id}.jsonl`, written by
+`utils.run_files.save_uq_query`; before: one `uq/belief_model/{model}/{query_id}.jsonl`
+per query, and `belief/{model}/{query_id}.jsonl` before the uq stage)
+changed from one `schema_version` to the next, newest first. The current schema is described in [README.md](README.md) ("Saved records")
 and in the docstring of [method.py](method.py). The move to the uq stage changed
 no field (schema 57 kept).
+
+## 59 (was 58)
+
+The uq stage's two-place layout (`utils.run_files.uq`): per query one line
+of `queries.jsonl` (meta, each step's `certainty` as `step_scores`, the
+final record without `beliefs`, `references`, `agent_turn` and `reply`)
+and a detail file `queries/{query_id}.jsonl` (the step records without
+`certainty`, then those final fields); the readable view in
+`queries/{query_id}.md`. No record carries `question` or
+`schema_version` any more (the schema is a setting in `run_config.json`),
+and a detail line no `query_id` (the file is named by it). No field changed
+its meaning.
 
 ## 58 (was 57)
 

@@ -20,8 +20,8 @@ from . import metrics as m
 
 def uq_cost(files: Dict[str, Any]) -> GroupResult:
     """The rows and per-query values of a uq run's *files*
-    (``utils.run_files.load_uq_files``); empty when none records tokens."""
-    usage = {q: f[0].get("tokens") or {} for q, f in files.items()}
+    (``utils.run_files.load_uq_queries``); empty when none records tokens."""
+    usage = {q: f.meta.get("tokens") or {} for q, f in files.items()}
     if not any(u.get("total_tokens") is not None for u in usage.values()):
         return GroupResult()
     res = GroupResult(per_query={q: {"tokens": u.get("total_tokens"), "calls": u.get("num_calls")}

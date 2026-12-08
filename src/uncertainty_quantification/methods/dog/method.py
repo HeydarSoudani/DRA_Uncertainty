@@ -66,16 +66,17 @@ Where it departs from DoG's code, and why:
   any other API error is not a missing DAG: the query is not saved and the
   next uq stage runs it again, as for every uq method.
 
-Records of a query (its line of ``uq/dog/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
+Its line of ``uq/dog/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 4::
 
-    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
-             "tool_steps": 13, "prompt_chars": 25120,
-             "tokens": {"input_tokens": 7034, "output_tokens": 2210, "total_tokens": 9244, "num_calls": 1}}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.62, "parsed": true,
-             "answer": "Matthew Arnum Barnor", "reply": "...", "finish_reason": "stop", "error": null,
-             "features": {"v3_consistency": 1.0, ..., "frac_orphan": 0.25},
-             "agent_support_strength": 0.8, "dag": {...}}
+    {"query_id": "q1",
+     "meta": {"tool_steps": 13, "prompt_chars": 25120,
+              "tokens": {"input_tokens": 7034, "output_tokens": 2210, "total_tokens": 9244, "num_calls": 1}},
+     "final": {"confidence": 0.62, "parsed": true, "finish_reason": "stop", "error": null,
+               "features": {"v3_consistency": 1.0, ..., "frac_orphan": 0.25},
+               "agent_support_strength": 0.8}}
 
+and the DAG in the query's detail file ``uq/dog/{model}/queries/{qid}.jsonl``
+(``{"record": "final", "dag": {...}}``; ``detail_fields``).
 ``confidence`` (the prior's) and ``features`` are null without a DAG
 (``parsed`` false; the reply is kept); the evaluation leaves such a query
 out.  ``agent_support_strength`` is the builder's ``support_strength`` of
@@ -85,6 +86,8 @@ not score it either).  The prompts are ``prompts/system.txt`` (``Zf``) and
 
 Schema 2 (2026-12-01): the common final fields (``finish_reason``,
 ``error``); a context-window error saved.
+Schema 4 (2026-12-08): the summary line of ``utils.run_files.uq``, the DAG
+in the detail file; no ``answer``, no parsed ``reply`` (the DAG is it).
 """
 
 from typing import Any, Callable, Dict, Optional
@@ -130,8 +133,8 @@ class DogUQ(TrajectoryBaseline):
                    "(DoG, NeurIPS 2026, reference code of its playground)")
     #: Schema 3 (2026-12-07): the committed answer also reads an ``Exact
     #: Answer:`` inside a line (``agent_answer``).
-    schema_version = 3
-    eval_min_schema = 3
+    schema_version = 4
+    detail_fields = ("dag",)
     scores = (Score("DoG (prior)", "dog_prior", "confidence", headline=True),)
     #: DoG's per-run nested-CV calibration of the saved features
     #: (``evaluation/uq/dog``; ``mode``: how each value was made).
@@ -159,7 +162,7 @@ class DogScorer(UQScorer):
         given = tool_steps(saved, docs_of, self.max_passage_tokens)
         prompt = build_prompt(saved.question, given)
         meta: Dict[str, Any] = {"tool_steps": len(given.steps), "prompt_chars": len(prompt)}
-        final = final_fields(given.answer, features=None, agent_support_strength=None, dag=None)
+        final = final_fields(features=None, agent_support_strength=None, dag=None)
         before = self.llm.token_meter.snapshot()
         progress("DoG builder call")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}]

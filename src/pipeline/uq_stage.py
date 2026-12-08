@@ -20,13 +20,14 @@ saved prefixes; the generation itself is never changed.
 (``uq_methods``; other saved settings remove the run's files and run every
 query again), the queries left, then :func:`run_uq_method`.
 
-Each query's output is appended as one line to ``uq/{run}/queries.jsonl``
-(``utils.run_files.append_uq_query``) as soon as the query ends; a method
-saving per query (``UQMethod.per_query_files``: the belief model) writes
-``uq/{run}/{qid}.jsonl`` (``utils.run_files.save_uq_file``) and its readable
-view ``uq/{run}/{qid}.md``.  ``queries.jsonl`` is rewritten with one line
-per query before and after a method runs (``compact_uq_queries``).  A query
-saved with the method's schema is done: the stage resumes.  A query whose output failed for
+Each query's output is saved as soon as the query ends
+(``utils.run_files.save_uq_query``): its detail file
+``uq/{run}/queries/{qid}.jsonl`` (and readable view ``{qid}.md``) when it
+has steps or detail fields, then its line of ``uq/{run}/queries.jsonl``.
+``queries.jsonl`` is rewritten with one line per query before and after a
+method runs (``compact_uq_queries``).  A query with a line is done: the
+stage resumes.  The method's ``schema_version`` is one of its settings, so
+a run of another schema is removed and run again.  A query whose output failed for
 a reason other than the method's own reply (an API error, an exception) is
 not saved, so the next call runs it again; the stage lists these queries at
 its end.  Parallel threads take the queries from one queue, each thread
@@ -61,9 +62,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS
-from utils.io import atomic_write_text
 from utils.progress import WorkerBars
-from utils.run_files import append_uq_query, compact_uq_queries, save_uq_file, scan_queries, uq_dir, uq_done_queries
+from utils.run_files import compact_uq_queries, save_uq_query, scan_queries, uq_dir, uq_done_queries
 from utils.run_files.run_config import read_run_config
 
 from .run_config import set_uq_config, uq_config_diffs
@@ -94,10 +94,9 @@ class MethodWork:
         section: Its settings (``UQMethod.settings``), saved as the run's.
         diffs:   How the saved settings differ (non-empty: its files are
                  removed and every finished query runs again).
-        todo:    The finished queries without a file of its schema, this
-                 call's generated ones first, ``--limit`` applied.
-        done:    The finished queries with one (none after other settings).
-        stale:   The files of an older schema.
+        todo:    The finished queries not saved, this call's generated
+                 ones first, ``--limit`` applied.
+        done:    The finished queries saved (none after other settings).
     """
     method: Any
     run: str
@@ -105,7 +104,6 @@ class MethodWork:
     diffs: List[str]
     todo: List[str]
     done: Set[str]
-    stale: Set[str]
 
 
 #: The phases of the stage (:func:`method_phase`), run in this order.
@@ -252,18 +250,17 @@ def uq_server(methods: List[Any], agent_server: bool) -> Iterator[Optional[Any]]
 def method_work(plan: RunPlan, method, finished: Set[str]) -> MethodWork:
     """*method*'s work in the run (:class:`MethodWork`): its settings against
     the saved ones, and the queries of the run (*finished*: those with a
-    finished trajectory) not saved with its schema."""
+    finished trajectory) not saved."""
     run_dir = Path(plan.run_dir)
     run = method.run_name(method.ctx.uq_model_name)
     section = method.settings()
     diffs = uq_config_diffs(run_dir, run, section)
-    done, stale = (set(), set()) if diffs else uq_done_queries(run_dir, run, method.schema_version)
+    done = set() if diffs else uq_done_queries(run_dir, run)
     todo = [qid for qid in plan.all_questions if qid in finished and qid not in done]
     todo.sort(key=lambda qid: qid not in plan.queries)   # this call's generated queries first
     if plan.limit is not None and plan.limit > 0:
         todo = todo[:plan.limit]
-    return MethodWork(method=method, run=run, section=section, diffs=diffs, todo=todo, done=done & finished,
-                      stale=stale & finished)
+    return MethodWork(method=method, run=run, section=section, diffs=diffs, todo=todo, done=done & finished)
 
 
 def _record_settings(run_dir: Path, work: MethodWork) -> None:
@@ -306,8 +303,6 @@ def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers:
         _record_settings(run_dir, work)
         if work.done:
             print(f"[UQ] {run}: found {len(work.done)} queries saved: skipping them")
-        if work.stale:
-            print(f"[UQ] {run}: {len(work.stale)} queries saved with an older schema: running them again")
         method.ctx.workers = resolve_uq_workers(workers, copies, method)
         method.prepare()
         print(f"\n[UQ] Running {run} on {len(work.todo)} queries, saving to {uq_dir(run_dir, run)}/...")
@@ -322,8 +317,8 @@ def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers:
 def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever_name: str,
                   agent_model: str, stopping: Tuple[Optional[threading.Event], ...] = ()) -> int:
     """Run *method* over the saved runs of *qids* and save each query's
-    output as it ends (``append_uq_query``, or ``save_uq_file`` for a method
-    with ``per_query_files``); returns the number of queries saved.
+    output as it ends (``save_uq_query``); returns the number of queries
+    saved.
 
     Args:
         run_dir: The run directory (its ``trajectory/`` and ``generation/``).
@@ -331,7 +326,7 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
         method: The ``UQMethod`` (prepared); one scorer per worker thread,
             built here before the threads start (only the first prints its
             settings).
-        qids: The finished queries not saved with the method's schema.
+        qids: The finished queries not saved.
         retriever_name: The run's retriever (``corpus_doc``).
         agent_model: The run's agent (``shared.NO_TURN_AGENTS``).
         stopping: The ``stopping`` events of the vLLM servers the method
@@ -342,13 +337,9 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
     from uncertainty_quantification.shared import corpus_doc, read_saved_query
 
     run_dir = Path(run_dir)
-    out_dir = uq_dir(run_dir, run)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    per_query = method.per_query_files
-    if not per_query:
-        # One line per query before appending (a stale query's line is
-        # replaced by its new one at the end).
-        compact_uq_queries(run_dir, run)
+    uq_dir(run_dir, run).mkdir(parents=True, exist_ok=True)
+    # One line per query before appending.
+    compact_uq_queries(run_dir, run)
     docs_of: Optional[Callable[[List[str]], List[Dict[str, Any]]]] = None
     if method.reads_documents:
         from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
@@ -383,15 +374,9 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
         if out.failed:
             logger.warning("%s of %s not saved (%s failed); the next uq stage runs it again", run, qid, out.failed)
             return out.failed
-        if not per_query:
-            if out.md is not None:
-                raise ValueError(f"{method.name} returned a readable view: only a method with per_query_files writes one")
-            append_uq_query(run_dir, run, qid, saved.question, method.schema_version, out.meta, out.steps, out.final)
-            return None
-        # The .jsonl last: it marks the query as done.
-        if out.md is not None:
-            atomic_write_text(out_dir / f"{qid}.md", out.md)
-        save_uq_file(run_dir, run, qid, saved.question, method.schema_version, out.meta, out.steps, out.final)
+        save_uq_query(run_dir, run, qid, meta=out.meta, steps=out.steps, final=out.final,
+                      step_key=method.step_key, step_fields=method.step_scores,
+                      detail_fields=method.detail_fields, md=out.md)
         return None
 
     # Verbose prints each query's output, which live bars would scramble:
@@ -420,8 +405,7 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
         run_query_threads(workers, run_worker, todo, flags, name="uq")
     finally:
         bars.close()
-        if not per_query:
-            compact_uq_queries(run_dir, run)
+        compact_uq_queries(run_dir, run)
     if not_saved:
         shown = sorted(not_saved)[:20]
         print(f"[UQ] {run}: {len(not_saved)} queries not saved (run again by the next uq stage): "

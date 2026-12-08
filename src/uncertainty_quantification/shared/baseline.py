@@ -68,14 +68,14 @@ def baseline_input(saved: SavedQuery, docs_of: Optional[DocsOf], max_passage_tok
     return BaselineInput(question=saved.question, steps=steps, answer=steps.answer, ideas=answer_candidates(saved))
 
 
-def final_fields(answer: str, **extra: Any) -> Dict[str, Any]:
+def final_fields(**extra: Any) -> Dict[str, Any]:
     """The final line of a baseline before its call: ``confidence`` (the
     score, null without one), ``parsed`` (the reply gave a score),
-    ``answer`` (the committed answer judged), ``reply``, ``finish_reason``
-    (of the last call) and ``error`` (why no reply was read, e.g. a prompt
-    past the context window), then the method's *extra* fields."""
-    return {"confidence": None, "parsed": False, "answer": answer, "reply": None, "finish_reason": None,
-            "error": None, **extra}
+    ``reply`` (saved only when not parsed, ``utils.run_files.uq``),
+    ``finish_reason`` (of the last call) and ``error`` (why no reply was
+    read, e.g. a prompt past the context window), then the method's *extra*
+    fields."""
+    return {"confidence": None, "parsed": False, "reply": None, "finish_reason": None, "error": None, **extra}
 
 
 def context_window_error(exc: BaseException) -> Optional[str]:

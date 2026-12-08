@@ -26,10 +26,9 @@ Where it departs from its sources, and why:
   put 100; DoG (arXiv 2612.03206, App. K.2), whose verbalized baseline is a
   separate call (``verb_1s``), excludes the query.
 
-Records of a query (its line of ``uq/verbalized_confidence/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
+Its line of ``uq/verbalized_confidence/queries.jsonl`` (``utils.run_files.uq``), schema_version 3::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "..."}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.85, "stated": true}
+    {"query_id": "q1", "final": {"confidence": 0.85, "stated": true}}
 
 ``confidence`` is in [0, 1], null when the answer states none (no confidence
 line, a tool call or narration as the final text; ``stated`` false).  The
@@ -55,9 +54,9 @@ class VerbalizedConfidenceUQ(UQMethod):
     uses_llm = False
     #: Schema 2 (2026-12-07): the confidence also reads a value in
     #: brackets and after an emphasized label without a colon
-    #: (``confidence``).
-    schema_version = 2
-    eval_min_schema = 2
+    #: (``confidence``).  Schema 3 (2026-12-08): the summary line of
+    #: ``utils.run_files.uq`` (no question, schema in the settings).
+    schema_version = 3
     scores = (Score("Verbalized confidence", "verbalized_confidence", "confidence", headline=True, missing=0.5),)
 
     def new_scorer(self) -> "VerbalizedConfidenceScorer":

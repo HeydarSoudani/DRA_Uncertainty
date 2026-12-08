@@ -32,7 +32,7 @@ ours:
 Rows (``uncertainty`` group, ``uq_scores``), for the score of
 ``SufficientContextUQ.calibrated_scores`` (``SC + confidence (CV)``, the
 headline) and the baseline ``Confidence alone (CV)`` (``metrics.py``):
-``{label} AUROC``, ``{label} Brier``, ``{label} ECE`` and ``{label}: left out``.  Per query:
+``{label} AUROC``, ``{label} PRR``, ``{label} Brier``, ``{label} ECE`` and ``{label}: left out``.  Per query:
 their columns (``sc_cv``, ``confidence_alone_cv``).  No LLM call.
 """
 

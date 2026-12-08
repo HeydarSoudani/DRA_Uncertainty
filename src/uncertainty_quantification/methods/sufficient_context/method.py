@@ -78,20 +78,18 @@ Where it departs from the paper, and why:
   no label, its reason saved in ``error``; any other API error is not saved
   and the next uq stage runs the query again.
 
-Records of a query (its line of ``uq/sufficient_context/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema 3::
+Its line of ``uq/sufficient_context/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 6::
 
-    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
-             "documents": 63, "context_chars": 121034,
-             "tokens": {"input_tokens": 31034, "output_tokens": 640, "total_tokens": 31674, "num_calls": 1}}
-    last    {"record": "final", "query_id": "q1", "confidence": 1.0, "parsed": true, "answer": "Paris",
-             "reply": "### EXPLANATION ...", "finish_reason": "stop", "error": null,
-             "label": 1, "label_mode": "full", "chunks": null, "calls": 1, "chunk_labels": null,
-             "full_error": null, "timestamp": "2026-11-18", "timestamp_source": "run_config"}
+    {"query_id": "q1",
+     "meta": {"documents": 63, "context_chars": 121034,
+              "tokens": {"input_tokens": 31034, "output_tokens": 640, "total_tokens": 31674, "num_calls": 1}},
+     "final": {"confidence": 1.0, "parsed": true, "finish_reason": "stop", "error": null,
+               "label": 1, "label_mode": "full", "chunks": null, "calls": 1, "chunk_labels": null,
+               "full_error": null}}
 
 The common fields (``shared.baseline.final_fields``): ``confidence`` is
 ``float(label)`` (null without a label), ``parsed`` the label was read,
-``answer`` the agent's committed answer (recorded, not shown to the
-autorater), ``reply`` and ``finish_reason`` of the call that decided the
+``reply`` (saved only when not parsed) and ``finish_reason`` of the call that decided the
 label (the full call; in chunk mode the first chunk labeled 1, else the
 last chunk called; ``finish_reason`` "length" is a reply cut at
 :data:`MAX_TOKENS`, not a refusal), ``error`` why no label could be made
@@ -100,8 +98,8 @@ last chunk called; ``finish_reason`` "length" is a reply cut at
 number of chunks, null in full mode), ``calls`` (autorater calls made, the
 failed full call included), ``chunk_labels`` (each called chunk's label, in
 order; null in full mode), ``full_error`` (the context-window error of the
-full call that sent the query to chunks; null in full mode), ``timestamp``
-and ``timestamp_source``.  ``label`` is null when the deciding reply(s)
+full call that sent the query to chunks; null in full mode).  The
+prompt's date is in the settings (``prompt_date``).  ``label`` is null when the deciding reply(s)
 state none (``parsed`` false) or ``error`` is set; the evaluation leaves
 such a query out.
 
@@ -113,7 +111,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ...base import DocsOf, Score, UQOutput, UQScorer
-from ...shared.agent_answer import committed_answer
 from ...shared.baseline import (TrajectoryBaseline, baseline_llm, context_window_error, final_fields,
                                 last_finish_reason, usage_since)
 from ...shared.prompts import read_prompt
@@ -219,8 +216,9 @@ class SufficientContextUQ(TrajectoryBaseline):
     #: Answer:`` inside a line (``agent_answer``).  Schema 5 (2026-12-07):
     #: the prompt's date is the run's (``run_config.json``), not the
     #: trajectory file's modification day.
-    schema_version = 5
-    eval_min_schema = 5
+    #: Schema 6 (2026-12-08): the summary line of ``utils.run_files.uq``; no
+    #: ``answer``; the prompt's date in the settings, not per query.
+    schema_version = 6
     scores = (Score("SC label", "sc_label", "label", headline=True),)
     calibrated_scores = (Score("SC + confidence (CV)", "sc_cv", "confidence", headline=True),)
     prompt_dir = PROMPT_DIR
@@ -229,7 +227,7 @@ class SufficientContextUQ(TrajectoryBaseline):
         return {**super().settings(), "max_tokens": MAX_TOKENS, "prompt": "appendix_c1",
                 "context": "all unique documents seen, first-seen order",
                 "fallback": {"rule": "chunks, sufficient if any chunk is", "chunk_tokens": CHUNK_TOKENS},
-                "timestamp": TIMESTAMP_SOURCE}
+                "timestamp": TIMESTAMP_SOURCE, "prompt_date": run_date(Path(self.ctx.run_dir))}
 
     def new_scorer(self) -> "SufficientContextScorer":
         return SufficientContextScorer(baseline_llm(self.call_llm()), self.max_passage_tokens(),
@@ -275,9 +273,8 @@ class SufficientContextScorer(UQScorer):
         context = "\n\n".join(blocks)
         timestamp = self.timestamp
         meta: Dict[str, Any] = {"documents": len(docs), "context_chars": len(context)}
-        final = final_fields(committed_answer(saved.answer) if saved.answer else "",
-                             label=None, label_mode="full", chunks=None, calls=0, chunk_labels=None,
-                             full_error=None, timestamp=timestamp, timestamp_source=TIMESTAMP_SOURCE)
+        final = final_fields(label=None, label_mode="full", chunks=None, calls=0, chunk_labels=None,
+                             full_error=None)
         before = self.llm.token_meter.snapshot()
 
         progress("sufficient context autorater call")

@@ -72,24 +72,26 @@ recomputes are kept per query; the values are the port's, checked equal).
 
 Run: ``uq/rupa/``.
 
-Records of a query (its line of ``uq/rupa/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 4::
+Its line of ``uq/rupa/queries.jsonl`` (``utils.run_files.uq``), schema_version 5::
 
-    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
-             "agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160, "dropped_calls": 0}
-    steps   {"record": "step", "query_id": "q1", "step": 1, "kind": "search", "searches": 2,
-             "calls": 1, "tokens": 512, "u": 0.31,
-             "effective_ui": .., "risk": .., "propagation": .., "combined_propagation": ..,
-             "graph_uncertainty": .., "graph_edge_count": .., "graph_total_weight": ..,
-             "graph_max_edge_weight": .., "interaction_gap": .., "momentum": .., "repetition": ..,
-             "observation": .., "stagnation": ..}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.62, "tau_score": 0.61,
-             "max_risk": .., "mean_propagation": .., "mean_graph_uncertainty": ..,
-             "mean_interaction_gap": .., "search_confidences": [0.58, ...], "u": [0.31, ...],
-             "error": null}
+    {"query_id": "q1",
+     "meta": {"agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160, "dropped_calls": 0},
+     "step_scores": {"step": [1, 2, ...], "u": [0.31, ...]},
+     "final": {"confidence": 0.62, "tau_score": 0.61, "max_risk": .., "mean_propagation": ..,
+               "mean_graph_uncertainty": .., "mean_interaction_gap": .., "search_confidences": [0.58, ...],
+               "error": null}}
 
-``u`` of the final line has one value per agent step, None where a step has
-none (RUPA's ``ui`` of a step is its ``u``; its ``mean_risk``, the
-``tau_score``, is not saved twice).  A query without a score has ``error``
+and its detail file ``uq/rupa/queries/{qid}.jsonl``, one line per step::
+
+    {"record": "step", "step": 1, "kind": "search", "searches": 2, "calls": 1, "tokens": 512,
+     "effective_ui": .., "risk": .., "propagation": .., "combined_propagation": ..,
+     "graph_uncertainty": .., "graph_edge_count": .., "graph_total_weight": ..,
+     "graph_max_edge_weight": .., "interaction_gap": .., "momentum": .., "repetition": ..,
+     "observation": .., "stagnation": ..}
+
+``u`` has one value per agent step, None where a step has none (RUPA's
+``ui`` of a step is its ``u``; its ``mean_risk``, the ``tau_score``, is not
+saved twice); ``search_confidences`` one per configuration of the search.  A query without a score has ``error``
 and step lines with the U fields only.
 
 Every value is saved to 4 decimals (``utils.run_files.uq.clean_record``),
@@ -101,6 +103,8 @@ keyword check for the observation, no LLM; schema 2's U was a judge LLM's
 (``--step-u``, removed).
 Schema 4 (2026-12-07): the observation quality from the search outcome,
 not RUPA's keyword check.
+Schema 5 (2026-12-08): the summary line and detail file of
+``utils.run_files.uq``; ``u`` in ``step_scores``, not the final.
 """
 
 from typing import Any, Callable, Dict, Optional
@@ -140,8 +144,8 @@ class RupaUQ(UQMethod):
     uses_llm = False
     reads_documents = True
     needs_logprobs = True
-    schema_version = 4
-    eval_min_schema = 4
+    schema_version = 5
+    step_scores = ("u",)
     scores = (Score("RUPA (default)", "rupa_default", "confidence", headline=True, probability=False),)
     calibrated_scores = (Score("RUPA (tuned, CV)", "rupa_cv", "confidence", headline=True, probability=False),)
 
@@ -171,7 +175,7 @@ class RupaScorer(UQScorer):
         us = step_uncertainties(self.run_dir, saved, self.tokenizer, mean_nll)
         steps, u, u_lines = us.steps, us.u, us.lines
         final: Dict[str, Any] = {"confidence": None, **{k: None for k in _SUMMARY}, "search_confidences": None,
-                                 "u": [line["u"] for line in u_lines] or None, "error": us.error}
+                                 "error": us.error}
         if us.error:
             return UQOutput(meta=us.meta, steps=u_lines, final=final)
 

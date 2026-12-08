@@ -46,16 +46,17 @@ Where it departs from the paper, and why:
 * Self-certainty's sign: the paper "reverses" the KL to an uncertainty;
   u = -KL here.
 
-Records of a query (its line of ``uq/{method}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 1::
+Its line of ``uq/{method}/queries.jsonl`` (``utils.run_files.uq``), schema_version 2::
 
-    line 1  {"record": "meta", "schema_version": 1, "query_id": "q1", "question": "...",
-             "agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160,
-             "dropped_calls": 0}
-    steps   {"record": "step", "query_id": "q1", "step": 1, "kind": "search", "searches": 2,
-             "calls": 1, "tokens": 512, "u": 0.41}
-    last    {"record": "final", "query_id": "q1", "confidence_last": .., "confidence_mean": ..,
-             "confidence_max": .., "u_last": .., "u_mean": .., "u_max": .., "u": [0.41, ...],
-             "error": null}
+    {"query_id": "q1",
+     "meta": {"agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160, "dropped_calls": 0},
+     "step_scores": {"step": [1, 2, ...], "u": [0.41, ...]},
+     "final": {"confidence_last": .., "confidence_mean": .., "confidence_max": .., "u_last": .., "u_mean": ..,
+               "u_max": .., "error": null}}
+
+and its detail file ``uq/{method}/queries/{qid}.jsonl``, one line per step::
+
+    {"record": "step", "step": 1, "kind": "search", "searches": 2, "calls": 1, "tokens": 512}
 
 ``u`` holds one value per agent step, None for a step without tokens.  A
 query without its logprobs file, without agent steps, or with a step without
@@ -89,8 +90,10 @@ class WhiteBoxUQ(UQMethod):
     tasks = ("qa",)
     uses_llm = False
     needs_logprobs = True
-    schema_version = 1
-    eval_min_schema = 1
+    #: Schema 2 (2026-12-08): the summary line and detail file of
+    #: ``utils.run_files.uq``; ``u`` in ``step_scores``, not the final.
+    schema_version = 2
+    step_scores = ("u",)
     #: Its formula, recorded in the settings.
     formula: ClassVar[str] = ""
 
@@ -125,8 +128,7 @@ class WhiteBoxScorer(UQScorer):
               progress: Callable[[str], None]) -> UQOutput:
         us = step_uncertainties(self.run_dir, saved, self.tokenizer, self.step_u)
         final: Dict[str, Any] = {**{f"confidence_{a}": None for a in AGGREGATES},
-                                 **{f"u_{a}": None for a in AGGREGATES},
-                                 "u": [line["u"] for line in us.lines] or None, "error": us.error}
+                                 **{f"u_{a}": None for a in AGGREGATES}, "error": us.error}
         if us.error:
             return UQOutput(meta=us.meta, steps=us.lines, final=final)
         u = us.u

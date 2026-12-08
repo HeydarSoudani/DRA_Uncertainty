@@ -1,5 +1,6 @@
 """A uq run's confidence against the correctness of the agent's answer: does
-it rank correct answers above wrong ones (AUROC), and is it calibrated
+it rank correct answers above wrong ones (AUROC), does rejecting the least
+confident answers raise the accuracy of the rest (PRR), and is it calibrated
 (Brier, ECE)?
 
 QA datasets, once per uq run, every method.  Per query: y is the correctness
@@ -8,7 +9,7 @@ a judge error leaves the query out).  The scores are those the run's method
 declares (``UQMethod.scores``, :class:`uncertainty_quantification.Score`),
 each read from the field it names in the query's final record
 (``utils.run_files.uq``), in [0, 1] (a score with ``probability`` False:
-any scale, higher = more likely correct; AUROC only):
+any scale, higher = more likely correct; AUROC and PRR only):
 
 * ``headline``: the method's main score; the queries measured are the judged
   ones with it;
@@ -30,7 +31,9 @@ Rows (``uncertainty`` group), per score: ``{label}: missing (scored m)`` (a
 score with ``missing``: the queries scored m), ``{label}: left out`` (the
 judged queries the score is not measured on: no final line, no value, or
 no headline score; only when there is one, so a parse failure of the
-method shows), ``{label} AUROC`` (bootstrap CI over queries), ``{label}
+method shows), ``{label} AUROC`` and ``{label} PRR`` (prediction rejection
+ratio over the full rejection curve, ``shared.measures.prr``; each with a
+bootstrap CI over queries), ``{label}
 Brier`` and ``{label} ECE`` (10 equal-width bins; bootstrap CI over
 queries; not for a score with ``probability`` False).  Per query: each score's column (the raw value, blank when
 missing) and its ``_label`` column when it has one.  No LLM call.
@@ -43,7 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 
 from ..shared.context import UQ_RUN, EvalContext, EvalSetup
-from ..shared.measures import auroc, bootstrap_ci, brier, ece
+from ..shared.measures import auroc, bootstrap_ci, brier, ece, prr
 from ..shared.result import GroupResult
 from . import metrics as m
 
@@ -103,6 +106,8 @@ def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: L
             res.add(m.GROUP, m.left_out_row(s.label), len(judged) - len(scored), n=len(judged))
         res.add(m.GROUP, m.auroc_row(s.label), stat(auroc, s.column)(scored),
                 *bootstrap_ci(scored, stat(auroc, s.column)), len(scored))
+        res.add(m.GROUP, m.prr_row(s.label), stat(prr, s.column)(scored),
+                *bootstrap_ci(scored, stat(prr, s.column)), len(scored))
         if not s.probability:       # a confidence on another scale: a ranking only
             continue
         res.add(m.GROUP, m.brier_row(s.label), stat(brier, s.column)(scored), n=len(scored))

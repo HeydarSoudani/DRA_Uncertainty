@@ -64,14 +64,15 @@ Where it departs from DoG, and why:
   score; a reply without logprobs (a host fault) and any other error are
   not saved, and the next uq stage runs the query again.
 
-Records of a query (its line of ``uq/p_true/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 3::
+Its line of ``uq/p_true/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 4::
 
-    line 1  {"record": "meta", "schema_version": 3, "query_id": "q1", "question": "...",
-             "tool_steps": 13, "prompt_chars": 61234,
-             "tokens": {"input_tokens": 11034, "output_tokens": 2, "total_tokens": 11036, "num_calls": 1}}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.83, "parsed": true,
-             "answer": "Matthew Arnum Barnor", "reply": "True", "finish_reason": "stop", "error": null,
-             "ideas": ["Matthew Arnum Barnor"], "token_position": 0, "true_mass": 0.71, "false_mass": 0.146}
+    {"query_id": "q1",
+     "meta": {"tool_steps": 13, "prompt_chars": 61234,
+              "tokens": {"input_tokens": 11034, "output_tokens": 2, "total_tokens": 11036, "num_calls": 1}},
+     "final": {"confidence": 0.83, "parsed": true, "finish_reason": "stop", "error": null,
+               "token_position": 0, "true_mass": 0.71, "false_mass": 0.146}}
+
+``reply`` is saved only when it was not parsed.
 
 ``confidence`` is null when the reply has no True/False token (``parsed``
 false; DoG: "marked as missing") or the prompt did not fit (``error``); the
@@ -81,6 +82,8 @@ Schema 2 (2026-12-01): τ from ``shared.tool_steps`` in K.1's fields,
 nothing cut; a query without an answer is called; common final fields.
 The hosts (2026-12-03: OpenRouter's Reka, before local vLLM FP8) are a
 setting (``openrouter_provider``): files of other hosts are made again.
+Schema 4 (2026-12-08): the summary line of ``utils.run_files.uq``; no
+``answer`` or ``ideas`` (read from the trajectory).
 """
 
 from dataclasses import dataclass
@@ -128,8 +131,7 @@ class PTrueUQ(TrajectoryBaseline):
     reads_uq_logprobs = True
     #: Schema 3 (2026-12-07): the committed answer also reads an ``Exact
     #: Answer:`` inside a line (``agent_answer``).
-    schema_version = 3
-    eval_min_schema = 3
+    schema_version = 4
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -200,7 +202,7 @@ class PTrueScorer(UQScorer):
         prompt = build_user_prompt(given.question, steps_text(given.steps.steps, STEP_HEADER), given.ideas,
                                    given.answer)
         meta: Dict[str, Any] = {"tool_steps": len(given.steps.steps), "prompt_chars": len(prompt)}
-        final = final_fields(given.answer, ideas=given.ideas, token_position=None, true_mass=None, false_mass=None)
+        final = final_fields(token_position=None, true_mass=None, false_mass=None)
         progress("P(True) call")
         call = self.call(prompt, meter)
         if call.failed:  # not saved: the next uq stage runs it again

@@ -1,32 +1,39 @@
 """The belief model as an uncertainty quantification method
 (``--uq-method belief_model``): :class:`BeliefModelUQ` and its scorer.
 
-The files of the belief model: ``uq/belief_model/{model}/{query_id}.jsonl``.
+The files of the belief model, under ``uq/belief_model/{model}/`` (one
+folder per belief LLM, ``--uq-model``; ``utils.run_files.uq``): one line per
+query in ``queries.jsonl`` (its meta, the step certainties and the final
+record's scores), and per query ``queries/{query_id}.jsonl`` (its detail)
+and ``queries/{query_id}.md`` (the readable belief).
 
-Saves what ``BeliefModel`` records into one JSONL file per query under
-``uq/belief_model/{model}/`` (one folder per belief LLM, ``--uq-model``): a ``meta`` line, then one
-``step`` line per search iteration, then, on a short-answer query, the final
-update's ``step`` line (``final_update`` true: the update on the answer
-turn's reasoning, without the final answer), then one ``final`` line (the
-final scorer on b_T and the final answer; a report has no final update and
-its s_T is the certainty of the last step's belief), when the query has an
-answer turn. The files are the input of the offline analysis and of belief
-model training. Every line carries ``query_id``; correctness labels stay in
-the accuracy output (``eval/generation/accuracy.jsonl``, same ``query_id``
-key). The run settings (agent, beliefs and belief update models, belief cap,
+``BeliefModel`` records a ``meta`` record, one ``step`` record per search
+iteration, then, on a short-answer query, the final update's ``step``
+record (``final_update`` true: the update on the answer turn's reasoning,
+without the final answer), then one ``final`` record (the final scorer on
+b_T and the final answer; a report has no final update and its s_T is the
+certainty of the last step's belief), when the query has an answer turn.
+The files are the input of the offline analysis and of belief model
+training (``utils.run_files.read_uq_query`` joins them back into
+``(meta, steps, final)``). Correctness labels stay in the accuracy output
+(``eval/generation/accuracy.jsonl``, same ``query_id`` key). The run settings (agent, beliefs and belief update models, belief cap,
 retriever) are in the run's ``run_config.json``; the per-iteration seen doc
 ids and queries in the trajectory file (``trajectory/{query_id}.jsonl``),
 which the uq stage reads (``pipeline.uq_stage``).
 
-Per-query JSONL schema (``uq/belief_model/{model}/{query_id}.jsonl``), schema_version 58::
+The records, schema_version 59, as ``read_uq_query`` gives them back.  In
+the files, the summary line holds ``meta``, ``step_scores`` (``{"iteration":
+[...], "certainty": [...]}``: each step's s_t, ``step_scores``) and the
+final record without its detail fields (``beliefs``, ``references``,
+``agent_turn``, ``reply``: ``detail_fields``); the detail file holds the
+step records without ``certainty``, then the final's detail fields::
 
-    line 1  {"record": "meta", "schema_version": 58, "query_id": "q1", "question": "...",
-             "num_beliefs": 3, "num_iterations": 8, "num_unique_docs": 34, "num_relevant": 6,
+    meta    {"num_beliefs": 3, "num_iterations": 8, "num_unique_docs": 34, "num_relevant": 6,
              "beliefs": [{"id": "B1", "text": "...", "kind": "closed"}, ...],
              "belief_info": {"model": ..., "query_shape": "multi_hop", "errors": [], "bank": "hit"},
              "tokens": {"input_tokens": 51234, "output_tokens": 8120, "total_tokens": 59354, "num_calls": 9}}
 
-    line 2  {"record": "step", "query_id": "q1", "iteration": 1, "agent_iteration": 0, "final_update": false,
+    step    {"iteration": 1, "agent_iteration": 0, "final_update": false,
              "num_subqueries": 1, "num_docs": 5, "num_new_docs": 5,
              "new_item_precision": 0.4,
              "num_new_relevant": 2, "num_repeated_relevant": 0, "num_irrelevant": 3,
@@ -55,11 +62,11 @@ Per-query JSONL schema (``uq/belief_model/{model}/{query_id}.jsonl``), schema_ve
              "agent_turn": "...",
              "reply": "...", "errors": []}
     ...
-            {"record": "step", "query_id": "q1", "iteration": 9, "agent_iteration": null, "final_update": true,
+            {"iteration": 9, "agent_iteration": null, "final_update": true,
              "num_subqueries": 0, "num_docs": 0, "num_new_docs": 0, "new_item_precision": null, ...,
              "certainty": 0.5, "called": true, "docs": [], "beliefs": [...], "updates": [...], ...,
              "agent_turn": "<the answer turn's reasoning>", "reply": "...", "errors": []}
-    last    {"record": "final", "query_id": "q1", "iteration": 9, "certainty": 0.7,
+    final   {"iteration": 9, "certainty": 0.7,
              "certainty_label": "probable", "certainty_formula": 0.5,
              "called": true,
              "final_score": {"status": "probable", "reason": "..."},
@@ -87,7 +94,7 @@ observations that entered in the step (with their verified spans).  The
 final line's ``certainty`` is s_T and its ``references`` gathers every
 belief's observations over the sample, and the candidates the update
 removed from it (``removed``, never shown).  The readable belief is in
-``uq/belief_model/{model}/{query_id}.md`` (``uncertainty_quantification.methods.belief_model.views.log_view``).
+``uq/belief_model/{model}/queries/{query_id}.md`` (``uncertainty_quantification.methods.belief_model.views.log_view``).
 
 The changes of every earlier schema are in
 ``uncertainty_quantification/methods/belief_model/SCHEMA_CHANGELOG.md``.
@@ -102,10 +109,7 @@ from ...shared.saved_query import SavedQuery
 logger = logging.getLogger(__name__)
 
 #: The schema of the belief files (``SCHEMA_CHANGELOG.md``).
-SCHEMA_VERSION = 58
-#: The oldest schema the evaluation reads: 58 (a belief with no supported
-#: candidate is "unknown"; older runs are rerun).
-EVAL_MIN_SCHEMA = 58
+SCHEMA_VERSION = 59
 
 
 class BeliefModelUQ(UQMethod):
@@ -121,9 +125,12 @@ class BeliefModelUQ(UQMethod):
     reads_documents = True
     #: Calls per search iteration (init, update, final score): the stage's server.
     uq_backend = "vllm"
-    per_query_files = True
     schema_version = SCHEMA_VERSION
-    eval_min_schema = EVAL_MIN_SCHEMA
+    #: s_t of each step in the summary line; the large final fields in the
+    #: query's detail file.
+    step_key = "iteration"
+    step_scores = ("certainty",)
+    detail_fields = ("beliefs", "references", "agent_turn", "reply")
     #: The rule-based score is the mean status probability of the final
     #: beliefs; the LLM score (s_T, the headline) is the final scorer's, set
     #: only when the scorer ran.

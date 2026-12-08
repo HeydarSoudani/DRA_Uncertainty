@@ -18,7 +18,7 @@ occurs in.  No LLM call.
 """
 
 from collections import Counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from uncertainty_quantification.methods.belief_model import GATE_ISSUES, ISSUES, issue_effect
 
@@ -37,13 +37,14 @@ def _role(code: str) -> str:
     return "+".join(r for r, on in (("gate", info.gate), ("unclean", info.unclean)) if on) or "none"
 
 
-def issue_summary(files: Dict[str, Tuple[Any, List[Dict], Any]]) -> GroupResult:
-    """The rows and the issue table of the belief *files* (``utils.run_files.load_uq_files``);
-    empty without an update call."""
+def issue_summary(steps_of: Dict[str, List[Dict[str, Any]]]) -> GroupResult:
+    """The rows and the issue table of the belief step records *steps_of*
+    (``{query_id: steps}``, ``EvalContext.uq_steps``); empty without an
+    update call."""
     calls = gate = 0
     count: Counter = Counter()
     in_calls: Counter = Counter()
-    for _meta, steps, _final in files.values():
+    for steps in steps_of.values():
         for r in steps:
             if not r.get("called"):
                 continue
@@ -79,4 +80,4 @@ class IssueEvaluator:
         return cls()
 
     def evaluate(self, ctx: EvalContext) -> GroupResult:
-        return issue_summary(ctx.uq_files)
+        return issue_summary(ctx.uq_steps())

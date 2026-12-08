@@ -1,9 +1,11 @@
 """The SFT samples (stage filter): the teacher's calls on the sft (train) and
 val (validation) splits, as (messages, reply) pairs.
 
-**Update and final score.**  The teacher's beliefs of an episode
-(``uq/belief_model/{teacher}/{qid}.jsonl`` of the generated run, written by
-stage teacher: dra_inference's uq stage, ``--uq-method belief_model``) are
+**Update and final score.**  The teacher's beliefs of an episode (its
+line of ``uq/belief_model/{teacher}/queries.jsonl`` of the generated run and
+its detail file ``queries/{qid}.jsonl``, joined by
+``utils.run_files.read_uq_query``; written by stage teacher: dra_inference's
+uq stage, ``--uq-method belief_model``) are
 replayed through
 the belief model (``chain.run_chain`` with a ``ReplayClient``): each call
 gets the teacher's saved reply, so the prompts are the belief model's own,
@@ -38,13 +40,15 @@ or score).
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from utils.io import write_jsonl
 
 from ..shared.chain import INIT, SCORE, UPDATE, ReplayClient, init_source, run_chain
 from ..shared.config import RunPaths, TrainingConfig
-from ..shared.inference import belief_schema_version, belief_uq_dir
+from ..shared.inference import belief_schema_version, belief_uq_run
 from ..shared.reward import score_probability, step_passes
 from ..shared.runs import DocumentStore, Episode, read_gold_rows
 from .rules import band_of, calibrated_grid, grid_warnings, unclean_issues
@@ -67,16 +71,32 @@ class Replayed(NamedTuple):
     wep: Optional[str]      # the teacher's final WEP (None: its score failed)
 
 
-def _read_teacher(episode: Episode, teacher: str):
-    """``(outcome, steps, final)`` of the teacher's belief file of
-    *episode* (outcome ``ok``, else why it is not usable)."""
-    from utils.run_files import read_uq_file
+@lru_cache(maxsize=None)
+def _teacher_run(run_dir: Path, teacher: str) -> Optional[Dict[str, Any]]:
+    """``{qid: UQQuery}`` of the teacher's belief run in *run_dir* (its
+    summary lines, read once); None when it was saved with another schema
+    (``run_config.json``)."""
+    from utils.run_files import load_uq_queries
+    from utils.run_files.run_config import read_run_config, uq_config_of
 
-    meta, steps, final = read_uq_file(belief_uq_dir(episode.run_dir, teacher) / f"{episode.qid}.jsonl")
-    if meta is None:
-        return "no_teacher_belief", [], None
-    if meta.get("schema_version") != belief_schema_version():
+    run = belief_uq_run(teacher)
+    if (uq_config_of(read_run_config(run_dir), run) or {}).get("schema_version") != belief_schema_version():
+        return None
+    return load_uq_queries(run_dir, run)
+
+
+def _read_teacher(episode: Episode, teacher: str):
+    """``(outcome, steps, final)`` of the teacher's belief records of
+    *episode* (outcome ``ok``, else why they are not usable)."""
+    from utils.run_files import read_uq_query
+
+    queries = _teacher_run(Path(episode.run_dir), teacher)
+    if queries is None:
         return "teacher_belief_old_schema", [], None
+    query = queries.get(episode.qid)
+    if query is None:
+        return "no_teacher_belief", [], None
+    _, steps, final = read_uq_query(episode.run_dir, belief_uq_run(teacher), episode.qid, query)
     return "ok", steps, final
 
 

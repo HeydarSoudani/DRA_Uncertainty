@@ -19,10 +19,10 @@ the evaluation scores them.  A method is:
   turns one saved query into a :class:`UQOutput`.
 
 The files (``utils.run_files.uq``): ``uq/{run}/queries.jsonl``, one line
-per query, or for a method saving per query (``per_query_files``: the
-belief model) ``uq/{run}/{qid}.jsonl`` and ``{qid}.md``; *run* being
-``{method}/{model}`` for a method calling an LLM and ``{method}`` for one
-calling none (:meth:`UQMethod.run_name`).
+per query (its meta, step scores and final scores), and for a query with
+steps or detail fields ``uq/{run}/queries/{qid}.jsonl`` (and ``{qid}.md``,
+a readable view); *run* being ``{method}/{model}`` for a method calling an
+LLM and ``{method}`` for one calling none (:meth:`UQMethod.run_name`).
 """
 
 import contextlib
@@ -43,7 +43,7 @@ class Score:
     """One score a method's final line carries, as the evaluation reads it.
 
     Attributes:
-        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} Brier``, ``{label} ECE``).
+        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} PRR``, ``{label} Brier``, ``{label} ECE``).
         column:      Its per-query column (``per_query.csv``, prefixed with the run).
         field:       The final line's field holding it, in [0, 1] (see
                      ``probability``).
@@ -57,9 +57,10 @@ class Score:
         label_field: A final-line field copied to the per-query column
                      ``{column}_label`` (e.g. the WEP of the score); None: none.
         probability: The value is a probability of a correct answer, in
-                     [0, 1]: scored by AUROC, Brier and ECE; False: a
+                     [0, 1]: scored by AUROC, PRR, Brier and ECE; False: a
                      confidence on another scale (higher = more likely
-                     correct, e.g. a log-probability), scored by AUROC only.
+                     correct, e.g. a log-probability), scored by AUROC and PRR
+                     only (both read the ranking alone).
     """
     label: str
     column: str
@@ -120,14 +121,15 @@ class UQContext:
 @dataclass
 class UQOutput:
     """One query's output: its records (``utils.run_files.uq``), its
-    readable view (None: none; only a method with ``per_query_files``) and ``failed``: what failed for a reason
+    readable view (None: none) and ``failed``: what failed for a reason
     other than the method's own reply (an API error, an exception); the
     query is then not saved and the next uq stage runs it again.
 
     A method calling an LLM records its usage for the query in
     ``meta["tokens"]``: ``{"input_tokens", "output_tokens", "total_tokens",
     "num_calls"}`` (the evaluation's ``cost`` group reads it for every
-    method)."""
+    method).  The final's ``reply`` is saved only when it was not parsed
+    (``parsed`` false)."""
     meta: Dict[str, Any] = field(default_factory=dict)
     steps: List[Dict[str, Any]] = field(default_factory=list)
     final: Optional[Dict[str, Any]] = None
@@ -177,15 +179,18 @@ class UQMethod(ABC):
     #: on vLLM; ``shared.agent_logprobs``): a run without them stops the
     #: stage before any query runs (``pipeline.run_plan``).
     needs_logprobs: ClassVar[bool] = False
-    #: Its output is saved one file per query (``uq/{run}/{qid}.jsonl``, and
-    #: ``{qid}.md`` for a readable view, ``UQOutput.md``), not as one line
-    #: per query of ``uq/{run}/queries.jsonl``: large step records read per
-    #: query (the belief model).
-    per_query_files: ClassVar[bool] = False
-    #: The schema of its output; a query saved with another schema is run again.
+    #: The field of a step record that numbers it (the first column of the
+    #: summary's ``step_scores``).
+    step_key: ClassVar[str] = "step"
+    #: The step records' scores, saved as columns in the summary line
+    #: (``step_scores``) and not again in the detail file.
+    step_scores: ClassVar[Tuple[str, ...]] = ()
+    #: The final record's large fields, saved in the query's detail file
+    #: (``uq/{run}/queries/{qid}.jsonl``), not in the summary line.
+    detail_fields: ClassVar[Tuple[str, ...]] = ()
+    #: The schema of its output, one of its settings: a run saved with
+    #: another one is run again from scratch.
     schema_version: ClassVar[int] = 1
-    #: The oldest schema the evaluation still reads.
-    eval_min_schema: ClassVar[int] = 1
     #: The scores of its final line (QA datasets).
     scores: ClassVar[Tuple[Score, ...]] = ()
     #: The scores the evaluation fits per run from the saved final lines and
@@ -218,10 +223,11 @@ class UQMethod(ABC):
         that changes its output (other saved settings remove the run's files
         and run every query again).  Subclasses extend it."""
         if not self.uses_llm:
-            return {"method": self.name, "uq_model": None}
+            return {"method": self.name, "schema_version": self.schema_version, "uq_model": None}
         from .shared.uq_llm import backend_of, request_record, server_record
         llm = self.ctx.uq_model or ""
-        return {"method": self.name, "uq_model": llm, "uq_backend": backend_of(llm), "uq_server": server_record(llm),
+        return {"method": self.name, "schema_version": self.schema_version, "uq_model": llm,
+                "uq_backend": backend_of(llm), "uq_server": server_record(llm),
                 "uq_request": request_record(llm)}
 
     def max_passage_tokens(self) -> Optional[int]:

@@ -63,25 +63,29 @@ Where it departs from the paper, and why:
 Run: ``uq/saup/``.  The distance model is recorded in the run's settings:
 another one runs every query again.
 
-Records of a query (its line of ``uq/saup/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 2::
+Its line of ``uq/saup/queries.jsonl`` (``utils.run_files.uq``), schema_version 3::
 
-    line 1  {"record": "meta", "schema_version": 2, "query_id": "q1", "question": "...",
-             "agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160,
-             "dropped_calls": 0, "distance_windows": 85}
-    steps   {"record": "step", "query_id": "q1", "step": 1, "kind": "search", "searches": 2,
-             "calls": 1, "tokens": 512, "u": 0.31,
-             "w_position": 0.14, "d_a": 3.2, "d_o": 1.4, "observed_searches": 2, "w_distance": 4.6}
-    last    {"record": "final", "query_id": "q1", "confidence_p": 0.71, "confidence_d": 0.45,
-             "confidence_rms": 0.66, "u_agent_p": 0.29, "u_agent_d": 1.22, "u_agent_rms": 0.34,
-             "u": [0.31, ...], "w_position": [...], "w_distance": [...], "error": null}
+    {"query_id": "q1",
+     "meta": {"agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160,
+              "dropped_calls": 0, "distance_windows": 85},
+     "step_scores": {"step": [1, 2, ...], "u": [0.31, ...]},
+     "final": {"confidence_p": 0.71, "confidence_d": 0.45, "confidence_rms": 0.66, "u_agent_p": 0.29,
+               "u_agent_d": 1.22, "u_agent_rms": 0.34, "error": null}}
 
-``u`` of the final line has one value per agent step, None where a step has
-none.  A query without a score has step lines with the U fields only and no
-weights.
+and its detail file ``uq/saup/queries/{qid}.jsonl``, one line per step::
+
+    {"record": "step", "step": 1, "kind": "search", "searches": 2, "calls": 1, "tokens": 512,
+     "w_position": 0.14, "d_a": 3.2, "d_o": 1.4, "observed_searches": 2, "w_distance": 4.6}
+
+``u`` has one value per agent step, None where a step has none.  A query
+without a score has step lines with the U fields only and no weights.
 
 Schema 2 (2026-12-07): U_i from the agent's token logprobs (Eq. 3), every
 confidence 1 / (1 + U_agent), no LLM; schema 1's U was a judge LLM's
 (``--step-u``, removed).
+Schema 3 (2026-12-08): the summary line and detail file of
+``utils.run_files.uq``; ``u`` in ``step_scores``, the weights only in the
+steps.
 """
 
 from typing import Any, Callable, Dict, List, Optional
@@ -115,8 +119,8 @@ class SaupUQ(UQMethod):
     #: Its distance model: on the CPU no query of a 64-query run finished
     #: in 10 minutes (94 cores, 2026-12-07).
     needs_gpu = True
-    schema_version = 2
-    eval_min_schema = 2
+    schema_version = 3
+    step_scores = ("u",)
     scores = (Score("SAUP-P", "saup_p", "confidence_p", probability=False),
               Score("SAUP-D", "saup_d", "confidence_d", headline=True, probability=False),
               Score("RMS (uniform)", "saup_rms", "confidence_rms", probability=False))
@@ -171,9 +175,7 @@ class SaupScorer(UQScorer):
         us = step_uncertainties(self.run_dir, saved, self.agent_tokenizer, mean_nll)
         steps, u, lines, meta = us.steps, us.u, us.lines, us.meta
         final: Dict[str, Any] = {"confidence_p": None, "confidence_d": None, "confidence_rms": None,
-                                 "u_agent_p": None, "u_agent_d": None, "u_agent_rms": None,
-                                 "u": [line["u"] for line in lines] or None,
-                                 "w_position": None, "w_distance": None, "error": us.error}
+                                 "u_agent_p": None, "u_agent_d": None, "u_agent_rms": None, "error": us.error}
         if us.error:
             return UQOutput(meta=meta, steps=lines, final=final)
 
@@ -199,5 +201,5 @@ class SaupScorer(UQScorer):
         u_p, u_d, u_rms = weighted_rms(u, w_p), weighted_rms(u, w_d), weighted_rms(u, [1.0] * len(u))
         final.update(confidence_p=Precise(confidence(u_p)), confidence_d=Precise(confidence(u_d)),
                      confidence_rms=Precise(confidence(u_rms)), u_agent_p=Precise(u_p), u_agent_d=Precise(u_d),
-                     u_agent_rms=Precise(u_rms), w_position=w_p, w_distance=w_d)
+                     u_agent_rms=Precise(u_rms))
         return UQOutput(meta=meta, steps=lines, final=final)

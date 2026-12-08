@@ -70,13 +70,14 @@ def _query_uptake(steps: List[Dict[str, Any]], relevant: Set[str]) -> Tuple[List
     return evidence, no_evidence
 
 
-def evidence_uptake(files: Dict[str, Tuple[Any, List[Dict], Any]],
+def evidence_uptake(steps_of: Dict[str, List[Dict[str, Any]]],
                     qrels: Dict[str, Dict[str, Any]]) -> GroupResult:
-    """The uptake rows of the belief *files* (``utils.run_files.load_uq_files``) against
+    """The uptake rows of the belief step records *steps_of* (``{query_id:
+    steps}``, ``EvalContext.uq_steps``) against
     *qrels* (``{query_id: {doc_id: grade}}``, already thresholded); empty
     when no query has a scored step."""
     per_query: Dict[str, Dict[str, Optional[float]]] = {}
-    for qid, (_meta, steps, _final) in files.items():
+    for qid, steps in steps_of.items():
         relevant = {d for d, grade in (qrels.get(qid) or {}).items() if float(grade) > 0}
         evidence, no_evidence = _query_uptake(steps, relevant)
         per_query[qid] = {"evidence_uptake": mean(evidence) if evidence else None,
@@ -104,4 +105,4 @@ class EvidenceUptakeEvaluator:
     def evaluate(self, ctx: EvalContext) -> GroupResult:
         if not ctx.qrels:
             return GroupResult()
-        return evidence_uptake(ctx.uq_files, ctx.qrels)
+        return evidence_uptake(ctx.uq_steps(), ctx.qrels)

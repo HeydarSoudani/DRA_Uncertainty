@@ -38,6 +38,11 @@ def auroc_row(score: str) -> str:
     return f"{score} AUROC"
 
 
+def prr_row(score: str) -> str:
+    """``"{score} PRR"``."""
+    return f"{score} PRR"
+
+
 def brier_row(score: str) -> str:
     """``"{score} Brier"``."""
     return f"{score} Brier"
@@ -65,7 +70,7 @@ def _scores(rows: List[Row]) -> List[str]:
 
 
 def run_log_line(rows: List[Row]) -> Optional[str]:
-    """A uq run's line: each score's AUROC, Brier and ECE (Brier and ECE when
+    """A uq run's line: each score's AUROC, PRR, Brier and ECE (Brier and ECE when
     it has them; QA; with its missing
     and left-out counts when it has them), or s_T against nugget coverage
     (reports); None without either."""
@@ -78,7 +83,8 @@ def run_log_line(rows: List[Row]) -> Optional[str]:
             # A ranking-only score (``Score.probability`` False) has no Brier/ECE row.
             calibration = (f" Brier {val(rows, GROUP, brier_row(label))} ECE {ci(rows, GROUP, ece_row(label))}"
                            if get(rows, GROUP, brier_row(label)) else "")
-            parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}{calibration}"
+            parts.append(f"{label} AUROC {ci(rows, GROUP, auroc_row(label))}"
+                         f" PRR {ci(rows, GROUP, prr_row(label))}{calibration}"
                          f" (n {n(rows, GROUP, auroc_row(label))}"
                          + (f", missing {val(rows, GROUP, missing.metric)}" if missing else "")
                          + (f", left out {val(rows, GROUP, left_out_row(label))}" if left_out else "") + ")")

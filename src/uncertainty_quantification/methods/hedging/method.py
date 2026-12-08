@@ -63,14 +63,15 @@ Where it departs from Tao et al. and DoG, and why:
   query is not saved and the next uq stage runs it again (DoG: missing), as
   for every uq method.
 
-Records of a query (its line of ``uq/hedging/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 5::
+Its line of ``uq/hedging/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 6::
 
-    line 1  {"record": "meta", "schema_version": 5, "query_id": "q1", "question": "...",
-             "tool_steps": 13, "prompt_chars": 61234,
-             "tokens": {"input_tokens": 11034, "output_tokens": 8, "total_tokens": 11042, "num_calls": 1}}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.8, "parsed": true,
-             "answer": "Matthew Arnum Barnor", "reply": "Confidence score: 0.8.", "finish_reason": "stop",
-             "error": null, "confidences_stripped": 1, "leaked_confidence": false}
+    {"query_id": "q1",
+     "meta": {"tool_steps": 13, "prompt_chars": 61234,
+              "tokens": {"input_tokens": 11034, "output_tokens": 8, "total_tokens": 11042, "num_calls": 1}},
+     "final": {"confidence": 0.8, "parsed": true, "finish_reason": "stop", "error": null,
+               "confidences_stripped": 1, "leaked_confidence": false}}
+
+``reply`` is saved only when it was not parsed.
 
 ``confidence`` is null when the reply states none (``parsed`` false) or the
 prompt did not fit (``error``); the evaluation leaves such a query out and
@@ -86,6 +87,8 @@ step's Thought (it was left out); the ninth stripping regex (``strip``).
 Schema 4 (2026-12-07): ϕ's Tool and Observation lines indented two spaces
 (K.3's verbatim block); the F.2 prompt as its LaTeX source (straight
 apostrophes, blank lines).
+Schema 6 (2026-12-08): the summary line of ``utils.run_files.uq``, no
+``answer``.
 """
 
 from pathlib import Path
@@ -151,8 +154,7 @@ class HedgingUQ(TrajectoryBaseline):
                    "stated confidences removed (Tao et al. 2025 linguistic hedging, as adapted in DoG App. K.3)")
     #: Schema 5 (2026-12-07): the committed answer also reads an ``Exact
     #: Answer:`` inside a line (``agent_answer``).
-    schema_version = 5
-    eval_min_schema = 5
+    schema_version = 6
     scores = (Score("Hedging", "hedging", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -176,7 +178,7 @@ class HedgingScorer(UQScorer):
         response, stripped = strip_confidences(build_response(given.steps.steps, given.answer))
         prompt = build_judge_prompt(given.question, response)
         meta: Dict[str, Any] = {"tool_steps": len(given.steps.steps), "prompt_chars": len(prompt)}
-        final = final_fields(given.answer, confidences_stripped=stripped,
+        final = final_fields(confidences_stripped=stripped,
                              leaked_confidence=verbalized_confidence(response) is not None)
         before = self.llm.token_meter.snapshot()
         progress("hedging judge call")

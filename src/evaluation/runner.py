@@ -19,7 +19,6 @@ their files and how to add an evaluator: ``evaluation/README.md``.
 
 import logging
 import time
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -27,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS
-from utils.run_files import load_result_from_saved_files, load_uq_files, uq_runs, uq_schemas
+from utils.run_files import load_result_from_saved_files, load_uq_queries, uq_runs
 from utils.run_files.run_config import read_run_config, uq_config_of
 from utils.progress import step_iter
 
@@ -145,31 +144,24 @@ def _method_of(run: str):
 
 
 def _header(run_dir: Optional[Path], dataset: Optional[str], num_queries: int, runs: List[str],
-            num_unfinished: Optional[int] = None,
-            schemas: Optional[Dict[str, Dict[Any, int]]] = None) -> Dict[str, Any]:
+            num_unfinished: Optional[int] = None) -> Dict[str, Any]:
     """The run's identity for the header of ``metrics.md`` and the log
     (``run_config.json``); ``uq`` names each uq run of *runs* (its LLM, its
-    belief source for the belief model; the schemas of its files when one is
-    not its method's current one: *schemas*, ``{run: {schema: files}}`` of
-    the runs whose files were read, else ``uq_schemas``), ``queries``
-    counts the finished (evaluated) ones, ``unfinished`` those of the split
-    not finished yet."""
-    schemas = schemas or {}
+    belief source for the belief model; its schema when it is not its
+    method's current one), ``queries`` counts the finished (evaluated) ones,
+    ``unfinished`` those of the split not finished yet."""
     config = read_run_config(run_dir) if run_dir is not None else {}
     data, agent = config.get("dataset") or {}, config.get("agent") or {}
 
     def run_line(run: str) -> str:
         section = uq_config_of(config, run) or {}
         method = _method_of(run)
-        counts = schemas.get(run)
-        if counts is None:
-            counts = uq_schemas(run_dir, run) if run_dir is not None else {}
-        older = {s: n for s, n in counts.items() if method is None or s != method.schema_version}
+        schema = section.get("schema_version")
         details = [section.get("uq_model")] if section.get("uq_model") else []
         if section.get("belief_source_effective"):
             details.append(f"{section['belief_source_effective']} beliefs")
-        if older:
-            details.append(f"schema {', '.join(f'{s} ({n} files)' for s, n in sorted(counts.items(), key=str))}")
+        if method is not None and schema != method.schema_version:
+            details.append(f"schema {schema}, current {method.schema_version}")
         return f"{run} ({', '.join(details)})" if details else run
 
     return {
@@ -272,23 +264,27 @@ def evaluate_and_save(
         if e.provides:
             setattr(ctx, e.provides, res.raw or {})
 
-    # Per uq run: each file is read once, for every evaluator of its method
-    # below (and its schemas for the header).
+    # Per uq run: its summary is read once, for every evaluator of its
+    # method below; a run of another schema than its method's is not scored.
     not_scored: List[str] = []
-    run_schemas: Dict[str, Dict[Any, int]] = {}
+    config = read_run_config(run_dir) if run_dir is not None else {}
     for run in runs:
         method = _method_of(run)
         if method is None:
             print(f"  {run}: no registered uncertainty method; its saved rows are kept.")
             not_scored.append(run)
             continue
-        uq_files = timed(f"uq files [{run}]", load_uq_files, run_dir, run, list(results),
-                         method.schema_version, method.eval_min_schema)
+        schema = (uq_config_of(config, run) or {}).get("schema_version")
+        if schema != method.schema_version:
+            print(f"  {run}: saved with schema {schema}, not {method.schema_version}: not scored (its saved rows "
+                  f"are kept); run the uq stage again.")
+            not_scored.append(run)
+            continue
+        uq_files = timed(f"uq files [{run}]", load_uq_queries, run_dir, run, list(results))
         if not uq_files:
             print(f"  {run}: no file to evaluate; its saved rows are kept.")
             not_scored.append(run)
             continue
-        run_schemas[run] = dict(Counter(meta.get("schema_version") for meta, _, _ in uq_files.values()))
         rows.setdefault(run, [])
         run_ctx = replace(ctx, run=run, method=method, uq_files=uq_files)
         for e in ev.uq:
@@ -310,7 +306,7 @@ def evaluate_and_save(
             merged.setdefault(qid, {}).update(rec)
 
     # ── Log and files ────────────────────────────────────────────────────
-    header = _header(run_dir, ev.dataset, len(results), run_runs, num_unfinished, run_schemas)
+    header = _header(run_dir, ev.dataset, len(results), run_runs, num_unfinished)
     scored = (["generation"] if generation else []) + runs
     title = (f"EVALUATION  {header['dataset']} / {header['agent']} / uq runs: {', '.join(run_runs) or '-'}"
              f"  (n={len(results)}; scored now: {', '.join(scored) or '-'})")

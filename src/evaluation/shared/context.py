@@ -23,7 +23,7 @@ and would be judged now (no LLM call).
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 #: Scopes: scored once per run (the generation), or once per uq run
 #: (``uq/{run}/``: one method, and its LLM for a method calling one).
@@ -93,8 +93,8 @@ class EvalContext:
         method:       Its method (``uncertainty_quantification.UQMethod``
                       class: its ``scores``, ``calibrated_scores``,
                       ``report_field``), else None.
-        uq_files:     ``{query_id: (meta, steps, final)}`` of *run*
-                      (``utils.run_files.load_uq_files``).
+        uq_files:     ``{query_id: UQQuery}`` of *run*: its summary lines
+                      (meta, step scores, final; ``utils.run_files.load_uq_queries``).
         accuracy:     The raw output of the accuracy evaluator
                       (``generation/accuracy.py``): ``per_query`` records
                       with ``query_id`` and ``correct``, plus ``judge_error``,
@@ -115,8 +115,24 @@ class EvalContext:
     uq_files: Dict[str, Any] = field(default_factory=dict)
     accuracy: Dict[str, Any] = field(default_factory=dict)
     report: Dict[str, Any] = field(default_factory=dict)
+    #: The step records read by :meth:`uq_steps` (per run: not copied by ``replace``).
+    _uq_steps: Optional[Dict[str, List[Dict[str, Any]]]] = field(default=None, init=False, repr=False)
 
     @property
     def finals(self) -> Dict[str, Optional[Dict[str, Any]]]:
-        """``{query_id: final line}`` of *uq_files*."""
-        return {q: f[2] for q, f in self.uq_files.items()}
+        """``{query_id: final record}`` of *uq_files*."""
+        return {q: f.final for q, f in self.uq_files.items()}
+
+    @property
+    def step_scores(self) -> Dict[str, Optional[Dict[str, List[Any]]]]:
+        """``{query_id: step score columns}`` of *uq_files* (None: none)."""
+        return {q: f.step_scores for q, f in self.uq_files.items()}
+
+    def uq_steps(self) -> Dict[str, List[Dict[str, Any]]]:
+        """``{query_id: step records}`` of *uq_files*, read once from the
+        run's detail files with their step scores
+        (``utils.run_files.load_uq_steps``)."""
+        if self._uq_steps is None:
+            from utils.run_files import load_uq_steps
+            self._uq_steps = load_uq_steps(self.run_dir, self.run, self.uq_files)
+        return self._uq_steps

@@ -2,7 +2,7 @@
 the final belief.
 
 One renderer feeds the console (:func:`verbose_print_init`, :func:`verbose_print_belief`) and
-the belief markdown (``uq/belief_model/{model}/{qid}.md``, written by the uq stage), so
+the belief markdown (``uq/belief_model/{model}/queries/{qid}.md``, written by the uq stage), so
 the two never drift apart.  It reads the saved shapes only: the step and final
 records of ``BeliefModel`` and ``BeliefModel.init_summary``.
 

@@ -50,17 +50,19 @@ generate stage lays it out (``pipeline.resources.plan_gpus``: the retriever
 beside the agent, the dense index on a GPU when it fits, else FAISS on the
 CPU), and stops it after.
 
-Records of a query (its line of ``uq/{method}/{model}/queries.jsonl``, read back by ``utils.run_files.uq``)::
+Its line of ``uq/{method}/{model}/queries.jsonl`` (``utils.run_files.uq``)::
 
-    line 1  {"record": "meta", "schema_version": 3, ..., "iterations": 23,
-             "tokens": {...}, "agent_tokens": {...}, "uq_tokens": {...}}
-    steps   {"record": "step", "sample": 0, "cut": 7, "action": "qp", "answer_only": false,
-             "prefix_iterations": 8, "perturbation": {...}, "generation": "...",
-             "answer": "1987", "equivalent": true, "verdict_by": "judge", "verdict_reply": "Yes",
-             "verdict_calls": 1,
-             "num_iterations": 19, "searches": 11, "trajectory": [...], "tokens": {...}}
-    last    {"record": "final", "confidence": 0.6, "answer": "1987", "n_samples": 5,
-             "n_equivalent": 3, "fallback": null, "error": null}
+    {"query_id": "q1",
+     "meta": {"iterations": 23, "tokens": {...}, "agent_tokens": {...}, "uq_tokens": {...}},
+     "final": {"confidence": 0.6, "n_samples": 5, "n_equivalent": 3, "fallback": null, "error": null}}
+
+and its detail file ``uq/{method}/{model}/queries/{qid}.jsonl``, one line
+per sample::
+
+    {"record": "step", "sample": 0, "cut": 7, "action": "qp", "answer_only": false,
+     "prefix_iterations": 8, "perturbation": {...}, "generation": "...",
+     "answer": "1987", "equivalent": true, "verdict_by": "judge", "verdict_reply": "Yes",
+     "verdict_calls": 1, "num_iterations": 19, "searches": 11, "trajectory": [...], "tokens": {...}}
 
 ``cut`` is the number of saved iterations the sample keeps unchanged;
 ``trajectory`` the sample's own steps (``iteration``, ``action_type``,
@@ -215,9 +217,10 @@ class ResamplingMethod(TrajectoryBaseline):
     #: Schema 2 (2026-12-07): a sample without an answer counts as not
     #: equivalent (R2C), not a failed query; ``verdict_calls``.  Schema 3
     #: (2026-12-07): the committed answer also reads an ``Exact Answer:``
-    #: inside a line (``agent_answer``).
-    schema_version = 3
-    eval_min_schema = 3
+    #: inside a line (``agent_answer``).  Schema 4 (2026-12-08): the
+    #: summary line and detail file of ``utils.run_files.uq``; no committed
+    #: ``answer`` in the final.
+    schema_version = 4
     reads_documents = True
     runs_agent = True
     n_samples: int = N_SAMPLES
@@ -485,7 +488,7 @@ class ResamplingScorer(UQScorer):
                             search=lambda q, reasoning: method.search(q, saved.question, reasoning))
         before = self.llm.token_meter.snapshot()
         progress("planning samples")
-        final: Dict[str, Any] = {"confidence": None, "answer": answer, "n_samples": 0, "n_equivalent": 0,
+        final: Dict[str, Any] = {"confidence": None, "n_samples": 0, "n_equivalent": 0,
                                  "fallback": None, "error": None}
         try:
             plans, fallback = method.plan_samples(given)

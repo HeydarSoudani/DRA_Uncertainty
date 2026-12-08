@@ -55,19 +55,20 @@ Where it departs from CRG's code, and why:
   stage runs the query again, as for every method.
 * Output cap 16,000 tokens per call (CRG sets none).
 
-Records of a query (its line of ``uq/crg/{model}/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 4::
+Its line of ``uq/crg/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 5::
 
-    line 1  {"record": "meta", "schema_version": 4, "query_id": "q1", "question": "...",
-             "responses": 12, "action_steps": 13, "trajectory_chars": 98234,
-             "tokens": {"input_tokens": 612034, "output_tokens": 9310, "total_tokens": 621344, "num_calls": 14}}
-    steps   {"record": "step", "query_id": "q1", "phase": "construction" | "evidence" | "leaf", ...}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.42, "parsed": true, "answer": "...",
-             "reply": null, "finish_reason": "stop", "error": null,
-             "leaf_goals": 6, "depth": 3, "construction_responses": 4, "evidence_attempts": 1, "stuck": null,
-             "graph": {"nodes": [...], "edges": [...], "goal_zero_node_id": "g0"}}
+    {"query_id": "q1",
+     "meta": {"responses": 12, "action_steps": 13, "trajectory_chars": 98234,
+              "tokens": {"input_tokens": 612034, "output_tokens": 9310, "total_tokens": 621344, "num_calls": 14}},
+     "final": {"confidence": 0.42, "parsed": true, "finish_reason": "stop", "error": null,
+               "leaf_goals": 6, "depth": 3, "construction_responses": 4, "evidence_attempts": 1, "stuck": null}}
 
-``answer`` is the agent's committed answer, ``reply`` null (the score comes
-from many replies, saved in the steps), ``finish_reason`` that of the last
+and its detail file ``uq/crg/{model}/queries/{qid}.jsonl``::
+
+    steps   {"record": "step", "phase": "construction" | "evidence" | "leaf", ...}
+    final   {"record": "final", "graph": {"nodes": [...], "edges": [...], "goal_zero_node_id": "g0"}}
+
+``reply`` is null (the score comes from many replies, saved in the steps), ``finish_reason`` that of the last
 leaf in leaf order (its last attempt; each leaf step keeps its own); ``stuck`` the phase OpenHands' stuck detection stopped
 ("construction" or "evidence"; ``construct``), or null.  ``confidence`` is null with ``parsed`` false and ``error`` set
 when the query has no score; the evaluation leaves it out.
@@ -84,6 +85,8 @@ name and description (``ConfidenceEstimateLiteLLM``).
 4 (2026-12-07): the committed answer also reads an ``Exact Answer:``
 inside a line (``agent_answer``); each leaf step keeps its
 ``finish_reason``, the final line's is the last leaf's.
+5 (2026-12-08): the summary line and detail file of ``utils.run_files.uq``;
+no ``answer``.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -91,7 +94,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from ...base import DocsOf, Score, UQOutput, UQScorer
-from ...shared.agent_answer import committed_answer
 from ...shared.baseline import TrajectoryBaseline, baseline_llm, context_window_error, final_fields, usage_since
 from ...shared.prompts import read_prompt
 from ...shared.saved_query import SavedQuery
@@ -135,9 +137,9 @@ class CrgUQ(TrajectoryBaseline):
                    "from its code)")
     #: A tool conversation of several calls per query: the stage's server.
     uq_backend = "vllm"
-    #: Schema 4 (2026-12-07): module docstring, schema history.
-    schema_version = 4
-    eval_min_schema = 4
+    #: Schema 5 (2026-12-08): module docstring, schema history.
+    schema_version = 5
+    detail_fields = ("graph",)
     scores = (Score("CRG", "crg", "confidence", headline=True),)
     prompt_dir = _PROMPTS
 
@@ -205,12 +207,11 @@ class CrgScorer(UQScorer):
         rs = responses(saved, docs_of, self.max_passage_tokens)
         trajectory = render(rs)
         question = saved.question
-        answer = committed_answer(saved.answer) if saved.answer else ""
         built = Construction(graph=new_graph(GOAL_ZERO_NAME, GOAL_ZERO_CLAIM, GOAL_ZERO_REASONING))
         prompts = self._prompts(question, trajectory, built.graph)
         call_kwargs = {"max_tokens": MAX_TOKENS, "request_timeout": request_timeout(self.llm, REQUEST_TIMEOUT)}
         meta: Dict[str, Any] = {"responses": len(rs), "action_steps": step_count(rs), "trajectory_chars": len(trajectory)}
-        final = final_fields(answer, leaf_goals=None, depth=None, construction_responses=None, evidence_attempts=None,
+        final = final_fields(leaf_goals=None, depth=None, construction_responses=None, evidence_attempts=None,
                              stuck=None, graph=None)
         leaf_records: List[Dict[str, Any]] = []
         before = self.llm.token_meter.snapshot()

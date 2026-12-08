@@ -362,7 +362,7 @@ if __name__ == "__main__":
 # ============================================================================
 # EXAMPLE USAGE
 # ============================================================================
-#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 200 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 196 --quiet
 #   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki1 --quiet --limit 128
 
 #   The stage runs its methods in this order, whatever the --uq-method order (pipeline.uq_stage):

@@ -85,18 +85,20 @@ Where it departs from TRACER's code, and why:
   DoG's exact step cut is not public).  A trajectory without steps scores
   0 risk, as TRACER's ``calculate_tracer_score``.
 
-Records of a query (its line of ``uq/tracer_text/queries.jsonl``, read back by ``utils.run_files.uq``), schema_version 1, and
-``uq/tracer/queries.jsonl``, schema_version 2 (``tokens_scored``,
-``markup_tokens`` and ``dropped_calls`` in the meta line, ``u`` and
-``tokens`` per step, ``u`` in the final line, its confidence
+Its line of ``uq/tracer_text/queries.jsonl`` (``utils.run_files.uq``), schema_version 2, and
+of ``uq/tracer/queries.jsonl``, schema_version 3 (``tokens_scored``,
+``markup_tokens`` and ``dropped_calls`` in the meta, ``u`` in the step
+scores and ``tokens`` per step, ``error`` in the final, its confidence
 ``-tracer_score``)::
 
-    line 1  {"record": "meta", "schema_version": 1, "query_id": "q1", "question": "...",
-             "agent_messages": 13, "embedded_texts": 27}
-    steps   {"record": "step", "query_id": "q1", "step": 1, "text_repetition": 0.12, "tool_repetition": 0.0,
-             "da": 0.12, "do_agent": 0.41, "calls": 1}
-    last    {"record": "final", "query_id": "q1", "confidence": 0.58, "tracer_score": 0.42,
-             "da": [...], "do_agent": [...]}
+    {"query_id": "q1",
+     "meta": {"agent_messages": 13, "embedded_texts": 27},
+     "step_scores": {"step": [1, 2, ...], "da": [0.12, ...], "do_agent": [0.41, ...]},
+     "final": {"confidence": 0.58, "tracer_score": 0.42}}
+
+and its detail file ``uq/{method}/queries/{qid}.jsonl``, one line per step::
+
+    {"record": "step", "step": 1, "text_repetition": 0.12, "tool_repetition": 0.0, "calls": 1}
 
 A ``tracer`` query without its logprobs file, without agent steps, or with
 a step without tokens, has ``error`` and no score
@@ -104,6 +106,9 @@ a step without tokens, has ``error`` and no score
 the original TRACER with U_i; its schema 1 was the text-only variant, now
 ``tracer_text``.  Its tuned score (2026-12-07) reads the saved ``u``,
 ``da`` and ``do_agent``: no rerun.
+Schema 2 of ``tracer_text``, 3 of ``tracer`` (2026-12-08): the summary
+line and detail file of ``utils.run_files.uq``; ``da``, ``do_agent`` and
+``u`` in ``step_scores``, not the final.
 """
 
 from typing import Any, Callable, ClassVar, Dict, List, Optional
@@ -135,8 +140,8 @@ class TracerTextUQ(UQMethod):
     reads_documents = True
     #: Its embedder (a 4B model on long step texts): too slow on a CPU.
     needs_gpu = True
-    schema_version = 1
-    eval_min_schema = 1
+    schema_version = 2
+    step_scores = ("u", "da", "do_agent")
     scores = (Score("TRACER text-only (default)", "tracer_text_default", "confidence", headline=True),)
     calibrated_scores = (Score("TRACER text-only (tuned, CV)", "tracer_text_cv", "confidence", headline=True),)
     #: The step uncertainty: none (U_i = 0).
@@ -180,8 +185,7 @@ class TracerUQ(TracerTextUQ):
     description = ("TRACER: trajectory risk from the agent's step token uncertainty (Eq. 7), embedding-based "
                    "repetition and action-observation coherence per step, top-k + max aggregation")
     needs_logprobs = True
-    schema_version = 2
-    eval_min_schema = 2
+    schema_version = 3
     scores = (Score("TRACER (default)", "tracer_default", "confidence", headline=True, probability=False),)
     #: TRACER's own search, out of fold (``evaluation/uq/tracer``; module docstring).
     calibrated_scores = (Score("TRACER (tuned, CV)", "tracer_cv", "confidence", headline=True, probability=False),)
@@ -217,8 +221,7 @@ class TracerScorer(UQScorer):
                                     lambda t: tracer_u(t, self.tokenizer.token_text))
             if us.error:
                 return UQOutput(meta=us.meta, steps=us.lines,
-                                final={"confidence": None, "tracer_score": None, "da": None, "do_agent": None,
-                                       "u": [line["u"] for line in us.lines] or None, "error": us.error})
+                                final={"confidence": None, "tracer_score": None, "error": us.error})
             u = us.u
         messages = agent_messages(saved, docs_of, self.max_passage_tokens)
         if u is not None and len(u) != len(messages):
@@ -232,11 +235,10 @@ class TracerScorer(UQScorer):
         score = tracer_score(da, do_agent, TracerConfig(), u)
         meta = {"agent_messages": len(messages), "embedded_texts": len(embed.cache)}
         if u is None:
-            final = {"confidence": canonical_confidence(score), "tracer_score": score, "da": da, "do_agent": do_agent}
+            final = {"confidence": canonical_confidence(score), "tracer_score": score}
             return UQOutput(meta=meta, steps=[{"step": i + 1, **s} for i, s in enumerate(steps)], final=final)
         lines = [{"step": i + 1, **s, "tokens": line["tokens"], "u": line["u"]}
                  for i, (s, line) in enumerate(zip(steps, us.lines))]
-        final = {"confidence": Precise(-score), "tracer_score": Precise(score), "da": da, "do_agent": do_agent,
-                 "u": [line["u"] for line in us.lines], "error": None}
+        final = {"confidence": Precise(-score), "tracer_score": Precise(score), "error": None}
         meta.update({k: v for k, v in us.meta.items() if k not in ("agent_steps", "searches")})
         return UQOutput(meta=meta, steps=lines, final=final)

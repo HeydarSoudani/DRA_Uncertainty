@@ -6,6 +6,9 @@ also used by ``belief_model_training.rl``).
     brier         mean squared error of a probability against the label
     ece           expected calibration error of a probability against the
                   label (ECE_BINS equal-width bins)
+    prr           prediction rejection ratio of a score for a binary label
+                  (full rejection curve, ties by expectation); NaN when one
+                  class is missing
     tau_b         Kendall's tau-b; NaN with fewer than two items or one class
     mean          the mean, NaN when empty
     mean_or_none  the mean of the defined values (None and NaN left out),
@@ -65,6 +68,42 @@ def ece(y: np.ndarray, s: np.ndarray, bins: int = ECE_BINS) -> float:
         in_bin = idx == b
         total += in_bin.sum() * abs(y[in_bin].mean() - s[in_bin].mean())
     return float(total / len(y))
+
+
+def prr(y: np.ndarray, s: np.ndarray) -> float:
+    """Prediction rejection ratio of score *s* (higher = more likely
+    correct) for the binary label *y* (Malinin et al. 2017; LM-Polygraph,
+    Fadeeva et al. 2023), over the full rejection curve.
+
+    The queries are rejected least confident first; acc(k) is the accuracy
+    of the k kept, for k = n .. 1 (one step per query), and AUC the mean of
+    acc(k) over k.  Random rejection keeps the base accuracy p; the oracle
+    rejects the wrong answers first (acc(k) = min(1, n p / k)).  PRR =
+    (AUC - p) / (AUC_oracle - p): 1 for the oracle ranking, 0 for a random
+    one, below 0 for a worse one.  Tied scores count by expectation over
+    their orders (within a block of equal scores, the correct answers kept
+    grow linearly), as :func:`auroc` counts ties as halves, so the result
+    does not depend on the input order.  NaN when one class is missing (the
+    oracle is then random) or when empty."""
+    y = np.asarray(y, dtype=float)
+    s = np.asarray(s, dtype=float)
+    n = len(y)
+    pos = float(y.sum())
+    if n == 0 or pos == 0 or pos == n:
+        return math.nan
+    # Tie blocks in descending score order: their sizes and correct counts.
+    _, block, size = np.unique(-s, return_inverse=True, return_counts=True)
+    block = block.ravel()
+    correct = np.bincount(block, weights=y, minlength=len(size))
+    end = np.cumsum(size)                       # kept count at the end of each block
+    correct_before = np.cumsum(correct) - correct
+    k = np.arange(1, n + 1)
+    b = np.searchsorted(end, k, side="left")    # the block the k-th kept query falls in
+    kept_correct = correct_before[b] + (k - (end[b] - size[b])) * correct[b] / size[b]
+    p = pos / n
+    auc = float(np.mean(kept_correct / k))
+    auc_oracle = float(np.mean(np.minimum(k, pos) / k))
+    return (auc - p) / (auc_oracle - p)
 
 
 def tau_b(s: np.ndarray, y: np.ndarray) -> float:

@@ -20,7 +20,7 @@ evaluation/
 │   ├── context.py     EvalSetup (what evaluators are built from), EvalContext (what they read), scopes
 │   ├── files.py       eval/ paths; write/read metrics.md and per_query.csv
 │   ├── log.py         the terminal block, and the get/val/n/ci helpers the log lines use
-│   ├── measures.py    auroc, brier, tau_b, mean, mean_or_none, bootstrap_ci
+│   ├── measures.py    auroc, prr, brier, ece, tau_b, mean, mean_or_none, bootstrap_ci
 │   └── judge.py       the LLM judge: free-text grader, YesNoJudge, verdict_key
 ├── retrieval/         seen_docs.py      SeenDocEvaluator
 ├── generation/        llm_judge.py      AccuracyEvaluator          (answer_eval "llm_judge")
@@ -111,8 +111,9 @@ final lines and the answers' correctness, with `uq/cv.py`): it reads their label
 1. **The generation** (`scope == GENERATION`) is scored once: retrieval, accuracy or the report evaluation,
    then trajectory. The evaluators with `provides` fill `ctx.accuracy` / `ctx.report`.
 2. **Each uq run** (`scope == UQ_RUN`) is scored with its files loaded once into `ctx.uq_files`
-   (`utils.run_files.load_uq_files`, with its method's schema): uncertainty, cost, then the evaluators of its
-   method (the belief model: belief uptake and issues).
+   (`utils.run_files.load_uq_queries`: the summary lines; a run saved with another schema than its method's
+   is not scored): uncertainty, cost, then the evaluators of its method (the belief model: belief uptake and
+   issues, which read the step records of the detail files, `EvalContext.uq_steps`).
 3. **Rows, columns and sections out of the scope are kept** from the existing `metrics.md` and
    `per_query.csv`. The generate stage scores only the generation; the uq stage adds only its own runs, and
    re-reads the answer verdicts from `eval/generation/` without making a judge call. The uq stage scores the

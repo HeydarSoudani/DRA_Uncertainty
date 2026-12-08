@@ -374,12 +374,12 @@ answer is correct. Adding a method is a new package with its `method.py`, listed
 | `--uq-method` | Confidence | Calls | Tasks | Files |
 |---|---|---|---|---|
 | `verbalized_confidence` | the confidence the agent states in its answer (`Confidence: X%`; glm and oss); none stated: scored 0.5 | none | QA | `uq/verbalized_confidence/queries.jsonl` |
-| `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}_{backend}/{qid}.jsonl`, `.md` |
-| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) = the mean -logprob of the agent's tokens at the step (as RUPA's code), propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation (AUROC only: the confidence 1/(1+τ) is a ranking); needs the agent's logprobs (a `vllm` agent run) | none | QA | `uq/rupa/queries.jsonl` |
-| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; on a GPU of the job, the stage stops without one), and the uniform RMS; confidence 1/(1+U_agent), AUROC only; needs the agent's logprobs | none | QA | `uq/saup/queries.jsonl` |
-| `tracer` | TRACER (ported from sinatayebati/agent-tracer): per step max(U_i, Da, Do_agent), U_i TRACER's Eq. 7 (the mean -logprob of the step's content tokens), Da/Do from Qwen3-Embedding-4B (needs a GPU); default configuration, confidence = -risk (AUROC only); needs the agent's logprobs | none | QA | `uq/tracer/queries.jsonl` |
+| `belief_model` | the belief model's final score s_T, and its rule-based score (see [Belief model](#belief-model)) | `--uq-model` | QA, reports | `uq/belief_model/{model}_{backend}/queries.jsonl`, `queries/{qid}.jsonl`, `.md` |
+| `rupa` | RUPA (ported from icip-cas/RUPA): U_i per agent step (one per search iteration, then the answer turn) = the mean -logprob of the agent's tokens at the step (as RUPA's code), propagated over the trajectory; default configuration, and the confidence under each of RUPA's 200 search configurations, picked out of fold in the evaluation (AUROC and PRR only: the confidence 1/(1+τ) is a ranking); needs the agent's logprobs (a `vllm` agent run) | none | QA | `uq/rupa/queries.jsonl` |
+| `saup` | SAUP's training-free variants (arXiv 2412.01033; no code released): the weighted RMS of the same U_i (its Eq. 3) with position weights i/N (SAUP-P) or distance weights D_a + D_o from RoBERTa SQuAD v2 (SAUP-D; on a GPU of the job, the stage stops without one), and the uniform RMS; confidence 1/(1+U_agent), AUROC and PRR only; needs the agent's logprobs | none | QA | `uq/saup/queries.jsonl` |
+| `tracer` | TRACER (ported from sinatayebati/agent-tracer): per step max(U_i, Da, Do_agent), U_i TRACER's Eq. 7 (the mean -logprob of the step's content tokens), Da/Do from Qwen3-Embedding-4B (needs a GPU); default configuration, confidence = -risk (AUROC and PRR only); needs the agent's logprobs | none | QA | `uq/tracer/queries.jsonl` |
 | `tracer_text` | TRACER text-only as DoG App. K.4 (U = 0): default configuration, and DoG's grid picked by Brier out of fold in the evaluation (needs a GPU) | none | QA | `uq/tracer_text/queries.jsonl` |
-| `sp`, `perplexity`, `mte`, `self_certainty` | white-box baselines (arXiv 2611.35777 App. B.1) on the agent's tokens per step: sequence probability, perplexity, mean token entropy (top-20 renormalized), self-certainty (raw top-20); the last step (headline), mean and max over the trajectory; confidence -u, AUROC only; need the agent's logprobs | none | QA | `uq/{method}/queries.jsonl` |
+| `sp`, `perplexity`, `mte`, `self_certainty` | white-box baselines (arXiv 2611.35777 App. B.1) on the agent's tokens per step: sequence probability, perplexity, mean token entropy (top-20 renormalized), self-certainty (raw top-20); the last step (headline), mean and max over the trajectory; confidence -u, AUROC and PRR only; need the agent's logprobs | none | QA | `uq/{method}/queries.jsonl` |
 
 A method not for the dataset's task (`verbalized_confidence` on a report dataset) is skipped by the uq stage.
 
@@ -628,15 +628,17 @@ not told which candidate the answer is. The fixed function of the final statuses
 (`certainty_formula`). A report has no final update and no scorer: s_T is the fixed function of the belief after
 the last search step (with no passage the final update could only change proposals, never s_T).
 
-Saved in `uq/belief_model/{model}_{backend}/{qid}.jsonl` (schema in `src/uncertainty_quantification/methods/belief_model/method.py`): a meta line, one line per iteration, the
-final update's line (short-answer queries) and one `final` line for the score. A step line has the retrieval measures, `certainty`, `called`, the documents
+Saved in `uq/belief_model/{model}_{backend}/` (schema in `src/uncertainty_quantification/methods/belief_model/method.py`):
+per query one line of `queries.jsonl` (the meta, each step's `certainty` as `step_scores`, the final scores) and a
+detail file `queries/{qid}.jsonl`: one line per iteration, the final update's line (short-answer queries) and one
+`final` line with the large final fields. A step line has the retrieval measures, `certainty`, `called`, the documents
 (`{doc_id, new, label}`), every belief's state after the step (`beliefs`: `{id, status, most_probable, selected,
 candidates, proposals}`, each candidate with its `support` and the agent's `claim`), the belief `updates` of the
 reply (with their reasons and passage observations), the beliefs it `changed`, the `observations` that entered (claims and
 passage observations, with their verified spans), the reply's `issues`, the agent turn and the raw reply. The `final` line has `beliefs` (b_T) and `references` (per
 belief every source assigned to it over the sample, and the candidates and proposals dropped from it); its `certainty` is s_T,
 with `certainty_label`, `certainty_formula` and `final_score` (status, reason). The same belief is readable in
-`uq/belief_model/{model}_{backend}/{qid}.md`: the beliefs, a belief table after each iteration (with the labels of its documents) and the
+`uq/belief_model/{model}_{backend}/queries/{qid}.md`: the beliefs, a belief table after each iteration (with the labels of its documents) and the
 final belief. For evaluation only: `new_item_precision` and `recall_so_far`, against the qrels at the dataset's
 `min_relevance_score` (NeuCLIR and RAGTIME: grade 3, the very valuable docs), the same relevant docs as the
 end-of-run Recall@N.
@@ -651,10 +653,9 @@ generate stage, a query of the run missing from `per_query.csv`, or the layout b
 judge verdict of the generation is missing (a judge failure, judged again then), so the uq rows always use the
 verdicts of the generation rows. A uq run with no file to read keeps its saved rows. Judge verdicts are reused for
 queries whose input is unchanged, so `--stage eval` on an unchanged run makes no LLM call and needs no GPU; the uq
-evaluation makes no LLM call of its own. A uq run's rows score the queries with a file of it. A file of an older
-schema from the method's `eval_min_schema` on (the belief model: 54) is scored as it is (the evaluation reads only
-fields these schemas share); an older file is left out with a warning; the `metrics.md` header then gives the run's
-files per schema, and the next uq stage makes them again.
+evaluation makes no LLM call of its own. A uq run's rows score the queries with a line of it. A uq run saved with
+another schema than its method's (`schema_version` in its `run_config.json` entry) is not scored: its saved rows are
+kept, the `metrics.md` header gives its schema, and the next uq stage runs it again from scratch.
 
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
 the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
@@ -668,7 +669,7 @@ columns of `per_query.csv` prefixed `{run}/` and their section (update issues) t
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
 | trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached | all |
-| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], Brier and ECE (not for a ranking-only score: `tracer`, `rupa`, `saup` and the white-box methods), `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `tracer_text`: TRACER text-only (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `sp`, `perplexity`, `mte`, `self_certainty`: SP, Perplexity, MTE, Self-certainty, each (last), (mean), (max); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER text-only (tuned, CV); RUPA (tuned, CV) | QA |
+| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], PRR [CI] (prediction rejection ratio over the full rejection curve: 1 oracle, 0 random), Brier and ECE (not for a ranking-only score: `tracer`, `rupa`, `saup` and the white-box methods), `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `tracer_text`: TRACER text-only (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `sp`, `perplexity`, `mte`, `self_certainty`: SP, Perplexity, MTE, Self-certainty, each (last), (mean), (max); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER text-only (tuned, CV); RUPA (tuned, CV) | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
 | cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM | all |
 | belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |
@@ -688,7 +689,7 @@ per_query.csv cell left blank. `Belief rule-based` (the fixed function of the fi
 `certainty_formula`: the mean of the status probabilities of the beliefs the updater judges, aggregates left out) and
 `Belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) of a `belief_model` run, on the
 queries with y and the LLM score. The verbalized confidence and belief rows can therefore have different n (verbalized confidence covers every
-judged query of the run). Rows: AUROC [CI] and Brier for every score. On a report dataset (`uq/report.py`)
+judged query of the run). Rows: AUROC [CI], PRR [CI], Brier and ECE [CI] for every score (Brier and ECE not for a ranking-only score). On a report dataset (`uq/report.py`)
 s_T is the certainty of the final belief (the mean of the aspects' status probabilities; a report has no
 final scorer) and y the report's Auto-ARGUE nugget coverage: Kendall's tau-b [CI] (the ranking) and Brier (s_T as the
 expected coverage); an empty report is left out. Left-out queries are logged.
@@ -740,7 +741,7 @@ src/utils/run_files/
 ├── generation.py    generation/{qid}.md
 ├── trajectory.py    trajectory/{qid}.jsonl, scan_queries (finished queries)
 ├── trajectory_logger.py  streamed trajectory lines, AGENT_META_KEYS and the step shaping both writers share
-├── uq.py            uq/{run}/queries.jsonl (belief model: {qid}.jsonl): save/append/read/load, uq_runs, uq_done_queries
+├── uq.py            uq/{run}/queries.jsonl + queries/{qid}.jsonl: save, load, read detail, uq_runs, uq_done_queries
 └── run_config.py    run_config.json as the stages read it
 
 src/evaluation/
@@ -803,11 +804,14 @@ $DRA_OUTPUT_ROOT/{dataset}_{split}[_{query_key}]_{retriever}/{agent}_{backend}_{
 │   │                               iteration), then the meta line (counts, agent data, agent_generation)
 │   └── {qid}.md                    the same trajectory, human-readable, written live
 ├── uq/                             uq stage, one folder per uq run
-│   ├── verbalized_confidence/queries.jsonl        one line per query: meta, steps, final (the stated confidence)
+│   ├── verbalized_confidence/queries.jsonl        one line per query: query_id, meta, final (the stated confidence)
 │   ├── p_true/{model}_{backend}/queries.jsonl     one folder per --uq-model and backend, one line per query
-│   └── belief_model/{model}_{backend}/  the belief model: one file per query
-│       ├── {qid}.jsonl             meta line (beliefs) + one line per search iteration + final line
-│       └── {qid}.md                the same belief, human-readable
+│   ├── rupa/queries.jsonl, queries/{qid}.jsonl    a method with steps: step scores in the line, step records per query
+│   └── belief_model/{model}_{backend}/
+│       ├── queries.jsonl           one line per query: meta, step_scores (each step's certainty), final scores
+│       └── queries/
+│           ├── {qid}.jsonl         one line per search iteration + the final's beliefs, references, reply
+│           └── {qid}.md            the same belief, human-readable
 └── eval/                           the evaluation, written by every stage
     ├── metrics.md                  every measure: group | uq_method | metric | value | ci_low | ci_high | n
     ├── per_query.csv               every per-query value of every group (uq run columns: {run}/...)
@@ -823,9 +827,10 @@ evaluation output, rebuilt by every evaluation and never read by inference or tr
 `summary.json` of earlier code.
 
 A query is generated when its `trajectory/{qid}.jsonl` ends with the meta line, which is written after every other
-file of the query; a uq run of it is done when it is saved with the method's schema: its line of `uq/{run}/queries.jsonl`
-(appended as the query ends; the last line of a query counts, an unfinished last line left by a killed job is skipped,
-and the stage rewrites the file with one line per query before and after a method runs), or for the belief model its
-`uq/{run}/{qid}.jsonl` (written last, atomically). Runs saved before 2026-12-07 (one file per query for every method)
-are read as they are by the evaluation; the next uq stage runs their queries again into `queries.jsonl`. The meta line's `agent_generation` is the generation as the agent returned it, the answer the uq stage reads; `generation/{qid}.md`
+file of the query; a uq run of it is done when its line of `uq/{run}/queries.jsonl` is saved (appended as the query
+ends, after its detail file `uq/{run}/queries/{qid}.jsonl` when it has steps or large final fields; the last line of a
+query counts, an unfinished last line left by a killed job is skipped, and the stage rewrites the file with one line per
+query before and after a method runs). No line carries the question or the schema: the method's `schema_version` is one
+of its settings in `run_config.json`, so a run of another schema is removed and run again. Runs of the older layouts
+are not read: remove their `uq/` folders and run the uq stage again. The meta line's `agent_generation` is the generation as the agent returned it, the answer the uq stage reads; `generation/{qid}.md`
 has the References section the pipeline appends, with docid citations renumbered `[N]`.
