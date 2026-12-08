@@ -140,6 +140,8 @@ class DogUQ(TrajectoryBaseline):
     #: (``evaluation/uq/dog``; ``mode``: how each value was made).
     calibrated_scores = (Score("DoG (nested CV)", "dog_cv", "confidence", headline=True, label_field="mode"),)
     prompt_dir = PROMPTS_DIR
+    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
+    uq_backend = "vllm"
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "max_tokens": MAX_TOKENS, "features": list(FEATURES), "prior": PRIOR_NOTE,

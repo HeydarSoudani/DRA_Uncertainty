@@ -44,8 +44,9 @@ Our setting (``shared.baseline``, as every trajectory baseline):
 Where it departs from DoG, and why:
 * The judge is one backbone for every baseline (``--uq-model``, the belief
   model's LLM), not the agent's own model: every method is compared on the
-  same model (its backend: ``shared.uq_llm.method_route``, OpenRouter
-  when the model has a host returning logprobs, else vllm).  On the local vLLM server
+  same model (its backend: ``shared.uq_llm.method_route``, vllm by
+  default; OpenRouter only when asked and the model has a host returning
+  logprobs).  On the local vLLM server
   (``vllm``) the logprobs come from the same server as every other call.
   On OpenRouter (``api``) its hosts differ from the others': the fp8 hosts
   the belief model and the other baselines are pinned to return no
@@ -134,6 +135,8 @@ class PTrueUQ(TrajectoryBaseline):
     schema_version = 4
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
     prompt_dir = _PROMPTS
+    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
+    uq_backend = "vllm"
 
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],
