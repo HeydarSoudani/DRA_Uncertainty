@@ -122,37 +122,6 @@ def _non_negative_int(value: str) -> int:
     return n
 
 
-def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Belief model training, one stage per call.",
-                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__,
-                                     allow_abbrev=False)
-    # ── Stage ───────────────────────────────────────────────────────────────
-    parser.add_argument("--stage", type=str, required=True, choices=STAGES, help="Stage to run (see the stages below).")
-    parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="YAML settings (default: experiments/configs/belief_training.yaml).")
-    # ── Data ────────────────────────────────────────────────────────────────
-    parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; evaluate (required): also any dra_inference --dataset.")
-    parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset (a training dataset: default val).")
-    parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl, evaluate: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
-    # ── Data relevance (stage data_relevance) ───────────────────────────────
-    parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
-    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question (default: {DEFAULT_FACT_MODEL}).")
-    # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
-    parser.add_argument("--agent-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.agent_models of the YAML).")
-    parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
-    # ── Teacher (stages teacher, filter, sft, rl) ───────────────────────────
-    parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher belief model, a --uq-model of dra_inference (default: shared.belief_teacher).")
-    # ── Training (stages sft, rl) ───────────────────────────────────────────
-    parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
-    parser.add_argument("--init-model", type=str, default=None, help="rl: the checkpoint RL starts from (default: the student's sft/final).")
-    parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
-    # ── Evaluation (stage evaluate) ─────────────────────────────────────────
-    parser.add_argument("--belief-model", type=str, default=None, help="evaluate (required): a trained or baseline belief model, a --uq-model of dra_inference (run as --uq-method belief_model).")
-    # ── Shared ──────────────────────────────────────────────────────────────
-    parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
-    parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
-    return parser.parse_args(), parser
-
-
 def _flag(name: str) -> str:
     return "--" + name.replace("_", "-")
 
@@ -207,6 +176,37 @@ def main() -> None:
         run_evaluation(cfg, args.belief_model, args.dataset, args.subset, agents, args.limit)
 
 
+def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
+    parser = argparse.ArgumentParser(description="Belief model training, one stage per call.",
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__,
+                                     allow_abbrev=False)
+    # ── Stage ───────────────────────────────────────────────────────────────
+    parser.add_argument("--stage", type=str, required=True, choices=STAGES, help="Stage to run (see the stages below).")
+    parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="YAML settings (default: experiments/configs/belief_training.yaml).")
+    # ── Data ────────────────────────────────────────────────────────────────
+    parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; evaluate (required): also any dra_inference --dataset.")
+    parser.add_argument("--subset", type=str, default=None, help="generate (required): sft | rl | val; teacher (required): sft | val; evaluate: any dra_inference --subset (a training dataset: default val).")
+    parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl, evaluate: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
+    # ── Data relevance (stage data_relevance) ───────────────────────────────
+    parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
+    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question (default: {DEFAULT_FACT_MODEL}).")
+    # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
+    parser.add_argument("--agent-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.agent_models of the YAML).")
+    parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
+    # ── Teacher (stages teacher, filter, sft, rl) ───────────────────────────
+    parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter: the teacher belief model, a --uq-model of dra_inference (default: shared.belief_teacher).")
+    # ── Training (stages sft, rl) ───────────────────────────────────────────
+    parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft, {student}_rl, {student}_rl_own_init.")
+    parser.add_argument("--init-model", type=str, default=None, help="rl: the checkpoint RL starts from (default: the student's sft/final).")
+    parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
+    # ── Evaluation (stage evaluate) ─────────────────────────────────────────
+    parser.add_argument("--belief-model", type=str, default=None, help="evaluate (required): a trained or baseline belief model, a --uq-model of dra_inference (run as --uq-method belief_model).")
+    # ── Shared ──────────────────────────────────────────────────────────────
+    parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher, evaluate: run N queries.")
+    parser.add_argument("--quiet", action="store_true", help="generate, teacher, evaluate: dra_inference --quiet, minimal logs (default: full logs, generate.quiet / uq_stage.quiet of the YAML).")
+    return parser.parse_args(), parser
+
+
 if __name__ == "__main__":
     main()
 
@@ -215,10 +215,12 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset frames
 # python experiments/training/train_belief_model.py --stage data_prepare --dataset webshaper
+# python experiments/training/train_belief_model.py --stage data_prepare --dataset openresearcher
 
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset openresearcher --limit 50
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
 
