@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from .chat_tool_agent import ChatToolAgent
+from .base import ChatToolAgent
 from deep_research_agents.prompts.oss.user import QUERY_TEMPLATE, REPORT_QUERY_TEMPLATE
 from deep_research_agents.shared.endpoint import AgentEndpoint
 from utils.models import AGENT_SAMPLING

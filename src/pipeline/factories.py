@@ -11,7 +11,8 @@ import os
 from typing import Optional, Tuple
 
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS, query_max_length
-from utils.models import OPENROUTER_BASE_URL, agent_server_model, effective_max_output_tokens, resolve_agent_backend
+from utils.models import (OPENROUTER_BASE_URL, agent_request_timeout, agent_sampling, agent_server_model,
+                          agent_thinking, agent_tokens_per_call, effective_max_output_tokens, resolve_agent_backend)
 from searcher_component.shared.config import RetrieverConfig, get_reranker_configs
 from utils.documents import MAX_PASSAGE_TOKENS
 
@@ -82,14 +83,17 @@ def build_search_tool(retriever, *, post_retrieval_reranker=None, post_fusion_re
 # ===========================================================================
 
 def agent_endpoint(cli_name: str, agent_backend: str, llm_model: str, *, request_timeout: float,
-                   logprobs: bool = True):
+                   max_output_tokens: int, logprobs: bool = True):
     """The :class:`~deep_research_agents.shared.endpoint.AgentEndpoint` of
-    an agent with both backends (oss, glm): OpenRouter with its host pin
-    (``--agent-backend api``; needs ``OPENROUTER_API_KEY``), else the local
-    vLLM server (``$OSS_API_BASE`` / ``$GLM_API_BASE`` or the registry's
-    agent port) with the token logprobs (*logprobs* False: none asked for).
+    an agent: OpenRouter with its host pin (``--agent-backend api``; needs
+    ``OPENROUTER_API_KEY``), else the local vLLM server
+    (``$<AGENT>_API_BASE``, e.g. ``$OSS_API_BASE``, or the registry's agent
+    port) with the token logprobs (*logprobs* False: none asked for).
     Both get the context window of the agent's vLLM server spec (the same
-    as its OpenRouter hosts') and *request_timeout* (seconds per request).
+    as its OpenRouter hosts') and the seconds per request of
+    ``utils.models.agent_request_timeout`` (*request_timeout*, longer for
+    an agent whose calls write many tokens; *max_output_tokens*: its output
+    budget).
     Resolved on the user-facing CLI name: the registry distinguishes
     oss_20b / oss_120b, which both collapse to the internal agent name
     "oss"."""
@@ -101,7 +105,8 @@ def agent_endpoint(cli_name: str, agent_backend: str, llm_model: str, *, request
     backend, slug = resolve_agent_backend(cli_name, agent_backend)
     model = agent_server_model(agent, llm_model)
     spec = server_spec(model)
-    shared = {"timeout": request_timeout, "max_model_len": spec.max_model_len if spec is not None else None}
+    shared = {"timeout": agent_request_timeout(agent, request_timeout, max_output_tokens),
+              "max_model_len": spec.max_model_len if spec is not None else None}
     if backend == "api":
         key = os.getenv("OPENROUTER_API_KEY")
         if not key:
@@ -116,7 +121,6 @@ def agent_endpoint(cli_name: str, agent_backend: str, llm_model: str, *, request
 def build_agent(
     agent_model: str,
     llm_model: str,
-    llm_client=None,
     retriever=None,
     *,
     agent_backend: str,
@@ -128,9 +132,7 @@ def build_agent(
     search_tool=None,
     use_plan: bool = False,
     max_output_tokens_total: int,
-    temperature: float,
     max_extend_steps: int = 5,
-    max_retries: int = 3,
     hard_mode: bool = True,
     max_passage_tokens: int = MAX_PASSAGE_TOKENS,
     dp_rank: Optional[int] = None,
@@ -143,45 +145,49 @@ def build_agent(
     methods (``uncertainty_quantification.shared.resampling``) so the
     per-agent construction logic lives in one place.  *agent_backend* is the
     run's ``--agent-backend`` (``utils.models.resolve_agent_backend``).
-    *dp_rank*: the copy of the agent's data-parallel vLLM server that serves
-    every request of this agent (oss, glm on vLLM; None: the server picks).
-    *request_timeout*: seconds per request of the oss and glm agents (the
-    run's ``request_timeout``, default as in ``pipeline.cli``).  *logprobs*:
-    their vLLM requests ask for the token logprobs, saved per query (False:
-    none asked for, no ``logprobs/{qid}.npz``).
+    Every agent runs on its endpoint (:func:`agent_endpoint`): a
+    ``ChatToolAgent`` (oss, glm) gets it as its ``endpoint``, any other one
+    an ``EndpointGenerator`` on it as its ``llm_client`` (its calls without a
+    ``max_tokens``: ``utils.models.agent_tokens_per_call``).  *dp_rank*: the copy of the
+    agent's data-parallel vLLM server that serves every request of this
+    agent (vLLM; None: the server picks).  *request_timeout*: seconds per
+    request on its endpoint (the run's ``request_timeout``, default as in
+    ``pipeline.cli``; longer for an agent with long calls).  *logprobs*: its vLLM requests ask for the token
+    logprobs, saved per query (False: none asked for, no
+    ``logprobs/{qid}.npz``).
 
     The agent-specific keyword arguments are assembled into ``agent_kwargs``
     based on ``agent_model`` and forwarded to the agent constructor.
     """
     from deep_research_agents.agents import AGENT_MAP
+    from deep_research_agents.agents import ChatToolAgent
 
     model_class = AGENT_MAP[agent_model]
     cli_name = agent_model_cli or agent_model
     # The capped value (utils.models.OUTPUT_TOKEN_CAPS); run_config.json records the same.
     max_output_tokens = effective_max_output_tokens(agent_model, max_output_tokens_total)
     agent_kwargs: dict = {}
+    llm_client = None
     if use_plan and agent_model == "react":
         agent_kwargs["use_plan"] = True
+    # The same requests on vLLM and OpenRouter, only the endpoint differs.
+    endpoint = agent_endpoint(cli_name, agent_backend, llm_model, request_timeout=request_timeout,
+                              max_output_tokens=max_output_tokens, logprobs=logprobs)
+    endpoint = endpoint.with_rank(dp_rank) if endpoint.backend == "vllm" else endpoint
+    if issubclass(model_class, ChatToolAgent):
+        agent_kwargs["endpoint"] = endpoint
+    else:
+        from deep_research_agents.shared.endpoint import AgentLLM
+        from deep_research_agents.shared.endpoint_generator import EndpointGenerator
+        llm = AgentLLM(endpoint, agent_sampling(agent_model), thinking=agent_thinking(agent_model))
+        llm_client = EndpointGenerator(llm, max_tokens=agent_tokens_per_call(agent_model, max_output_tokens))
     if agent_model in ("oss", "glm"):
-        # The same requests on vLLM and OpenRouter, only the endpoint differs
-        # (deep_research_agents.agents.chat_tool_agent); the output tokens
-        # capped so the prompt and history fit the 131072-token context.
+        # The output tokens capped so the prompt and history fit the
+        # 131072-token context (deep_research_agents.agents.base.chat_tool).
         agent_kwargs["max_output_tokens"] = max_output_tokens
-        endpoint = agent_endpoint(cli_name, agent_backend, llm_model, request_timeout=request_timeout,
-                                  logprobs=logprobs)
-        agent_kwargs["endpoint"] = endpoint.with_rank(dp_rank) if endpoint.backend == "vllm" else endpoint
-    elif agent_model == "tongyi":
-        agent_kwargs["max_tokens_per_step"] = max_output_tokens
-    elif agent_model == "cpm_explore":
-        agent_kwargs["max_output_tokens"] = max_output_tokens
-        # The run's resolved temperature (utils.models.resolve_temperature),
-        # not a falsy-guarded default: 0.0 is a temperature a user can ask for.
-        agent_kwargs["temperature"] = temperature
     elif agent_model == "cpm_report":
         agent_kwargs["max_extend_steps"] = max_extend_steps
-        agent_kwargs["max_retries"] = max_retries
         agent_kwargs["hard_mode"] = hard_mode
-        agent_kwargs["model_name"] = llm_model
     # Report datasets get the report prompts (task from the dataset); a
     # report has no length limit.
     if agent_model in ("oss", "glm") and dataset is not None:

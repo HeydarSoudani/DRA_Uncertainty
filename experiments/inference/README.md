@@ -76,14 +76,17 @@ run: it is the `--agent-backend` flag.
 
 ### Agent backends: vLLM and API
 
-`oss_20b`, `oss_120b` and `glm` run on either backend (`--agent-backend`) with the same requests; only the endpoint
-differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_research_agents/shared/endpoint.py`):
+Every agent sends the same requests on both backends (`--agent-backend`); only the endpoint differs
+(`src/deep_research_agents/shared/endpoint.py`). An agent without an OpenRouter slug
+(`experiments/configs/openrouter_registry.yaml`) runs on `vllm` only, and so does one whose requests use a vLLM-only
+field (a stop string kept in the reply, a reply continued in place: the tag agents, DR-Tulu). `oss_20b`, `oss_120b` and
+`glm` (`src/deep_research_agents/agents/base/chat_tool.py`):
 
 - Both send one chat-completions request per turn: the same prompt, tools, history (the reasoning sent back as
   `reasoning`) and sampling (`AGENT_SAMPLING` in `src/utils/models.py`, the model cards' values, sent explicitly):
   gpt-oss temperature 1.0, top_p 1.0, reasoning effort high; GLM-4.7-Flash temperature 1.0, top_p 0.95, 4096 tokens
   per call, thinking on (`reasoning.enabled` on OpenRouter, `chat_template_kwargs.enable_thinking` on vLLM).
-  `--llm-temperature` and `--llm-top-p` do not apply to these agents.
+  `--llm-temperature` applies to no agent: each sends its own sampling settings.
 - Checked 2026-12-05: the same history (a tool-call turn with its reasoning) gives the same prompt length on both
   backends (gpt-oss 188 / 499 tokens without / with the reasoning, GLM 209 / 522), so the reasoning of earlier turns
   reaches the model on both. The GLM server needs `--reasoning-parser glm47` (registry `reasoning_parser`): without
@@ -98,10 +101,12 @@ differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_researc
   after it at 3 characters per token, plus 512 tokens of margin). With less than 1024 tokens left, or a host's
   context-length error, the agent gives its forced answer. Only a full context forces the answer: any other API
   error (a server error after 3 retries of the same turn), 4 empty replies in a row (no reasoning, text or tool call)
-  or a failed retrieval fails the query, which is not saved and runs again on resume. `cpm_explore` does the same:
-  only a context-length error forces its final answer, any other API error leaves the query unfinished.
-- The run's `request_timeout` (default 300 s) is each request's timeout in the oss and glm agents' client, which
-  retries a timeout, a lost connection, a rate limit or a server error twice before the agent sees it. The
+  or a failed retrieval fails the query, which is not saved and runs again on resume. `cpm_explore` follows its
+  original instead: a prompt past 110592 tokens has its history replaced by a summary, and any API error leaves the
+  query unfinished.
+- The run's `request_timeout` (default 300 s) is each agent request's timeout, longer for an agent whose calls write
+  many tokens (the call's `max_tokens` at 25 tokens/s: `utils.models.agent_request_timeout`). A timeout, a lost
+  connection, a rate limit or a server error is sent again 3 times, with a growing wait, before the query fails. The
   sampling uq methods' agents use the default 300 s (`run_config.json` does not record the setting).
 - `vllm` also returns the logprobs of every generated token, reasoning included, with the 20 most likely tokens'
   (`AGENT_TOP_LOGPROBS`), saved per query in `logprobs/{qid}.npz` (`src/utils/run_files/logprobs.py`;
@@ -109,6 +114,13 @@ differs (`src/deep_research_agents/agents/chat_tool_agent.py`, `src/deep_researc
   `build_agent(logprobs=False)` asks for none and writes no file (the sampling uq methods). The gpt-oss
   prompt states a date (`VLLM_SYSTEM_START_DATE`): the run's first day, kept on resume (`agent.prompt_date`).
 - An agent without an OpenRouter route stops with `--agent-backend api` (no silent switch to vLLM).
+- Every agent listed in `AGENT_SAMPLING` runs on its endpoint this way (`build_agent`, `src/pipeline/factories.py`):
+  oss and glm through `ChatToolAgent`, any other agent through an `EndpointGenerator`
+  (`src/deep_research_agents/shared/endpoint_generator.py`), the `complete()` interface it was written against, so
+  its own loop is unchanged. Per agent in `src/utils/models.py`: `AGENT_SAMPLING` (every setting sent: temperature,
+  top_p, stop, top_k, ...), `AGENT_MAX_TOKENS_PER_CALL` (a call that passes none), `AGENT_THINKING` (the thinking
+  switch, else nothing sent), `AGENT_OPENROUTER_PROVIDER`, and its slug in `experiments/configs/openrouter_registry.yaml`.
+  Every agent is listed.
 - What the code cannot make equal, so compare backends knowing it: the API host's chat template, tool-call parser and
   weights (gpt-oss: the same fp4 weights; GLM on Cloudflare: precision not stated, bf16 on vLLM), and the date in the
   gpt-oss prompt (the run's first day on vLLM, the host's own date on the API).
@@ -160,7 +172,7 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
   gets a warning (it stays idle).
 - The retriever and rerankers load while the vLLM servers start, unless they share a GPU with a starting server
   (then once it runs). `OSS_API_BASE` / `GLM_API_BASE` (`<AGENT>_API_BASE`) point the agent at a server of yours
-  and start no agent server, as `VLLM_API_BASE` does for the other agents. The agent servers run with
+  and start no agent server (every agent has its own variable). The agent servers run with
   `--generation-config vllm` (none of the model's own sampling defaults added, as on OpenRouter).
 - Thread i sends every request to copy i mod copies of a data-parallel agent server this run started (header
   `X-data-parallel-rank`), so a query's turns reuse that copy's prefix cache.

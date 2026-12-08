@@ -78,10 +78,10 @@ def ranked_cited_docs(result: dict) -> list:
 
     Extraction strategies, applied in priority order:
 
-    1. **CPMReport / WebWeaver** — uses ``result["citation_to_doc_id"]``.
+    1. **Agents that number their citations** (CPMReport, WebWeaver, OSS,
+       GLM): ``result["citation_to_doc_id"]``, the only source when the key
+       is there, even empty (a report that cites nothing cites no doc).
     2. **Reasoning agents** — walk trajectory steps for ``component_doc_ids``.
-    3. **CPMReport trajectory fallback** — ``step["output"]["doc_ids"]``.
-    4. **WebWeaver memory_bank fallback** — ``result["memory_bank"]`` keys.
 
     Returns:
         List of ``{"doc_id": str, "iter": int}`` dicts: by citation number
@@ -96,8 +96,8 @@ def ranked_cited_docs(result: dict) -> list:
     if result.get("records_citations") is False:
         return []
 
-    citation_to_doc_id = result.get("citation_to_doc_id")
-    if citation_to_doc_id:
+    if "citation_to_doc_id" in result:
+        citation_to_doc_id = result["citation_to_doc_id"] or {}
         final_report = result.get("final_report") or result.get("generation") or ""
         if final_report:
             cited_ids_in_report = extract_citations_from_text(final_report)
@@ -119,29 +119,11 @@ def ranked_cited_docs(result: dict) -> list:
         return [{"doc_id": d, "iter": 1} for d in doc_ids]
 
     trajectory = result.get("trajectory") or []
-    use_component = any(step.get("component_doc_ids") for step in trajectory)
-
     seen_ids: set = set()
     ranked: list = []
     for step_idx, step in enumerate(trajectory, 1):
-        if use_component:
-            for did in step.get("component_doc_ids") or []:
-                if did and did not in seen_ids:
-                    seen_ids.add(did)
-                    ranked.append({"doc_id": did, "iter": step_idx})
-        else:
-            output = step.get("output")
-            if isinstance(output, dict):
-                for did in output.get("doc_ids") or []:
-                    if did and did not in seen_ids:
-                        seen_ids.add(did)
-                        ranked.append({"doc_id": did, "iter": step_idx})
-
-    if ranked:
-        return ranked
-
-    memory_bank = result.get("memory_bank")
-    if memory_bank and isinstance(memory_bank, dict):
-        return [{"doc_id": did, "iter": 1} for did in memory_bank.keys() if did]
-
-    return []
+        for did in step.get("component_doc_ids") or []:
+            if did and did not in seen_ids:
+                seen_ids.add(did)
+                ranked.append({"doc_id": did, "iter": step_idx})
+    return ranked

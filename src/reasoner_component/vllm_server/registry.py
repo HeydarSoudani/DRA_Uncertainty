@@ -128,13 +128,13 @@ class ServerSpec:
         return local_api_base(self.port)
 
 
-def _agent(model: str, label: str, **kw) -> ServerSpec:
+def _agent(model: str, label: str, extra_args: Tuple[str, ...] = (), **kw) -> ServerSpec:
     """An agent's server.  ``--generation-config vllm``: no sampling default
     of the model's generation_config.json (its top_k, penalties) is added to
     a request, as OpenRouter adds none (the agents send their own sampling
-    settings: ``utils.models.AGENT_SAMPLING``)."""
+    settings: ``utils.models.AGENT_SAMPLING``); *extra_args* follow."""
     return ServerSpec(model=model, port=AGENT_PORT, role="agent", label=label,
-                      extra_args=("--generation-config", "vllm"), **kw)
+                      extra_args=("--generation-config", "vllm", *extra_args), **kw)
 
 
 def _reranker(model: str, label: str, **kw) -> ServerSpec:
@@ -217,9 +217,18 @@ _SPECS: Tuple[ServerSpec, ...] = (
            max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
            model_gb=61.0, tool_parser="hermes"),                           # MoE, kv_heads=4
     _agent("openbmb/AgentCPM-Report", "AgentCPM-Report", model_gb=16.0, allowed_tp=(1, 2)),
-    _agent("openbmb/AgentCPM-Explore", "AgentCPM-Explore", max_model_len=32768,
+    # The original's context budget: 128000 tokens (prompt and one call's
+    # 16384), within the model's 262144.
+    _agent("openbmb/AgentCPM-Explore", "AgentCPM-Explore", max_model_len=131072,
            model_gb=16.0, allowed_tp=(1, 2)),
     _agent("rl-research/DR-Tulu-8B", "DR-Tulu-8B", model_gb=16.0, allowed_tp=(1, 2)),
+    # WebWeaver: FP8, the precision of its OpenRouter hosts; 16 heads / 2 kv
+    # heads, text only.  Its conversations stay under 131072 tokens (the
+    # planner stops past 84000 and writes up to 40000 per call; the writer
+    # 100000 and 30000).
+    _agent("Qwen/Qwen3.6-35B-A3B-FP8", "Qwen3.6-35B-A3B-FP8", max_model_len=131072,
+           max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True, model_gb=37.0, allowed_tp=(1, 2),
+           extra_args=("--language-model-only",)),
     _qwen7b_agent("PeterJinGo/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3", "Search-R1-7B"),
     _qwen7b_agent("agentrl/ReSearch-Qwen-7B-Instruct", "ReSearch-Qwen-7B"),
     _qwen7b_agent("Zill1/StepSearch-7B-Instruct", "StepSearch-7B"),

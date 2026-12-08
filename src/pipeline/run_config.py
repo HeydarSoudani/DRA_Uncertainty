@@ -22,7 +22,7 @@ def build_run_name_for_pipeline(agent_model: str, llm_model: str, **kwargs) -> s
 
     Template: {agent_name}_{backend}_{model}
     e.g. ``glm_api_glm-4.7-flash``, ``oss_20b_vllm_gpt-oss-20b`` or
-    ``react_wo_plan_vllm_claude-sonnet-4-6``.  *agent_model* is the CLI
+    ``react_wo_plan_vllm_qwen3.6-35b-a3b-fp8``.  *agent_model* is the CLI
     ``--agent-model`` name (``oss_20b``, not the internal alias ``oss``).
     Dataset/retriever/query_key info lives in the parent dataset_dir; the
     fixed searcher config lives in the run_config.json sidecar.
@@ -82,19 +82,15 @@ def build_run_config(agent_model: str, llm_model: str, *, dataset: str, split: s
     (:func:`utils.models.effective_max_output_tokens`).
     """
     from utils.models import (
-        AGENT_MAX_TOKENS_PER_CALL, AGENT_TOP_LOGPROBS, AGENT_MODEL_ALIAS, agent_sampling,
+        AGENT_TOP_LOGPROBS, agent_sampling, agent_tokens_per_call,
         effective_max_output_tokens, model_display_name, resolve_agent_backend,
     )
 
     backend, slug = resolve_agent_backend(agent_model, kwargs["agent_backend"])
-    # The agents with both backends send their own sampling settings (not
-    # the run's temperature): recorded as sent.
+    # Every agent sends its own sampling settings (not the run's
+    # temperature): recorded as sent.
     sampling = agent_sampling(agent_model)
     max_output_tokens = effective_max_output_tokens(agent_model, kwargs["max_output_tokens_total"])
-    # Their tokens per call (max_tokens): their own, not the run's llm_max_tokens_per_call.
-    per_call = kwargs.get("llm_max_tokens_per_call")
-    if sampling:
-        per_call = AGENT_MAX_TOKENS_PER_CALL[AGENT_MODEL_ALIAS.get(agent_model, agent_model)] or max_output_tokens
     return {
         "dataset": {
             "dataset": dataset,
@@ -111,20 +107,21 @@ def build_run_config(agent_model: str, llm_model: str, *, dataset: str, split: s
             "openrouter_slug": slug,
             "llm_model": llm_model,
             "model_display": model_display_name(llm_model),
-            "temperature": sampling["temperature"] if sampling else kwargs.get("temperature"),
-            "llm_top_p": sampling["top_p"] if sampling else kwargs.get("llm_top_p"),
-            # Every sampling setting of the agent's requests (both backends).
+            "temperature": sampling["temperature"],
+            # Every sampling setting of the agent's requests (both backends);
+            # a call that sends its own (a writer, a helper call, a forced
+            # answer) is the agent's code.
             "sampling": sampling,
             # Logprobs saved per generated token (logprobs/{qid}.npz; vLLM only).
-            "top_logprobs": AGENT_TOP_LOGPROBS if sampling and backend == "vllm" else 0,
+            "top_logprobs": AGENT_TOP_LOGPROBS if backend == "vllm" else 0,
             # The date gpt-oss's prompt states on vLLM (the run's first day;
             # an API host states its own).
             "prompt_date": kwargs.get("prompt_date"),
             "use_plan": kwargs.get("use_plan", False),
             "max_iteration": kwargs.get("max_iteration"),
-            "max_retries": kwargs.get("max_retries"),
             "max_passage_tokens": kwargs.get("max_passage_tokens"),
-            "llm_max_tokens_per_call": per_call,
+            # max_tokens of a call that passes none (utils.models.agent_tokens_per_call).
+            "llm_max_tokens_per_call": agent_tokens_per_call(agent_model, max_output_tokens),
             "max_output_tokens_total": max_output_tokens,
             "max_extend_steps": kwargs.get("max_extend_steps"),
             "hard_mode": kwargs.get("hard_mode"),
@@ -183,7 +180,8 @@ def run_environment(agent_model: str, llm_model: str, backend: str) -> Dict[str,
             server = {"model": spec.model, "max_model_len": spec.max_model_len, "max_num_seqs": spec.max_num_seqs,
                       "enable_prefix_caching": spec.enable_prefix_caching, "enforce_eager": spec.enforce_eager,
                       "dtype": spec.dtype, "tool_parser": spec.tool_parser,
-                      "reasoning_parser": spec.reasoning_parser, "tool_strict_level": spec.tool_strict_level}
+                      "reasoning_parser": spec.reasoning_parser, "tool_strict_level": spec.tool_strict_level,
+                      "extra_args": list(spec.extra_args)}
             revision = weights_revision(spec.model)
     return {"packages": {name: _package_version(name) for name in names},
             "agent_server": server, "weights_revision": revision}

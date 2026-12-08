@@ -18,7 +18,7 @@
 # never share one), else a fixed port.  The pipeline's clients use the same
 # port; a server already on it is an error for a run unless DRA_REUSE_VLLM=1
 # (then the run uses it).  A reranker is reached at its registry port only;
-# an agent's server elsewhere via $<AGENT>_API_BASE / $VLLM_API_BASE.
+# an agent's server elsewhere via $<AGENT>_API_BASE.
 #
 # Overrides read from the environment (all optional):
 #   PORT                  the server's port (default: its registry port)

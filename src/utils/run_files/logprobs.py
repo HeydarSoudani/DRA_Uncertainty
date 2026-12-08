@@ -1,7 +1,7 @@
 """Per-query token logprobs ``logprobs/{query_id}.npz`` (an agent on vLLM).
 
-An agent with both backends (``deep_research_agents.agents.chat_tool_agent``)
-asks its vLLM server for the logprobs of every generated token, reasoning
+An agent on vLLM (``deep_research_agents.shared.endpoint.AgentLLM``)
+asks its server for the logprobs of every generated token, reasoning
 included, with the :data:`~utils.models.AGENT_TOP_LOGPROBS` most likely
 tokens' (``deep_research_agents.shared.endpoint.CallLogprobs``, one per
 call).  The arrays of a query's calls are saved together, in call order:

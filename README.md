@@ -22,7 +22,7 @@ The project has two parts:
 
 | Family | Agents |
 |---|---|
-| Instruction-tuned (API) | `react`, `selfask`, `searcho1` (claude-sonnet-4-6); `webweaver` (qwen3.6-35b-a3b) |
+| Instruction-tuned (Qwen3.6-35B-A3B, vLLM or API) | `react`, `selfask`, `searcho1`, `webweaver` |
 | RL-trained (vLLM) | `searchr1`, `research`, `stepsearch`, `drtulu`, `glm`, `oss_20b`, `oss_120b`, `tongyi`, `cpm_explore` |
 | Report (vLLM) | `cpm_report` |
 

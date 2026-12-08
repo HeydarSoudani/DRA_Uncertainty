@@ -37,8 +37,6 @@ FILE_BACKED_DEFAULTS = {
     # LLM
     # None = auto: resolved per agent by utils.models.resolve_temperature.
     "llm_temperature": None,
-    "llm_max_tokens_per_call": 2000,
-    "llm_top_p": 1.0,
     "max_output_tokens_total": 120000,
     "request_timeout": 300,
     # Dataset (null -> auto-resolved from --dataset)
@@ -73,7 +71,6 @@ FILE_BACKED_DEFAULTS = {
     # Execution & output
     "output": None,
     "max_iteration": 100,
-    "max_retries": 3,
     "verbose": True,
     "gpu_ids": None,
     # Queries at once in the generate and uq stages (threads); 0 = auto:
@@ -191,22 +188,18 @@ def resolve_dataset_defaults(args) -> None:
         args.qrels_data_path = args.data_path
 
 
-def assemble_pipeline_kwargs(args, llm_client_factory, workers: int, verbose: bool) -> dict:
+def assemble_pipeline_kwargs(args, workers: int, verbose: bool) -> dict:
     """Build the kwargs dict to pass to run_pipeline().
 
-    *llm_client_factory* makes one generate-stage agent's LLM client (one per
-    thread; None before the generate stage is set up).  The generate stage's
-    retriever and rerankers are added by the caller (``generate_models``)."""
+    The generate stage's retriever and rerankers are added by the caller
+    (``generate_models``)."""
     pipeline_kwargs = {
-        "llm_client_factory":         llm_client_factory,
         "llm_model":                  args.llm_model,
         "top_k":                      args.top_k,
         "seen_top_k":                 args.seen_top_k,
         "dataset":                    args.dataset,
         "min_relevance_score":        args.min_relevance_score,
         "max_iteration":              args.max_iteration,
-        "max_retries":                args.max_retries,
-        "llm_max_tokens_per_call":    args.llm_max_tokens_per_call,
         "retriever_name":             args.retriever,
     }
 
@@ -214,7 +207,6 @@ def assemble_pipeline_kwargs(args, llm_client_factory, workers: int, verbose: bo
     pipeline_kwargs["corpus_path"] = args.corpus_path
     pipeline_kwargs["index_dir"] = args.index_dir
     pipeline_kwargs["temperature"] = args.llm_temperature
-    pipeline_kwargs["llm_top_p"] = args.llm_top_p
     pipeline_kwargs["max_output_tokens_total"] = args.max_output_tokens_total
     pipeline_kwargs["use_plan"] = args.use_plan
     pipeline_kwargs["max_extend_steps"] = args.max_extend_steps

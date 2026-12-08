@@ -233,11 +233,12 @@ def step_tokens(run_dir: Path, saved: SavedQuery, steps: Sequence[AgentStep],
         return None
     by_iteration = {saved.iterations[s.iteration].agent_iteration: i for i, s in enumerate(steps)
                     if s.kind == SEARCH}
-    last_search = max(by_iteration, default=0)
+    last_search = max(by_iteration, default=None)
     answer = next((i for i, s in enumerate(steps) if s.kind == ANSWER), None)
-    # The answer turn: the last iteration, when no search step holds it.
+    # The answer turn: the last iteration, when no search step holds it (the
+    # agents count their iterations from 0 or 1: a first-turn answer counts).
     answer_turn = max((c.iteration for c in calls if c.kind == "turn"), default=None)
-    if answer_turn is not None and answer_turn <= last_search:
+    if answer_turn is not None and last_search is not None and answer_turn <= last_search:
         answer_turn = None
     groups: Dict[int, List[_MaskedCall]] = {}
     dropped = 0

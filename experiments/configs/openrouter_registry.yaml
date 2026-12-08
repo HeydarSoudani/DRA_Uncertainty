@@ -7,21 +7,28 @@
 # (vllm, the default, or api; see utils.models.resolve_agent_backend); the
 # API needs the OPENROUTER_API_KEY env var.
 #
-# Agents with no local vLLM alternative still belong here: the slug
-# is what resolve_agent_backend reports as the run's backend, and that answer is
-# written into the output directory name, run_config.json and the GPU plan.
-# Omitting one does not make it fall back -- it makes the run record itself as
-# "vllm" when it is really hitting the hosted API.  For such an agent the entry
-# must agree with utils.models.AGENT_MODEL_TO_LLM, which carries the same slug
-# with the "openrouter/" prefix that selects the API generator.
+# An agent without an entry (or with an empty one) runs on vLLM only:
+# --agent-backend api stops with an error.
 #
 # Fill in the exact slugs as you confirm them at https://openrouter.ai/models
 models:
   oss_20b:  openai/gpt-oss-20b
   oss_120b: openai/gpt-oss-120b
   glm: z-ai/glm-4.7-flash
-  # tongyi: alibaba/tongyi-deepresearch-30b-a3b
   webweaver: qwen/qwen3.6-35b-a3b
+  react: qwen/qwen3.6-35b-a3b
+  selfask: qwen/qwen3.6-35b-a3b
+  searcho1: qwen/qwen3.6-35b-a3b
+  # No OpenRouter host (checked 2026-12-08): empty, so --agent-backend api
+  # stops with an error; fill in a slug when a host serves the weights.
+  searchr1:
+  research:
+  stepsearch:
+  drtulu:
+  # Listed as alibaba/tongyi-deepresearch-30b-a3b, no host serves it.
+  tongyi:
+  cpm_explore:
+  cpm_report:
 
 # Optional curated short labels used in output directory names, keyed by the
 # full model id (--llm-model / AGENT_MODEL_TO_LLM value).  When a model is

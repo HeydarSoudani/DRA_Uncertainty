@@ -316,8 +316,8 @@ class ResamplingMethod(TrajectoryBaseline):
             agent_model_cli=agent["model"], agent_backend=agent["backend"], dataset=self.ctx.dataset,
             max_iteration=agent["max_iteration"], seen_top_k=searcher["seen_top_k"], verbose=False,
             search_tool=self.search_tool, use_plan=agent.get("use_plan", False),
-            max_output_tokens_total=agent["max_output_tokens_total"], temperature=agent["temperature"],
-            max_extend_steps=agent.get("max_extend_steps", 5), max_retries=agent.get("max_retries", 3),
+            max_output_tokens_total=agent["max_output_tokens_total"],
+            max_extend_steps=agent.get("max_extend_steps", 5),
             hard_mode=agent.get("hard_mode", True), max_passage_tokens=agent["max_passage_tokens"],
             dp_rank=dp_rank, logprobs=False,
         )

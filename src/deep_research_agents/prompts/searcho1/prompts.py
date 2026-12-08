@@ -1,11 +1,8 @@
 """Prompt functions for SearchO1 agent."""
 
 
-def get_multiqa_search_o1_instruction(MAX_SEARCH_LIMIT):
+def get_multiqa_search_o1_instruction():
     """Generate instruction for SearchO1 multi-hop QA.
-
-    Args:
-        MAX_SEARCH_LIMIT: Maximum number of search attempts allowed
 
     Returns:
         Formatted instruction string
@@ -15,7 +12,7 @@ def get_multiqa_search_o1_instruction(MAX_SEARCH_LIMIT):
         "you answer the user's question accurately. You have special tools:\n\n"
         "- To perform a search: write <|begin_search_query|> your query here <|end_search_query|>.\n"
         "Then, the system will search and analyze relevant web pages, then provide you with helpful information in the format <|begin_search_result|> ...search results... <|end_search_result|>.\n\n"
-        f"You can repeat the search process multiple times if necessary. The maximum number of search attempts is limited to {MAX_SEARCH_LIMIT}.\n\n"
+        "You can repeat the search process multiple times if necessary.\n\n"
         "Once you have all the information you need, continue your reasoning.\n\n"
         "Example:\n"
         "Question: \"Alice David is the voice of Lara Croft in a video game developed by which company?\"\n"

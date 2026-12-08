@@ -1,4 +1,4 @@
-"""The tool-calling chat loop of the agents with both backends (GLM, OSS).
+"""The tool-calling chat loop of GLM and OSS (native tool calls).
 
 One loop for both agents and both backends: each turn sends the same chat
 completions request (the agent's prompt, its search tool, every sampling
@@ -32,16 +32,16 @@ import logging
 import os
 import time
 import uuid
-from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 import openai
 
-from .base_agent import BasicAgent, RetrievalFailed
+from .basic import BasicAgent, RetrievalFailed
 from deep_research_agents.prompts.answer_prompts import OSS_FORMAT, OSS_REPORT_FORMAT
 from deep_research_agents.shared.config import InferenceConfig
 from deep_research_agents.shared.endpoint import (
-    AgentEndpoint, CallLogprobs, call_logprobs, read_reasoning, reasoning_details, response_host,
+    is_context_length_error,
+    MAX_TRANSIENT_API_RETRIES, TRANSIENT_API_ERRORS, AgentEndpoint, AgentLLM, read_reasoning, reasoning_details,
 )
 from deep_research_agents.shared.formatting import number_docid_citations
 
@@ -61,15 +61,6 @@ MAX_EMPTY_REPLIES = 3
 #: kept), then the reply counts as one with reasoning only.
 MAX_MALFORMED_RESAMPLES = 3
 
-#: Server-side failures (5xx, timeout, lost connection, rate limit) that
-#: survive the OpenAI client's own retries: the same iteration is sent again
-#: this many times (a new sample), with a growing wait, then the error
-#: propagates (the query is not saved).  The vLLM server returned HTTP 500
-#: for ~3% of gpt-oss turns, when the model wrote the tool recipient twice and
-#: the Harmony parser rejected it (2026-12-05).
-MAX_TRANSIENT_API_RETRIES = 3
-TRANSIENT_API_ERRORS = (openai.InternalServerError, openai.APIConnectionError, openai.RateLimitError)
-
 #: The fewest output tokens a call is sent with: when the context window
 #: (``AgentEndpoint.max_model_len``) leaves less, the context is full.
 MIN_CALL_TOKENS = 1024
@@ -82,18 +73,6 @@ CHARS_PER_TOKEN = 3
 
 #: What a host's 400 reply says when the prompt and ``max_tokens`` do not fit
 #: the model's context window (vLLM, OpenRouter, OpenAI).
-_CONTEXT_FULL_MARKERS = ("context length", "maximum model length", "context_length_exceeded", "context window")
-
-
-def is_context_length_error(error: BaseException) -> bool:
-    """True when *error* is a host's refusal of a request past the model's
-    context window (HTTP 400 or 413 saying so)."""
-    if not isinstance(error, openai.APIStatusError) or error.status_code not in (400, 413):
-        return False
-    text = str(error).lower()
-    return any(marker in text for marker in _CONTEXT_FULL_MARKERS)
-
-
 class ChatToolAgent(BasicAgent):
     """A search agent on the chat completions API with tool calls, on the
     local vLLM server or OpenRouter (:class:`AgentEndpoint`).
@@ -110,7 +89,13 @@ class ChatToolAgent(BasicAgent):
         sampling: The sampling settings of every request
             (``utils.models.AGENT_SAMPLING``; ``reasoning_effort`` goes in
             the backend's field).
+        thinking: The thinking switch of a request without a reasoning
+            effort (``utils.models.AGENT_THINKING``; None: nothing sent).
         task: ``qa`` or ``report``.
+
+    Server-side failures that survive the client's retries: the same
+    iteration is sent again (``MAX_TRANSIENT_API_RETRIES``), then the error
+    propagates (the query is not saved).
     """
 
     SUPPORTS_PREFIX = True
@@ -118,7 +103,7 @@ class ChatToolAgent(BasicAgent):
     def __init__(self, llm_client=None, retriever=None, max_iteration: int = 100, seen_top_k: int = 5, *,
                  endpoint: AgentEndpoint, system_prompt: str, query_template: str, report_template: str,
                  max_tokens_per_call: int, output_budget: Optional[int], sampling: Dict[str, Any],
-                 verbose: bool = True, task: str = "qa") -> None:
+                 thinking: Optional[bool] = None, verbose: bool = True, task: str = "qa") -> None:
         super().__init__(llm_client, retriever, max_iteration, seen_top_k)
         # "report": the response is a report (report_template), its docid
         # citations numbered at the end (``_number_citations``).
@@ -129,27 +114,15 @@ class ChatToolAgent(BasicAgent):
         self._report_template = report_template
         self._max_tokens_per_call = max_tokens_per_call
         self._output_budget = output_budget
-        settings = dict(sampling)
-        self._reasoning_effort: Optional[str] = settings.pop("reasoning_effort", None)
-        # temperature, top_p: in every request (BasicAgent._chat_sampling_kwargs).
-        self._sampling = settings
-
-        from utils.token_meter import TokenMeter
-        self.token_meter = TokenMeter()
+        # Every request: the sampling settings, the host's fields, the
+        # usage, logprobs and hosts kept (BasicAgent._result_extras).
+        self.llm = AgentLLM(endpoint, sampling, thinking=thinking)
 
         self.inference_config = InferenceConfig(
-            api_type="chat_completion",
-            model_name=endpoint.model,
-            api_base=endpoint.base_url,
-            api_key=endpoint.api_key,
-            request_timeout=endpoint.timeout,
-            max_retries=endpoint.max_retries,
             system_prompt=system_prompt,
             format_instructions=OSS_REPORT_FORMAT if task == "report" else OSS_FORMAT,
         )
         self._extras: Dict[str, Any] = {}
-        self._logprob_calls: List[CallLogprobs] = []
-        self._hosts: Counter = Counter()
         # The query's replies whose text was a broken tool call (turns and
         # forced answers; ``_malformed_text``).
         self._malformed_replies = 0
@@ -162,34 +135,17 @@ class ChatToolAgent(BasicAgent):
 
     def _chat(self, messages: List[Any], *, max_tokens: int, tools: Optional[List[Dict[str, Any]]] = None,
               kind: str, iteration: Optional[int] = None):
-        """One chat completions request: the agent's settings and the
-        endpoint's.  The reply's usage is counted (token meter, the query's
-        output tokens), its logprobs (vLLM) and host (OpenRouter) kept for the
-        query, and a turn's prompt tokens kept for ``_context_room``.
-        *kind*: ``turn`` or ``force``."""
-        request: Dict[str, Any] = {
-            "model": self.endpoint.model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            **self._chat_sampling_kwargs(),
-            **self.endpoint.request_kwargs(self._reasoning_effort),
-        }
-        if tools:
-            request["tools"] = tools
-        response = self._openai_client().chat.completions.create(**request)
+        """One chat completions request (``AgentLLM.chat``: the agent's
+        settings and the endpoint's; usage, logprobs and host kept).  The
+        reply's output tokens count in the query's, and a turn's prompt
+        tokens are kept for ``_context_room``.  *kind*: ``turn`` or
+        ``force``."""
+        response = self.llm.chat(messages, max_tokens=max_tokens, tools=tools, kind=kind, iteration=iteration)
         usage = getattr(response, "usage", None)
-        self.token_meter.record_usage(usage)
         if usage:
             self._cumulative_output_tokens += usage.completion_tokens or 0
             if kind == "turn" and usage.prompt_tokens and messages:
                 self._measured = (usage.prompt_tokens, messages[-1])
-        if self.endpoint.top_logprobs and response.choices:
-            record = call_logprobs(response.choices[0], self.endpoint.top_logprobs, kind, iteration)
-            if record is not None:
-                self._logprob_calls.append(record)
-        host = response_host(response)
-        if host:
-            self._hosts[host] += 1
         return response
 
     def _context_room(self, messages: List[Any]) -> Optional[int]:
@@ -224,7 +180,7 @@ class ChatToolAgent(BasicAgent):
         room = self._context_room(messages)
         if room is not None:
             max_tokens = min(max_tokens, max(room, MIN_CALL_TOKENS))
-        kept_logprobs = len(self._logprob_calls)
+        kept_logprobs = len(self.llm.logprob_calls)
         try:
             text = self._chat(messages, max_tokens=max_tokens, kind="force").choices[0].message.content
         except openai.APIStatusError as e:
@@ -235,10 +191,10 @@ class ChatToolAgent(BasicAgent):
         if text and self._malformed_text(text):
             self._malformed_replies += 1
             logger.warning("Force answer failed, the reply is a broken tool call: %r", text[:200])
-            del self._logprob_calls[kept_logprobs:]
+            del self.llm.logprob_calls[kept_logprobs:]
             return None
         if not text:
-            del self._logprob_calls[kept_logprobs:]
+            del self.llm.logprob_calls[kept_logprobs:]
         return text
 
     def _forced_answer(self, messages: List[Any], query: str, reasoning_path: List[Dict[str, Any]],
@@ -329,8 +285,7 @@ class ChatToolAgent(BasicAgent):
         """
         cfg = self.inference_config
         self._extras = {}
-        self._logprob_calls = []
-        self._hosts = Counter()
+        self.llm.reset()
         self._malformed_replies = 0
         self._measured = None
 
@@ -375,7 +330,7 @@ class ChatToolAgent(BasicAgent):
                     prediction = self._forced_answer(messages, query, reasoning_path, "context_limit")
                     break
                 max_tokens = min(max_tokens, room)
-            kept_logprobs = len(self._logprob_calls)
+            kept_logprobs = len(self.llm.logprob_calls)
             try:
                 response = self._chat(messages, max_tokens=max_tokens, tools=tools, kind="turn", iteration=iteration)
             except TRANSIENT_API_ERRORS as e:
@@ -422,7 +377,7 @@ class ChatToolAgent(BasicAgent):
                     logger.warning("Iteration %d: the reply's text is a broken tool call (finish=%s), "
                                    "resample %d/%d: %r", iteration, response.choices[0].finish_reason,
                                    malformed, MAX_MALFORMED_RESAMPLES, text[:200])
-                    del self._logprob_calls[kept_logprobs:]
+                    del self.llm.logprob_calls[kept_logprobs:]
                     continue
                 logger.warning("Iteration %d: %d broken tool calls in a row, the reply counts as reasoning only",
                                iteration, malformed + 1)
@@ -440,7 +395,7 @@ class ChatToolAgent(BasicAgent):
                 empty_replies += 1
                 logger.warning("Iteration %d: empty reply (finish=%s), retry %d/%d",
                                iteration, finish, empty_replies, MAX_EMPTY_REPLIES)
-                del self._logprob_calls[kept_logprobs:]
+                del self.llm.logprob_calls[kept_logprobs:]
                 time.sleep(2 ** empty_replies)
                 continue
             empty_replies = 0
@@ -621,16 +576,11 @@ class ChatToolAgent(BasicAgent):
         return numbered
 
     def _result_extras(self) -> Dict[str, Any]:
-        """The query's citations (reports), its OpenRouter hosts
-        (``served_by``: calls per host), its replies that were broken tool
-        calls (``malformed_replies``, when any) and, on vLLM, its token logprobs
-        (``logprobs``: one :class:`CallLogprobs` per call, saved by
-        ``utils.run_files.save_query_outputs``)."""
+        """The query's citations (reports), its replies that were broken
+        tool calls (``malformed_replies``, when any), and its OpenRouter
+        hosts and token logprobs (``BasicAgent._result_extras``)."""
         extras = dict(self._extras)
-        if self._hosts:
-            extras["served_by"] = dict(self._hosts)
         if self._malformed_replies:
             extras["malformed_replies"] = self._malformed_replies
-        if self._logprob_calls:
-            extras["logprobs"] = list(self._logprob_calls)
+        extras.update(super()._result_extras())
         return extras

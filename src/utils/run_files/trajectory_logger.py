@@ -38,12 +38,10 @@ from utils.documents import doc_text, doc_title, passage_title
 logger = logging.getLogger(__name__)
 
 # Result keys carried in the trajectory meta line: they are persisted nowhere
-# else (WebWeaver's memory bank / query outputs, every agent's token usage
-# and citation numbering), so
+# else (every agent's token usage and citation numbering), so
 # dropping them there loses them for good.  The evaluation reads the run back
 # from its files, so a key an evaluator reads must be here or in its own file.
 AGENT_META_KEYS: Tuple[str, ...] = (
-    "memory_bank", "query_outputs",
     "token_usage", "citation_to_doc_id",
     # The OpenRouter hosts of the query's calls ({host: calls}; API runs).
     "served_by",
@@ -85,17 +83,12 @@ def infer_action_type(step: Dict[str, Any]) -> str:
 def seen_doc_ids(step: Dict[str, Any]) -> List[str]:
     """Return the *seen* (top-k, injected-into-prompt) doc ids for a step.
 
-    Reasoning agents (GLM, OSS, Tongyi, WebWeaver) store these under
-    ``component_doc_ids``; AgentCPM under ``output.doc_ids``.  Already-cleaned
+    Every agent stores these under ``component_doc_ids``; already-cleaned
     trajectories loaded from disk expose them under ``seen_docs``.  The full
     surfaced ranking (``docs``/``all_docs``) is deliberately *not* written to
     the trajectory — it lives only in ``retrieval/surfaced/{qid}.trec``.
     """
     ids = step.get("component_doc_ids") or step.get("seen_docs")
-    if not ids:
-        output = step.get("output")
-        if isinstance(output, dict):
-            ids = output.get("doc_ids")
     return [did for did in (ids or []) if did]
 
 
@@ -153,7 +146,7 @@ def step_to_line(step: Dict[str, Any], label: str) -> Dict[str, Any]:
         return line
 
     # Terminal / non-search step (answer, context_limit, max_iter_force, …).
-    # An answer step without an action (base_agent, selfask, searcho1: only
+    # An answer step without an action (BasicAgent, selfask, searcho1: only
     # ``prediction``) is written as ``answer``: the line keeps no
     # ``prediction``, so without it a finished query reads as unterminated.
     line = {"iter": label}
@@ -223,7 +216,7 @@ _RENDERED_KEYS = frozenset({
     "think", "search_query", "query", "generation", "prediction", "conclusion",
     "observation", "docs", "all_docs", "component_doc_ids", "seen_docs",
     "action_type", "action", "phase", "iteration", "sub_iter", "tokens",
-    "output", "input", "search_step",
+    "search_step",
 })
 
 

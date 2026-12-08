@@ -9,7 +9,7 @@ Follow up: Who is the director of the film Polish-Russian War (Film)?
 Intermediate answer: The director of the film Polish-Russian War is Xawery Żuławski.
 Follow up: Who is the mother of Xawery Żuławski?
 Intermediate answer: The mother of Xawery Żuławski is Małgorzata Braunek.
-So the final answer is: Rick Scott Małgorzata Braunek.
+So the final answer is: Małgorzata Braunek.
 #
 Context1: 2003: Blind Shaft (Chinese: 盲井; pinyin: Mángjǐng) is a 2003 film about a pair of brutal con artists operating in the illegal coal mines of present-day northern China. So the answer is 2003.
 Context2: December 2, 1932: Release and reception. The Mask of Fu Manchu opened in New York on December 2, 1932. The film cost a total of $338,000 and had worldwide rentals of $625,000. It had a profit of $62,000. So the answer is December 2, 1932.

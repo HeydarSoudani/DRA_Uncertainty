@@ -220,7 +220,7 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset infoseek_hard --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset openresearcher --limit 50
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset openresearcher --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
 

@@ -1,4 +1,11 @@
-"""Self-Ask model with follow-up questions."""
+"""Self-Ask model with follow-up questions.
+
+LLM calls: the agent's endpoint (``self.generator``, an ``EndpointGenerator``:
+vLLM or the API, sampling from ``utils.models.AGENT_SAMPLING``).  As the
+original (ofirpress/self-ask), each step is stopped before the
+``Intermediate answer:`` the model would write itself, and the final answer
+after its line.
+"""
 
 import logging
 import re
@@ -13,8 +20,9 @@ SELF_ASK_PROMPT_MULTI_HOP = (_PROMPT_DIR / "system.txt").read_text()
 
 from deep_research_agents.prompts.selfask.user_prompt import USER_PROMPT as _SELFASK_USER_PROMPT
 
-from .base_agent import BasicAgent
+from .base import BasicAgent
 from deep_research_agents.prompts.answer_prompts import SELFASK_FORMAT
+from deep_research_agents.shared.endpoint import is_context_length_error
 from utils.documents import doc_text, unique_docs
 
 logger = logging.getLogger(__name__)
@@ -40,8 +48,9 @@ class SelfAsk_Agent(BasicAgent):
         return format_reference
 
     def extract_follow_up(self, text: str) -> str:
-        """Extract follow-up question."""
-        match = re.search(r'Follow up:\s*(.*?)\nIntermediate answer:', text, re.DOTALL)
+        """Extract follow-up question: the text after the first ``Follow up:``,
+        up to an ``Intermediate answer:`` (the step's stop) or the end."""
+        match = re.search(r'Follow up:\s*(.*?)\s*(?:\nIntermediate answer:|$)', text, re.DOTALL)
         return match.group(1).strip() if match else ""
 
     def extract_intermediate(self, text: str) -> str:
@@ -50,11 +59,12 @@ class SelfAsk_Agent(BasicAgent):
         return match.group(1).strip() if match else ""
 
     def extract_final_answer(self, text: str) -> Optional[str]:
-        """Extract final answer."""
+        """Extract final answer: the rest of the ``So the final answer is:``
+        line (the forced answer's stop, ``\\n``)."""
         parts = text.split("So the final answer is: ", 1)
         if len(parts) <= 1:
             return None
-        pred = parts[1].strip()
+        pred = parts[1].strip().split("\n", 1)[0].strip()
         pred = re.sub(r"\.?</s>", "", pred)
         pred = pred.rstrip(".?!")
         return pred
@@ -104,20 +114,21 @@ class SelfAsk_Agent(BasicAgent):
             iter_num = idx + 1  # +1 because initial retrieval is iter 0
             self._notify_progress("think", iter_num)
             try:
-                output_text = self.generator.complete(messages, temperature=generation_temp, max_tokens=500)
+                output_text = self.generator.complete(messages)
             except Exception as e:
-                logger.warning(f"Iteration {iter_num} API error: {e}")
+                if not is_context_length_error(e):
+                    raise
+                logger.warning(f"Iteration {iter_num} context limit: {e}")
                 answer = self._force_answer_on_context_limit(
                     question, reasoning_path,
                     SELFASK_FORMAT,
                     lambda out: self.extract_final_answer(out) or (out or "").strip(),
                     generation_temp=generation_temp,
-                    max_tokens=100,
+                    max_tokens=None,
                     system_prompt=self.system_prompt,
+                    generator_kwargs={"stop": ["\n"]},
                 )
-                if answer is not None:
-                    return reasoning_path, answer, iter_num
-                break
+                return reasoning_path, answer, iter_num
 
             if "So the final answer is:" in output_text:
                 self._notify_progress("answer", iter_num)
@@ -195,7 +206,8 @@ class SelfAsk_Agent(BasicAgent):
                 {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": user_input_prompt}
             ]
-            output_text = self.generator.complete(messages, temperature=generation_temp, max_tokens=100)
+            # The original's last call: stopped at the end of the answer line.
+            output_text = self.generator.complete(messages, stop=["\n"], **self._force_call_kwargs())
             pred_answer = self.extract_final_answer(output_text) or output_text
             self._vprint(iter_num, "think", output_text or "(no thought)")
             self._vprint(iter_num, "finish", pred_answer or "(no answer)")

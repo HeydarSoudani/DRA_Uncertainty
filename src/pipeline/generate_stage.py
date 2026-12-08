@@ -23,7 +23,7 @@ runs again on resume.
 import contextlib
 import io
 import queue
-from typing import Callable, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 from utils.progress import WorkerBars
 from utils.run_files import QUERY_OUTPUT_DIRS, setup_output_dirs
@@ -43,9 +43,7 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
     """Run the agent on ``plan.queries`` in *workers* threads and save each
     query's files under ``plan.run_dir``, then release every GPU the run held.
 
-    ``kwargs["llm_client_factory"]`` makes each agent's LLM client
-    (``reasoner_component.setup_llm``; None for the agents that make their
-    own connection).  ``kwargs["generate_models"]`` holds the retriever and
+    ``kwargs["generate_models"]`` holds the retriever and
     the rerankers (``retriever``, ``post_retrieval_reranker``,
     ``post_fusion_reranker``); the stage empties it when it frees them, so
     no caller keeps them alive (``--stage all``: the uq stage loads its own).
@@ -68,7 +66,6 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
     # ==================== Instantiate the agents ====================
     # One per thread: an agent keeps its query's state.  Built before the
     # threads start, so a setup error stops the stage at once.
-    new_llm_client: Callable = kwargs.get("llm_client_factory") or (lambda: None)
     # A data-parallel agent server this run started: thread i's requests go
     # to its copy i mod copies, so a query's turns reuse that copy's prefix
     # cache (vLLM's own balancer sends each request to the least busy copy).
@@ -81,7 +78,6 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
             agent_backend=kwargs["agent_backend"],
             dataset=plan.dataset,
             llm_model=llm_model,
-            llm_client=new_llm_client(),
             retriever=retriever,
             max_iteration=kwargs["max_iteration"],
             seen_top_k=kwargs["seen_top_k"],
@@ -89,9 +85,7 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
             search_tool=search_tool,
             use_plan=kwargs["use_plan"],
             max_output_tokens_total=kwargs["max_output_tokens_total"],
-            temperature=kwargs["temperature"],
             max_extend_steps=kwargs["max_extend_steps"],
-            max_retries=kwargs["max_retries"],
             hard_mode=kwargs["hard_mode"],
             max_passage_tokens=kwargs["max_passage_tokens"],
             dp_rank=i % copies if copies > 1 else None,

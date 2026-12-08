@@ -4,7 +4,7 @@
 - REPORT_FINAL_INSTRUCTION  -- the same for report tasks, which ask for the
   report instead of an answer.
 - force_answer_prompt       -- a force-answer instruction plus an answer format.
-- Per-agent format instructions (TAG, OSS, REACT, BOXED, DRTULU, SELFASK, ...).
+- Per-agent format instructions (TAG, OSS, OSS_REPORT, REACT, BOXED, SELFASK).
 - AnswerCandidateOutput dataclass + extraction helpers, used by the final
   answer evaluation.
 
@@ -12,12 +12,9 @@ The forced answer is a user message; the agent keeps its own system prompt.
 """
 
 import json
-import logging
 import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
-
-logger = logging.getLogger(__name__)
 
 # ======================================================================
 # Instructions
@@ -65,15 +62,7 @@ REACT_FORMAT = (
     '<action>finish(answer="your answer")</action>'
 )
 
-CPM_EXPLORE_FORMAT = (
-    "## How to Respond\n\n"
-    "1. **Think**: Provide a SHORT and CONCISE final thinking.\n"
-    "2. **Answer**: Provide your SHORT most-likely answer or 'no candidate' inside <answer></answer> tags."
-)
-
 BOXED_FORMAT = "Provide your final answer in \\boxed{} format."
-
-DRTULU_FORMAT = "Provide your answer using <answer>...</answer> tags."
 
 SELFASK_FORMAT = "So the final answer is: "
 
@@ -115,35 +104,16 @@ def _parse_candidate_list(text: str) -> List[str]:
         return [c.strip().strip('"').strip("'") for c in inner.split(",") if c.strip()]
     return [stripped]
 
-# Parser patterns of each agent's answer format.
-_AGENT_TO_PATTERNS = {
-    "searcho1":    ["boxed"],
-    "react":       ["finish_action"],
-    "drtulu":      ["answer_tag"],
-    "selfask":     ["so_final"],
-    "oss":         ["exact_answer"],
-    "glm":         ["exact_answer"],
-    "cpm_explore": ["answer_tag"],
-    "tongyi":      ["answer_tag"],
-    "webweaver":   ["answer_tag"],
-}
-
 _ALL_PATTERN_NAMES = ["answer_tag", "finish_action", "exact_answer", "boxed", "so_final"]
 
 
-def extract_answer_candidates(
-    raw: str,
-    expected_format: Optional[str] = None,
-) -> Tuple[List[AnswerCandidateOutput], bool]:
+def extract_answer_candidates(raw: str) -> Tuple[List[AnswerCandidateOutput], bool]:
     """Parse answer candidates and optional ``<think>`` / ``<reasoning>`` tags from raw LLM output.
 
     Returns ``(candidates, format_matched)`` where *format_matched* is
     ``True`` when at least one known format pattern was found in the text
-    (even if the value was ``"no candidate"``).
-
-    When *expected_format* is an agent name (e.g. ``"react"``, ``"oss"``),
-    the expected pattern is tried first; remaining patterns run only as
-    fallback.  When ``None``, all patterns run (backward-compatible).
+    (even if the value was ``"no candidate"``).  Every pattern runs, in
+    ``_ALL_PATTERN_NAMES`` order.
     """
     thinking = ""
     think_m = re.search(r"<(?:think(?:ing)?|reasoning)>(.*?)(?:</(?:think(?:ing)?|reasoning)>|$)", raw, re.DOTALL)
@@ -275,17 +245,9 @@ def extract_answer_candidates(
         "so_final": _try_so_final,
     }
 
-    primary = _AGENT_TO_PATTERNS.get(expected_format, _ALL_PATTERN_NAMES)
-    fallback = [p for p in _ALL_PATTERN_NAMES if p not in primary]
-
-    for name in primary:
+    for name in _ALL_PATTERN_NAMES:
         if _PATTERN_FNS[name]():
             format_matched = True
-
-    if not candidates:
-        for name in fallback:
-            if _PATTERN_FNS[name]():
-                format_matched = True
 
     if format_matched and not candidates:
         candidates.append(AnswerCandidateOutput(

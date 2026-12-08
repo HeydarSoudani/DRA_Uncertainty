@@ -6,8 +6,7 @@ both in ``providers/``:
   providers/api.py   ``APIGenerator``   hosted APIs: Claude / OpenAI / OpenRouter
   providers/vllm.py  ``VLLMGenerator``  a self-hosted vLLM server (every local model)
 
-``create_generator(model_name)`` (factory.py) picks the right one; ``setup_llm``
-builds the pipeline's from its CLI args.
+``create_generator(model_name)`` (factory.py) picks the right one.
 
   providers/    the generators and how a call reaches its provider: model-name
                 routing and the ``LiteLLMClient`` transport
@@ -16,7 +15,7 @@ builds the pipeline's from its CLI args.
 """
 
 from .base import BaseGenerator
-from .factory import create_generator, disable_native_thinking, run_servers, setup_llm
+from .factory import create_generator, disable_native_thinking, run_servers
 from .providers import APIGenerator, LiteLLMClient, VLLMGenerator, get_litellm_client, get_openai_client
 
 __all__ = [
@@ -27,7 +26,6 @@ __all__ = [
     # Building one
     "create_generator",
     "disable_native_thinking",
-    "setup_llm",
     "run_servers",
     # Raw clients
     "LiteLLMClient",

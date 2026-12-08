@@ -2,24 +2,22 @@
 
 ``create_generator``         a model name → the right ``BaseGenerator``
 ``disable_native_thinking``  switch a generator's own reasoning off
-``setup_llm``                the pipeline's generator, from the parsed CLI args
 ``run_servers``              the vLLM servers a pipeline run needs
 
 Two backends, each behind ``BaseGenerator``:
   * ``api``   → ``APIGenerator``   hosted: Claude / OpenAI / OpenRouter  (providers/api.py)
   * ``vllm``  → ``VLLMGenerator``  a self-hosted vLLM server             (providers/vllm.py)
 
-``$VLLM_API_BASE`` points the pipeline's vLLM generator at a server of your
-own (another port or node) instead of its registered one, and
 ``$<AGENT>_API_BASE`` (``OSS_API_BASE``, ``GLM_API_BASE``, ...:
-:func:`agent_api_base_env`) a self-managed agent's connection; no server is
-then started for it.
+:func:`agent_api_base_env`) points an agent at a server of your own (another
+port or node) instead of its registered one; no server is then started for
+it.
 """
 
 import os
 from typing import List, Optional
 
-from utils.models import SELF_MANAGED_LLM_AGENTS, agent_server_model, resolve_agent_backend
+from utils.models import agent_server_model, resolve_agent_backend
 
 from .base import BaseGenerator
 from .vllm_server.registry import ServerSpec, server_spec
@@ -73,56 +71,19 @@ def disable_native_thinking(generator):
     return generator.disable_thinking()
 
 
-# ── Pipeline wiring (CLI args) ──────────────────────────────────────────────
-
-def setup_llm(args) -> Optional[BaseGenerator]:
-    """The generator the pipeline runs on, from parsed CLI args.
-
-      * self-managed agents        → ``None`` (they create their own connection)
-      * a model with a vLLM server → ``VLLMGenerator`` at its registered
-        server (vllm_server/registry.py), or at ``$VLLM_API_BASE`` when set
-      * everything else            → ``APIGenerator``
-        (Azure/Anthropic/OpenAI/OpenRouter)
-    """
-    if args.agent_model in SELF_MANAGED_LLM_AGENTS:
-        return None
-
-    spec = server_spec(args.llm_model)
-    if spec is not None:
-        api_base = os.getenv("VLLM_API_BASE") or spec.api_base
-        print(f"Using vLLM-served model: {spec.name} at {api_base}")
-        return create_generator(
-            spec.name,
-            backend="vllm",
-            api_base=api_base,
-            temperature=args.llm_temperature,
-            top_p=args.llm_top_p,
-            max_tokens=args.llm_max_tokens_per_call,
-            timeout=args.request_timeout,
-        )
-
-    return create_generator(
-        args.llm_model,
-        temperature=args.llm_temperature,
-        top_p=args.llm_top_p,
-        max_completion_tokens=args.llm_max_tokens_per_call,
-        metadata={"model": args.llm_model},
-        request_timeout=args.request_timeout,
-    )
-
+# ── Agent servers (CLI args) ─────────────────────────────────────────────────
 
 def agent_api_base_env(agent_model: str) -> str:
     """The variable that points the agent *agent_model* (internal name) at a
-    server of your own: ``<AGENT>_API_BASE`` for a self-managed agent (read
-    by the agent itself, ``pipeline.factories.agent_endpoint``), else
-    ``VLLM_API_BASE`` (:func:`setup_llm`)."""
-    return f"{agent_model.upper()}_API_BASE" if agent_model in SELF_MANAGED_LLM_AGENTS else "VLLM_API_BASE"
+    server of your own: ``<AGENT>_API_BASE`` (read by
+    ``pipeline.factories.agent_endpoint``)."""
+    return f"{agent_model.upper()}_API_BASE"
 
 
 def agent_server_spec(args) -> Optional[ServerSpec]:
     """The registry spec of the agent's vLLM server; None when the agent
     runs on OpenRouter (``--agent-backend api``) or no local server serves
-    its LLM (e.g. a Claude agent)."""
+    its LLM."""
     if resolve_agent_backend(getattr(args, "agent_model_cli", args.agent_model), args.agent_backend)[0] == "api":
         return None
     return server_spec(agent_server_model(args.agent_model, args.llm_model))
@@ -139,8 +100,8 @@ def external_agent_api_base(args) -> Optional[str]:
 
 def run_servers(args) -> List[ServerSpec]:
     """The vLLM servers the run of *args* needs: its agent's (unless the agent
-    runs on OpenRouter, ``--agent-backend``, or ``$VLLM_API_BASE`` /
-    ``$<AGENT>_API_BASE`` points it at a server of your own) and its vLLM
+    runs on OpenRouter, ``--agent-backend``, or ``$<AGENT>_API_BASE``
+    points it at a server of your own) and its vLLM
     rerankers'."""
     specs: List[ServerSpec] = []
     cli_name = getattr(args, "agent_model_cli", args.agent_model)

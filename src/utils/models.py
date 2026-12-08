@@ -17,34 +17,31 @@ from utils.paths import OUTPUT_ROOT, REPO_ROOT
 # Model maps and agent categories
 # ---------------------------------------------------------------------------
 
-# Single source of truth: CLI --agent-model value → the LLM it runs on.
-# An LLM with a vLLM server spec (reasoner_component/vllm_server/registry.py, SERVERS) runs on
-# that local server; any other goes through its hosted API.
+# Single source of truth: CLI --agent-model value → the LLM it runs on, the
+# weights of its vLLM server spec (reasoner_component/vllm_server/registry.py,
+# SERVERS); --agent-backend api sends the same requests to its OpenRouter slug
+# (experiments/configs/openrouter_registry.yaml, resolve_agent_backend).
 # --llm-model is no longer a CLI input; it is derived from this map.
 # Some agents are exposed under multiple CLI names so different model sizes are
 # selectable (oss_20b / oss_120b → "oss"); AGENT_MODEL_ALIAS maps each back to
-# the internal agent name used by AGENT_MAP / SELF_MANAGED_LLM_AGENTS.
+# the internal agent name used by AGENT_MAP.
 AGENT_MODEL_TO_LLM: Dict[str, str] = {
-    # self-managed (vLLM)
     "cpm_report":  "openbmb/AgentCPM-Report",
     "cpm_explore": "openbmb/AgentCPM-Explore",
     "glm":         "zai-org/GLM-4.7-Flash",
     "tongyi":      "Alibaba-NLP/Tongyi-DeepResearch-30B-A3B",
     "oss_20b":     "gpt-oss-20b",
     "oss_120b":    "gpt-oss-120b",
-    # local-finetuned (vLLM)
     "drtulu":      "rl-research/DR-Tulu-8B",
     "searchr1":    "PeterJinGo/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
     "research":    "agentrl/ReSearch-Qwen-7B-Instruct",
     "stepsearch":  "Zill1/StepSearch-7B-Instruct",
-    # API-backed instruction-tuned reasoning agents
-    "react":       "claude-sonnet-4-6",
-    "selfask":     "claude-sonnet-4-6",
-    "searcho1":    "claude-sonnet-4-6",
-    # WebWeaver runs on the Qwen3.6-35B-A3B MoE served by OpenRouter.  Pointing
-    # this line back at "Alibaba-NLP/Tongyi-DeepResearch-30B-A3B" is all it
-    # takes to return the agent to local vLLM (that model has a server spec).
-    "webweaver":   "openrouter/qwen/qwen3.6-35b-a3b",
+    # Prompted agents (their originals ran on hosted models): Qwen3.6-35B-A3B
+    # in FP8, the precision of its OpenRouter hosts (AGENT_OPENROUTER_PROVIDER).
+    "react":       "Qwen/Qwen3.6-35B-A3B-FP8",
+    "selfask":     "Qwen/Qwen3.6-35B-A3B-FP8",
+    "searcho1":    "Qwen/Qwen3.6-35B-A3B-FP8",
+    "webweaver":   "Qwen/Qwen3.6-35B-A3B-FP8",
 }
 
 
@@ -207,46 +204,25 @@ AGENT_MODEL_ALIAS: Dict[str, str] = {
 }
 
 
-# Sampling temperature per agent, keyed by the internal agent name (the value
-# AGENT_MODEL_ALIAS resolves to, not the CLI name).  Each agent was tuned at a
-# different point: the values here are the ones its own constructor defaults to,
-# lifted into one table so a run cannot silently override them.
-#
-# Absent from the map means DEFAULT_AGENT_TEMPERATURE -- greedy decoding, which
-# is what the deterministic agents want.  It is not a safe blanket default: a
-# thinking model decoded greedily can fall into a repetition loop and spend its
-# whole token budget inside <think> without ever emitting an action, which the
-# calling phase then sees as a malformed (empty) response.  An agent that shows
-# that behaviour belongs in this table, not on the default.
-DEFAULT_AGENT_TEMPERATURE: float = 0.0
-AGENT_TEMPERATURE: Dict[str, float] = {
-    "cpm_report":  0.7,
-    "cpm_explore": 1.0,
-    "tongyi":      0.6,
-}
-
-
 def resolve_temperature(agent_model: str, explicit: Optional[float] = None) -> float:
-    """The temperature a run of ``agent_model`` uses.
-
-    ``explicit`` is the run config's ``llm_temperature``: ``None`` means the
-    user left it on auto and the agent's own value applies, any float means they
-    asked for that value and it wins for every agent.
-    """
-    if explicit is not None:
-        return float(explicit)
-    internal = AGENT_MODEL_ALIAS.get(agent_model, agent_model)
-    return AGENT_TEMPERATURE.get(internal, DEFAULT_AGENT_TEMPERATURE)
+    """The temperature a run of ``agent_model`` (CLI or internal name) uses:
+    its own, from :data:`AGENT_SAMPLING`, always.  ``explicit`` is the run
+    config's ``llm_temperature`` (None: auto); a different value is ignored,
+    with a warning."""
+    temperature = float(AGENT_SAMPLING[AGENT_MODEL_ALIAS.get(agent_model, agent_model)]["temperature"])
+    if explicit is not None and float(explicit) != temperature:
+        logging.getLogger(__name__).warning(
+            "llm_temperature %s is not used: %s sends its own sampling settings (temperature %s; "
+            "utils.models.AGENT_SAMPLING)", explicit, agent_model, temperature)
+    return temperature
 
 
 # Ceiling on ``max_output_tokens_total`` for the agents that read it, keyed by
 # the internal agent name: the prompt and history must still fit the 131072-token
-# vLLM window (cpm_explore: its own lower limit).  Other agents ignore the value.
+# vLLM window.  Other agents ignore the value.
 OUTPUT_TOKEN_CAPS: Dict[str, int] = {
     "glm":         20000,
     "oss":         20000,
-    "tongyi":      20000,
-    "cpm_explore": 16384,
 }
 
 
@@ -257,35 +233,108 @@ def effective_max_output_tokens(agent_model: str, value: int) -> int:
     return value if cap is None else min(value, cap)
 
 
-# Agents that manage their own LLM connection (direct vLLM/OpenAI clients)
-SELF_MANAGED_LLM_AGENTS = frozenset({"oss", "tongyi", "glm", "cpm_explore", "cpm_report"})
-
-
 # ---------------------------------------------------------------------------
-# Agents with both backends (--agent-backend vllm | api): one request, two hosts
+# Agents on their endpoint (--agent-backend vllm | api): one request, two hosts
 # ---------------------------------------------------------------------------
 #
-# The agents below run the same requests on the local vLLM server and on
-# OpenRouter: the backend sets only where a request goes (URL, model id, key,
-# OpenRouter host pin: deep_research_agents.shared.endpoint.AgentEndpoint);
-# the vLLM requests also ask for the token logprobs.  Every sampling setting
-# is sent, never left to a server's defaults, and recorded in run_config.json
-# (pipeline.run_config).  Keyed by the internal agent name.
+# The agents of AGENT_SAMPLING run the same requests on the local vLLM server
+# and on OpenRouter: the backend sets only where a request goes (URL, model
+# id, key, OpenRouter host pin: deep_research_agents.shared.endpoint.
+# AgentEndpoint); the vLLM requests also ask for the token logprobs.  Every
+# sampling setting is sent, never left to a server's defaults, and recorded
+# in run_config.json (pipeline.run_config).  pipeline.factories.build_agent
+# gives each its endpoint (ChatToolAgent: oss, glm) or an EndpointGenerator
+# on it (every other agent).  An agent without an OpenRouter slug
+# (experiments/configs/openrouter_registry.yaml) runs on vLLM only:
+# --agent-backend api stops with an error (resolve_agent_backend).  Keyed by
+# the internal agent name; every agent is in AGENT_SAMPLING.
 
 #: The sampling settings of every request, from the model cards: gpt-oss
 #: temperature 1.0 and top_p 1.0 (OpenAI's recommendation), reasoning effort
 #: high; GLM-4.7-Flash's "default settings" temperature 1.0, top_p 0.95.
 #: ``reasoning_effort`` is sent in each backend's own field
 #: (``AgentEndpoint.request_kwargs``).
+#:
+#: Search-R1 and StepSearch: their papers' evaluation (verl validation,
+#: ``do_sample`` False: temperature 0, top_p 1.0, top_k -1), each turn cut
+#: after its first ``</search>`` or ``</answer>`` (the tag kept: vLLM's
+#: ``include_stop_str_in_output``).  ReSearch: its evaluation (FlashRAG's
+#: ReSearchPipeline on SGLang, ``do_sample`` False), stopped at
+#: ``</search>``, the tag added back; its answer ends at the model's EOS.
+#: DR-Tulu: its evaluation config (``workflows/auto_search_sft.yaml``:
+#: temperature 1.0; top_p 1.0 and top_k unset, vLLM's -1), each step cut
+#: after its tool call (``</call_tool>`` or ``</call>``, the tag kept).
+#: Tongyi-DeepResearch: its technical report's evaluation (temperature 0.85,
+#: top_p 0.95, the penalty 1.1 its code sends as ``presence_penalty``), each
+#: turn stopped before a ``<tool_response>`` the model would write itself.
+#: AgentCPM-Explore: its benchmark scripts (``AgentToLeaP/benchmarks/*/run.sh``:
+#: temperature 1, top_p 1, presence_penalty 0; no stop).  AgentCPM-Report:
+#: the UltraRAG generation server it runs on (``servers/generation/
+#: parameter.yaml``: temperature 0.7, top_p 0.8, thinking off).  WebWeaver:
+#: its planner's script (``run_search.sh``: temperature 0.6, top_p 0.95; the
+#: writer sends its own temperature 0.7), each call stopped before a
+#: ``<tool_response>`` the model would write itself; thinking off, as the
+#: instruct model it ran on (Qwen3-235B-A22B-Instruct-2507).  ReAct: its
+#: notebook (``hotpotqa.ipynb``: text-davinci-002, temperature 0, top_p 1),
+#: each step stopped before the observation the model would write itself
+#: (``"\nObservation {i}:"`` there, ``<observation>`` in our tag format);
+#: thinking off, the thought is the step's own text.  Self-Ask: its
+#: notebook (``self-ask_plus_search-engine_demo.ipynb``: text-davinci-002,
+#: temperature 0), each step stopped before the ``Intermediate answer:`` the
+#: model would write itself (its last call stopped at the line's end, sent
+#: by the agent); thinking off.  Search-o1: ``scripts/run_search_o1.py``
+#: for an instruct model (temperature 0.7, top_p 0.8, top_k 20,
+#: repetition_penalty 1.0; QwQ's 1.05), each turn stopped at
+#: ``<|end_search_query|>`` (Reason-in-Documents sends its own); thinking
+#: off, the instruct path (its prompt asks to think step by step).
+_TAG_GREEDY: Dict[str, Any] = {"temperature": 0.0, "top_p": 1.0, "top_k": -1, "include_stop_str_in_output": True}
 AGENT_SAMPLING: Dict[str, Dict[str, Any]] = {
     "oss": {"temperature": 1.0, "top_p": 1.0, "reasoning_effort": "high"},
     "glm": {"temperature": 1.0, "top_p": 0.95},
+    "searchr1": {**_TAG_GREEDY, "stop": ["</search>", "</answer>"]},
+    "stepsearch": {**_TAG_GREEDY, "stop": ["</search>", "</answer>"]},
+    "research": {**_TAG_GREEDY, "stop": ["</search>"]},
+    "drtulu": {"temperature": 1.0, "top_p": 1.0, "top_k": -1, "include_stop_str_in_output": True,
+               "stop": ["</call_tool>", "</call>"]},
+    "tongyi": {"temperature": 0.85, "top_p": 0.95, "presence_penalty": 1.1,
+               "stop": ["\n<tool_response>", "<tool_response>"]},
+    "cpm_explore": {"temperature": 1.0, "top_p": 1.0, "presence_penalty": 0.0},
+    "cpm_report": {"temperature": 0.7, "top_p": 0.8},
+    "webweaver": {"temperature": 0.6, "top_p": 0.95, "stop": ["\n<tool_response>", "<tool_response>"]},
+    "react": {"temperature": 0.0, "top_p": 1.0, "stop": ["<observation>"]},
+    "selfask": {"temperature": 0.0, "top_p": 1.0, "stop": ["\nIntermediate answer:"]},
+    "searcho1": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.0,
+                 "stop": ["<|end_search_query|>"]},
 }
 
-#: The output tokens of one call (the agent loop's ``max_tokens``): gpt-oss
-#: one call may reason long (its whole OUTPUT_TOKEN_CAPS budget), GLM 4096
-#: per call within its OUTPUT_TOKEN_CAPS budget for the query.
-AGENT_MAX_TOKENS_PER_CALL: Dict[str, Optional[int]] = {"oss": None, "glm": 4096}
+#: The thinking switch of a request without a reasoning effort: vLLM's
+#: ``chat_template_kwargs.enable_thinking``, OpenRouter's
+#: ``reasoning.enabled`` (``AgentEndpoint.request_kwargs``).  Absent: nothing
+#: sent (the chat template's and the host's defaults; on OpenRouter no
+#: reasoning text is returned then).  gpt-oss sends its reasoning effort
+#: instead.  AgentCPM-Report: off, as its generation server sends it.
+AGENT_THINKING: Dict[str, Optional[bool]] = {"glm": True, "cpm_report": False, "webweaver": False,
+                                             "react": False, "selfask": False,
+                                             "searcho1": False}
+
+#: The output tokens of one call (``max_tokens`` of a call that passes none),
+#: for every agent: None = the agent's whole output budget
+#: (OUTPUT_TOKEN_CAPS).  gpt-oss: one call may reason long (its
+#: whole budget); GLM 4096 per call within its budget for the query.  The
+#: originals' evaluation: Search-R1 500 (``max_response_length``), StepSearch
+#: 800, ReSearch 8192 (``generator_max_input_len``, its ``max_new_tokens``),
+#: DR-Tulu 32000 (``search_agent_max_tokens``: its text's whole budget, each
+#: call capped at what is left, ``DrTulu_Agent``), Tongyi 10000 (its
+#: ``call_server``), AgentCPM-Explore 16384 (``MAX_TOKENS`` of its scripts),
+#: AgentCPM-Report 2048 (its generation server's ``max_tokens``), WebWeaver
+#: 40000 (its planner's; the writer sends its own 30000).  ReAct 800: one
+#: thought and action in our tag format (the notebook's 100 fit one line).
+#: Self-Ask 256 (its notebook's).  Search-o1 8192 (an instruct model's).
+AGENT_MAX_TOKENS_PER_CALL: Dict[str, Optional[int]] = {"oss": None, "glm": 4096, "searchr1": 500,
+                                                       "stepsearch": 800, "research": 8192, "drtulu": 32000,
+                                                       "tongyi": 10000, "cpm_explore": 16384,
+                                                       "cpm_report": 2048, "webweaver": 40000, "react": 800,
+                                                       "selfask": 256, "searcho1": 8192}
 
 #: The OpenRouter hosts each agent's calls are pinned to (no fallback: a run
 #: never moves to an unchecked host).  gpt-oss: these three parsed every
@@ -295,10 +344,17 @@ AGENT_MAX_TOKENS_PER_CALL: Dict[str, Optional[int]] = {"oss": None, "glm": 4096}
 #: ``require_parameters``: a host that does not take every parameter of the
 #: request (top_p, the reasoning effort, tools) is refused, so a setting is
 #: never dropped silently.
+_QWEN36_HOSTS: Dict[str, Any] = {"quantizations": ["fp8"], "require_parameters": True}
 AGENT_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
     "oss": {"order": ["Parasail", "AkashML", "PrimeIntellect"], "allow_fallbacks": False,
             "require_parameters": True},
     "glm": {"order": ["Cloudflare"], "allow_fallbacks": False, "require_parameters": True},
+    # Qwen3.6-35B-A3B: its fp8 hosts, as the local FP8 weights (not yet
+    # checked by a replay).
+    "webweaver": _QWEN36_HOSTS,
+    "react": _QWEN36_HOSTS,
+    "selfask": _QWEN36_HOSTS,
+    "searcho1": _QWEN36_HOSTS,
 }
 
 #: The most likely tokens whose logprobs a vLLM-served agent saves per
@@ -314,16 +370,41 @@ def agent_server_model(agent_model: str, llm_model: str) -> str:
     return f"openai/{llm_model}" if AGENT_MODEL_ALIAS.get(agent_model, agent_model) == "oss" else llm_model
 
 
-def agent_sampling(agent_model: str) -> Optional[Dict[str, Any]]:
+def agent_sampling(agent_model: str) -> Dict[str, Any]:
     """The sampling settings every request of *agent_model* (CLI or internal
-    name) sends (:data:`AGENT_SAMPLING`); None for an agent without both
-    backends."""
-    settings = AGENT_SAMPLING.get(AGENT_MODEL_ALIAS.get(agent_model, agent_model))
-    return dict(settings) if settings is not None else None
+    name) sends (:data:`AGENT_SAMPLING`)."""
+    return dict(AGENT_SAMPLING[AGENT_MODEL_ALIAS.get(agent_model, agent_model)])
+
+
+def agent_thinking(agent_model: str) -> Optional[bool]:
+    """The thinking switch of *agent_model* (CLI or internal name):
+    :data:`AGENT_THINKING`, None when it has none."""
+    return AGENT_THINKING.get(AGENT_MODEL_ALIAS.get(agent_model, agent_model))
+
+
+def agent_tokens_per_call(agent_model: str, max_output_tokens: int) -> int:
+    """The ``max_tokens`` of a call of *agent_model* (CLI or internal name)
+    that passes none (:data:`AGENT_MAX_TOKENS_PER_CALL`): its own; None
+    there = its output budget *max_output_tokens*."""
+    return AGENT_MAX_TOKENS_PER_CALL[AGENT_MODEL_ALIAS.get(agent_model, agent_model)] or max_output_tokens
+
+
+#: The slowest decoding speed (output tokens per second of one sequence) an
+#: agent call is given time for: a busy server decodes a 30B MoE at ~50-100
+#: tokens/s per sequence with 64 sequences running.
+MIN_DECODE_TOKENS_PER_SECOND = 25
+
+
+def agent_request_timeout(agent_model: str, request_timeout: float, max_output_tokens: int) -> float:
+    """Seconds per request of *agent_model*: the run's *request_timeout*, or
+    the time its longest call takes at :data:`MIN_DECODE_TOKENS_PER_SECOND`
+    when longer (an agent writing 16k-40k tokens a call)."""
+    longest = agent_tokens_per_call(agent_model, max_output_tokens)
+    return max(float(request_timeout), longest / MIN_DECODE_TOKENS_PER_SECOND)
 
 
 # ---------------------------------------------------------------------------
-# OpenRouter routing (prefer hosted API over local GPU)
+# OpenRouter routing (--agent-backend api)
 # ---------------------------------------------------------------------------
 
 # OpenAI-compatible OpenRouter endpoint.
@@ -386,11 +467,9 @@ def resolve_agent_backend(agent_model: str, backend: str) -> Tuple[str, Optional
     """Decide how an agent's LLM is served, given the run's choice *backend*
     (``--agent-backend``: ``vllm`` or ``api``).
 
-    ``vllm``: the local vLLM server, unless the agent runs only on
-    OpenRouter (its ``AGENT_MODEL_TO_LLM`` entry is ``openrouter/...``).
-    ``api``: OpenRouter when the agent is in the OpenRouter registry; an
-    agent missing from it raises ValueError (no silent move to the local
-    server).  The answer does not depend on the environment
+    ``vllm``: the local vLLM server.  ``api``: OpenRouter when the agent
+    has a slug in the OpenRouter registry; an agent without one raises
+    ValueError (no silent move to the local server).  The answer does not depend on the environment
     (it names the run directory); the agent's client needs
     ``OPENROUTER_API_KEY`` (``pipeline.factories``).
 
@@ -399,33 +478,9 @@ def resolve_agent_backend(agent_model: str, backend: str) -> Tuple[str, Optional
     """
     if backend not in AGENT_BACKENDS:
         raise ValueError(f"agent backend {backend!r}: one of {', '.join(AGENT_BACKENDS)}")
-    slug = load_openrouter_registry().get(agent_model)
-
-    # The same slug is spelled twice for agents addressed directly through
-    # AGENT_MODEL_TO_LLM: once bare in the registry (which decides the
-    # reported backend) and once "openrouter/"-prefixed here (which selects the
-    # generator).  Drift between them is silent and ships a run recorded
-    # against the wrong model, so say so loudly instead.
-    configured = AGENT_MODEL_TO_LLM.get(agent_model, "")
-    if configured.startswith("openrouter/"):
-        bare = configured.removeprefix("openrouter/")
-        if slug is None:
-            logging.getLogger(__name__).warning(
-                "Agent %r runs on OpenRouter (%s) but is missing from %s; the run "
-                "will record itself as backend 'vllm'.  Add '%s: %s' to its models "
-                "section.", agent_model, configured,
-                _OPENROUTER_REGISTRY_PATH.name, agent_model, bare,
-            )
-        elif slug != bare:
-            logging.getLogger(__name__).warning(
-                "OpenRouter slug mismatch for %r: registry says %r, "
-                "AGENT_MODEL_TO_LLM says %r.  The registry value is reported as "
-                "the backend; the latter is what actually gets called.",
-                agent_model, slug, bare,
-            )
-
-    if backend == "vllm" and not configured.startswith("openrouter/"):
+    if backend == "vllm":
         return "vllm", None
+    slug = load_openrouter_registry().get(agent_model)
     if slug:
         return "api", slug
     raise ValueError(f"agent {agent_model!r} has no OpenRouter route ({_OPENROUTER_REGISTRY_PATH.name}): "

@@ -12,10 +12,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .chat_tool_agent import ChatToolAgent
+from .base import ChatToolAgent
 from deep_research_agents.prompts.glm.user import QUERY_TEMPLATE, REPORT_QUERY_TEMPLATE
 from deep_research_agents.shared.endpoint import AgentEndpoint
-from utils.models import AGENT_MAX_TOKENS_PER_CALL, AGENT_SAMPLING
+from utils.models import AGENT_MAX_TOKENS_PER_CALL, AGENT_SAMPLING, AGENT_THINKING
 
 _PROMPT_DIR = Path(__file__).parent.parent / "prompts" / "glm"
 GLM_SYSTEM_PROMPT = (_PROMPT_DIR / "system.txt").read_text()
@@ -89,7 +89,8 @@ class GLM_Agent(ChatToolAgent):
             endpoint=endpoint, system_prompt=GLM_SYSTEM_PROMPT,
             query_template=QUERY_TEMPLATE, report_template=REPORT_QUERY_TEMPLATE,
             max_tokens_per_call=AGENT_MAX_TOKENS_PER_CALL["glm"],
-            output_budget=max_output_tokens, sampling=AGENT_SAMPLING["glm"], verbose=verbose, task=task,
+            output_budget=max_output_tokens, sampling=AGENT_SAMPLING["glm"], thinking=AGENT_THINKING["glm"],
+            verbose=verbose, task=task,
         )
 
     def _turn_calls(self, reasoning: Optional[str], calls: List[Dict[str, Any]],

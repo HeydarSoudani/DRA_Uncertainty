@@ -5,10 +5,10 @@ Supported agents via --agent-model (the LLM is selected automatically per agent)
     searchr1        SearchR1 reasoning agent                       → PeterJinGo/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3 (vLLM)
     research        ReSearch reasoning agent                       → agentrl/ReSearch-Qwen-7B-Instruct (vLLM)
     stepsearch      StepSearch reasoning agent                     → Zill1/StepSearch-7B-Instruct (vLLM)
-    react           ReAct reasoning agent (--use-plan optional)    → claude-sonnet-4-6 (API)
-    selfask         SelfAsk reasoning agent                        → claude-sonnet-4-6 (API)
-    searcho1        SearchO1 reasoning agent                       → claude-sonnet-4-6 (API)
-    webweaver       WebWeaver outline agent                        → Alibaba-NLP/Tongyi-DeepResearch-30B-A3B (vLLM)
+    react           ReAct reasoning agent (--use-plan optional)    → Qwen/Qwen3.6-35B-A3B-FP8 (vLLM or API)
+    selfask         SelfAsk reasoning agent                        → Qwen/Qwen3.6-35B-A3B-FP8 (vLLM or API)
+    searcho1        SearchO1 reasoning agent                       → Qwen/Qwen3.6-35B-A3B-FP8 (vLLM or API)
+    webweaver       WebWeaver outline agent                        → Qwen/Qwen3.6-35B-A3B-FP8 (vLLM or API)
     drtulu          DR-Tulu reasoning agent                        → rl-research/DR-Tulu-8B (vLLM)
     glm             GLM reasoning agent                            → zai-org/GLM-4.7-Flash (vLLM)
     oss_20b         GPT-OSS-20B reasoning agent                    → gpt-oss-20b (vLLM)
@@ -98,7 +98,6 @@ from pipeline import (
     run_pipeline,
     setup_retriever_from_args,
 )
-from reasoner_component import setup_llm
 from utils.yaml_config import parse_bool, parse_cli_overrides
 
 _OUTPUT_PREFIX = str(OUTPUT_ROOT)
@@ -180,8 +179,8 @@ def main():
     stage_gpus = []
     visible_before = None
 
-    def _pipeline_kwargs(llm_client_factory=None) -> dict:
-        kwargs = assemble_pipeline_kwargs(args, llm_client_factory, workers, verbose)
+    def _pipeline_kwargs() -> dict:
+        kwargs = assemble_pipeline_kwargs(args, workers, verbose)
         # ── Deep-research-pipeline-specific kwargs ────────────────────────
         kwargs.update({
             "stage": args.stage,
@@ -230,8 +229,7 @@ def main():
             workers, stage_gpus, visible_before = gen_plan.workers, gen_plan.gpu_ids, gen_plan.visible_before
             # The GPUs, the agent server and the threads of this session, in run_config.json.
             add_generate_session(plan.run_dir, gen_plan.session)
-            # One LLM client per thread.
-            pipeline_kwargs = _pipeline_kwargs(lambda: setup_llm(args))
+            pipeline_kwargs = _pipeline_kwargs()
             pipeline_kwargs["generate_models"] = gen_plan.models
             gen_plan.models = None
             # Each query thread pinned to one copy of a data-parallel agent server.
@@ -364,15 +362,15 @@ if __name__ == "__main__":
 # ============================================================================
 # EXAMPLE USAGE
 # ============================================================================
-#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 64 --quiet
-#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki1 --limit 128 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset browsecomp_plus --limit 200 --quiet
+#   python experiments/inference/dra_inference.py --stage generate --dataset trqa_test --subset wiki1 --quiet --limit 128
 
 #   The stage runs its methods in this order, whatever the --uq-method order (pipeline.uq_stage):
 #   CPU:        verbalized_confidence, sp, perplexity, mte, self_certainty, rupa
 #   API:        p_true, verb_1s, hedging, dog, sufficient_context (--uq-model on OpenRouter, no GPU)
 #   GPU:        tracer, tracer_text (embedder, 1 GPU), saup (RoBERTa SQuAD v2 distance model, 1 GPU), then belief_model, crg (--uq-model on one vLLM server, every GPU)
 #   Sampling:   self_consistency, reasoning_consistency, rrr_consistency, r2c (rerun the agent: always a GPU for the retriever, + the agent's server on a vllm run; their judge calls on OpenRouter)
-#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset browsecomp_plus --limit 1
-#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true --dataset trqa_test --subset wiki2 --limit 47 --quiet
+#   python experiments/inference/dra_inference.py --stage uq --uq-method verbalized_confidence --dataset browsecomp_plus --quiet --limit 1 
+#   python experiments/inference/dra_inference.py --stage uq --uq-method p_true,verb_1s --dataset trqa_test --subset wiki1 --quiet --limit 47
 
 #   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet

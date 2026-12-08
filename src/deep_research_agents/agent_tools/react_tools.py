@@ -3,6 +3,7 @@
 from typing import Dict, Any, Optional, List
 
 from reasoner_component import BaseGenerator
+from utils.documents import doc_title
 from deep_research_agents.prompts.react.plan_create import REACT_PLAN_CREATE_PROMPT
 from deep_research_agents.prompts.react.plan_update import REACT_PLAN_UPDATE_PROMPT
 
@@ -58,6 +59,11 @@ class PlanTool:
                 'plan': self.current_plan
             }
 
+    def _complete(self, messages: List[Dict[str, str]], max_tokens: int) -> str:
+        """A plan at temperature 0.7.  A plan call is not an agent step: its
+        logprobs are not kept (``call_kind="aux"``)."""
+        return self.llm_client.complete(messages, temperature=0.7, max_tokens=max_tokens, call_kind="aux")
+
     def _create_plan(self, query: str) -> Dict[str, Any]:
         """Create a new plan using LLM.
 
@@ -76,7 +82,7 @@ class PlanTool:
             {"role": "user", "content": prompt}
         ]
 
-        plan = self.llm_client.complete(messages, temperature=0.7, max_tokens=300)
+        plan = self._complete(messages, max_tokens=300)
 
         # Store the plan
         self.current_plan = plan.strip()
@@ -109,8 +115,7 @@ class PlanTool:
             # Summarize first few results with title and text
             summary_parts = []
             for idx, doc in enumerate(search_results[:3], 1):
-                metadata = doc.get('metadata', {})
-                title = metadata.get('title', 'Untitled Document')
+                title = doc_title(doc)
                 text = doc.get('relevant_text', '')[:150]  # First 150 chars
                 summary_parts.append(f"[{idx}] {title}\n{text}...")
             search_summary = "\n\n".join(summary_parts)
@@ -132,7 +137,7 @@ class PlanTool:
             {"role": "user", "content": prompt}
         ]
 
-        updated_plan = self.llm_client.complete(messages, temperature=0.7, max_tokens=400)
+        updated_plan = self._complete(messages, max_tokens=400)
 
         # Store the updated plan
         self.current_plan = updated_plan.strip()

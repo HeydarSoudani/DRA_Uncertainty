@@ -9,13 +9,14 @@ from searcher_component import normalize_retrieval_response
 from deep_research_agents.prompts.answer_prompts import (
     FINAL_ANSWER_INSTRUCTION,
     REPORT_FINAL_INSTRUCTION,
-    TAG_FORMAT,
     force_answer_prompt,
 )
 from utils.documents import MAX_PASSAGE_TOKENS
-from deep_research_agents.shared.formatting import (build_evidence_summary, format_as_json, passages2string,
-                                             reduce_reasoning_path, verbose_print, verbose_print_search_results)
+from deep_research_agents.shared.formatting import (build_evidence_summary, format_as_json, reduce_reasoning_path,
+                                                    verbose_print, verbose_print_search_results)
 from deep_research_agents.shared.config import InferenceConfig
+from deep_research_agents.shared.endpoint import is_context_length_error
+from deep_research_agents.shared.endpoint_generator import EndpointGenerator
 from deep_research_agents.shared.parsing import get_think as _get_think, get_query as _get_query, get_answer as _get_answer
 
 logger = logging.getLogger(__name__)
@@ -147,7 +148,10 @@ class BasicAgent(AgentVerboseMixin):
         """Initialize BasicAgent.
 
         Args:
-            llm_client: LiteLLM client for generation
+            llm_client: The generator of the agent's LLM calls, an
+                ``EndpointGenerator`` (``pipeline.factories.build_agent``)
+                whose ``AgentLLM`` becomes ``self.llm``; None for a
+                ``ChatToolAgent``, which sets its own ``self.llm``
             retriever: Retriever endpoint client (optional for no-retrieval models)
             max_iteration: Maximum iterations for multi-step methods
             seen_top_k: Number of top docs passed to the next component (visible
@@ -158,6 +162,10 @@ class BasicAgent(AgentVerboseMixin):
                 reranking). Falls back to raw retriever if not set.
         """
         self.generator = llm_client
+        # The agent's calls on its endpoint (deep_research_agents.shared.
+        # endpoint.AgentLLM): their logprobs and OpenRouter hosts go to the
+        # query's result (_result_extras).  ChatToolAgent sets its own.
+        self.llm = getattr(llm_client, "llm", None)
         self.retriever = retriever
         self.search_tool = search_tool
         self.max_iteration = max_iteration
@@ -171,58 +179,16 @@ class BasicAgent(AgentVerboseMixin):
 
         self.inference_config: InferenceConfig = InferenceConfig()
 
-        # Per-agent Chat Completions sampling settings spread into every
-        # client.chat.completions.create() call. Empty by default (the
-        # served model's generation_config decides); the agents with both
-        # backends (ChatToolAgent) set every one (utils.models.AGENT_SAMPLING).
-        self._sampling: Dict[str, Any] = {}
-
-    def _chat_sampling_kwargs(self) -> Dict[str, Any]:
-        """Sampling kwargs to spread into chat.completions.create() calls.
-
-        Returns a shallow copy so callers can mutate (e.g. add max_tokens)
-        without clobbering the agent-level defaults.
-        """
-        return dict(getattr(self, "_sampling", {}) or {})
-
     # Agent display name used by _display_name property; subclasses can override.
     AGENT_NAME: str = "Agent"
 
     def _token_meter(self):
-        """Return the active :class:`TokenMeter`, or None if unavailable.
-
-        Prefers an agent-owned ``self.token_meter`` (vendor agents that hold
-        their own provider client) and falls back to the generator's meter
-        (LiteLLM/HF-backed agents using ``self.generator``).
-        """
-        meter = getattr(self, "token_meter", None)
-        if meter is not None:
-            return meter
-        return getattr(getattr(self, "generator", None), "token_meter", None)
+        """The :class:`TokenMeter` of the agent's calls (``self.llm``'s)."""
+        return self.llm.token_meter
 
     def _step_tokens(self):
-        """Tokens consumed since the previous trajectory step (or None)."""
-        meter = self._token_meter()
-        return meter.since_last_step() if meter is not None else None
-
-    def _openai_client(self):
-        """An ``openai.OpenAI`` client for ``inference_config``'s endpoint
-        (its timeout and retries when set, else the SDK's), built on first
-        use and reused while the endpoint stays the same."""
-        import openai as _openai
-
-        cfg = self.inference_config
-        key = (cfg.api_base, cfg.api_key, cfg.request_timeout, cfg.max_retries)
-        cached = getattr(self, "_openai_client_cache", None)
-        if cached is None or cached[0] != key:
-            options: Dict[str, Any] = {}
-            if cfg.request_timeout is not None:
-                options["timeout"] = cfg.request_timeout
-            if cfg.max_retries is not None:
-                options["max_retries"] = cfg.max_retries
-            cached = (key, _openai.OpenAI(base_url=cfg.api_base, api_key=cfg.api_key, **options))
-            self._openai_client_cache = cached
-        return cached[1]
+        """Tokens consumed since the previous trajectory step."""
+        return self._token_meter().since_last_step()
 
     # ------------------------------------------------------------------
     # Default document formatting and tool definitions
@@ -321,24 +287,26 @@ class BasicAgent(AgentVerboseMixin):
         return self._force_chat(messages)
 
     def _force_chat(self, messages: List[Any]) -> Optional[str]:
-        """One forced answer call on *messages* (Chat Completions, the
-        model, endpoint and sampling of ``inference_config``, up to 4096
-        output tokens); the reply's text, None when the call fails."""
-        cfg = self.inference_config
+        """One forced answer call on *messages* (the agent's endpoint and
+        sampling settings, server errors sent again as every call's), up to
+        4096 output tokens; the reply's text, None
+        when *messages* do not fit the context.  Any other error
+        propagates."""
+        max_tokens = min(self.inference_config.max_output_tokens, 4096)
         try:
-            response = self._openai_client().chat.completions.create(
-                model=cfg.model_name,
-                messages=messages,
-                max_tokens=min(cfg.max_output_tokens, 4096),
-                **self._chat_sampling_kwargs(),
-            )
-            return response.choices[0].message.content
+            choice = EndpointGenerator._retry(lambda: self.llm.chat(messages, max_tokens=max_tokens, kind="force"))
         except Exception as e:
-            logger.warning("Force answer call failed: %s", e)
+            if not is_context_length_error(e):
+                raise
+            logger.warning("Force answer call: the context is full: %s", e)
             return None
+        return choice.message.content
 
     def _notify_progress(self, stage: str, iteration: int) -> None:
-        """Report current iteration and stage to the progress bar callback."""
+        """Report current iteration and stage to the progress bar callback;
+        the iteration is also that of the agent's next LLM calls
+        (``AgentLLM.iteration``: their logprobs)."""
+        self.llm.iteration = iteration
         cb = getattr(self, "_status_callback", None)
         if cb is not None:
             cb(stage, iteration)
@@ -348,12 +316,15 @@ class BasicAgent(AgentVerboseMixin):
     # ------------------------------------------------------------------
 
     def _result_extras(self) -> Dict[str, Any]:
-        """Agent-specific keys added to the result of the last ``inference``.
+        """Agent-specific keys added to the result of the last ``inference``:
+        for an agent on its endpoint, its OpenRouter hosts (``served_by``)
+        and, on vLLM, its token logprobs (``logprobs``, saved by
+        ``utils.run_files.save_query_outputs``).
 
         Added before the trajectory log is finalised, so keys listed in
         ``utils.run_files.AGENT_META_KEYS`` reach the trajectory meta line.
         """
-        return {}
+        return self.llm.extras()
 
     @staticmethod
     def _count_searches(reasoning_path: List[Dict[str, Any]]) -> int:
@@ -363,12 +334,9 @@ class BasicAgent(AgentVerboseMixin):
             if step.get("docs") or step.get("all_docs")
         )
 
-    def _token_usage_delta(self, start: Optional[Dict[str, int]]) -> Optional[Dict[str, int]]:
+    def _token_usage_delta(self, start: Dict[str, int]) -> Dict[str, int]:
         """Token usage accrued since *start* (from :meth:`_token_meter().snapshot`)."""
-        meter = self._token_meter()
-        if meter is None or start is None:
-            return None
-        end = meter.snapshot()
+        end = self._token_meter().snapshot()
         return {k: end[k] - start[k] for k in
                 ("input_tokens", "output_tokens", "total_tokens", "num_calls")}
 
@@ -399,16 +367,15 @@ class BasicAgent(AgentVerboseMixin):
             or 3 values (reasoning_path, prediction, num_iterations).
         """
         self._status_callback = status_callback
-        self._search_iter     = 0
         self._begin_trajectory_log(trajectory_logger)
         _error: Optional[BaseException] = None
         _result: Optional[Dict[str, Any]] = None
-        self._search_steps    = 0
+        self._search_steps = 0
+        self.llm.reset()
         # Snapshot token usage so we can report per-query totals.
         _meter = self._token_meter()
-        _tok_start = _meter.snapshot() if _meter is not None else None
-        if _meter is not None:
-            _meter.since_last_step()  # clear per-step cursor for this query
+        _tok_start = _meter.snapshot()
+        _meter.since_last_step()  # clear per-step cursor for this query
         try:
             inference_result = self.inference(query_text, generation_temp=temperature)
 
@@ -433,10 +400,7 @@ class BasicAgent(AgentVerboseMixin):
 
             result.update(self._result_extras())
 
-            # Attach per-query token usage when a meter is available.
-            token_usage = self._token_usage_delta(_tok_start)
-            if token_usage is not None:
-                result["token_usage"] = token_usage
+            result["token_usage"] = self._token_usage_delta(_tok_start)
 
             if num_iterations is not None:
                 logger.info(
@@ -456,11 +420,10 @@ class BasicAgent(AgentVerboseMixin):
         finally:
             self._end_trajectory_log(result=_result, error=_error)
             self._status_callback = None
-            self._search_iter     = 0
 
     def cleanup(self):
-        """Release any resources held by the agent."""
-        pass
+        """Release any resources held by the agent: its endpoint client."""
+        self.llm.close()
 
     # ------------------------------------------------------------------
     # Continuing from a prefix (the uq stage's sampling methods only)
@@ -492,10 +455,10 @@ class BasicAgent(AgentVerboseMixin):
         self._status_callback = None
         self._traj_logger = None
         self._search_steps = 0
+        self.llm.reset()
         meter = self._token_meter()
-        start = meter.snapshot() if meter is not None else None
-        if meter is not None:
-            meter.since_last_step()
+        start = meter.snapshot()
+        meter.since_last_step()
         reasoning_path, prediction, num_iterations = self.inference(
             query_text, prefix=list(prefix), answer_only=answer_only)
         return {
@@ -538,29 +501,11 @@ class BasicAgent(AgentVerboseMixin):
         return _get_answer(text)
 
     def _rebuild_step_text(self, step: Dict[str, Any]) -> str:
-        """Reconstruct prompt text for one reasoning step from structured data.
-
-        Default uses ``<think>/<search>/<information>`` tags (SearchR1/StepSearch).
-        Override in subclasses for agents with different prompt formats.
-        """
-        think = step.get("think", "")
-        sq = step.get("search_query", step.get("query", ""))
-        docs = step.get("docs", [])
-        is_stripped = step.get("_docs_stripped", False)
-        seen_top_k = getattr(self, "seen_top_k", 5)
-
-        output_text = ""
-        if think:
-            output_text += f"<think>{think}</think>\n"
-        if sq:
-            output_text += f"<search>{sq}</search>"
-
-        if is_stripped:
-            search_results = "(earlier search results omitted for brevity)"
-        else:
-            search_results = passages2string(docs[:seen_top_k], self.max_passage_tokens)
-
-        return f"\n\n{output_text}<information>{search_results}</information>\n\n"
+        """The prompt text of one search step of the trajectory, in the
+        agent's own format (``_docs_stripped``: its documents left out), for
+        :meth:`_rebuild_windowed_prompt`; each agent that uses it has its
+        own."""
+        raise NotImplementedError(f"{type(self).__name__} rebuilds no windowed prompt")
 
     def _rebuild_windowed_prompt(
         self,
@@ -615,12 +560,12 @@ class BasicAgent(AgentVerboseMixin):
         extract_fn: Callable[[Optional[str]], Optional[str]],
         *,
         generation_temp: float = 0.7,
-        max_tokens: int = 500,
+        max_tokens: Optional[int] = 500,
         system_prompt: Optional[str] = None,
-        assistant_prefill: Optional[str] = None,
         generator_kwargs: Optional[Dict[str, Any]] = None,
         initial_prompt: Optional[str] = None,
         answer_nudge: Optional[str] = None,
+        continue_reply: bool = False,
     ) -> Optional[str]:
         """Force a final answer when context limit is reached.
 
@@ -634,7 +579,13 @@ class BasicAgent(AgentVerboseMixin):
         ``_build_force_answer_prompt`` which builds a standalone prompt with
         a windowed evidence summary.
 
-        Returns the extracted answer string, or ``None`` on failure.
+        ``continue_reply`` (windowed mode): the rebuilt text after
+        ``initial_prompt`` is the assistant's reply so far, which the call
+        continues in place (``_continue_kwargs``), as the tag agents' turns.
+
+        Returns the extracted answer string, or ``None`` when even the
+        windowed prompt does not fit the context; any other error
+        propagates.
         """
         self._print("Context limit hit, forcing final answer from collected evidence")
 
@@ -646,29 +597,50 @@ class BasicAgent(AgentVerboseMixin):
         else:
             prompt = self._build_force_answer_prompt(query, reasoning_path, format_instructions)
 
+        reply = None
+        if continue_reply and initial_prompt is not None:
+            prompt, reply = initial_prompt, prompt[len(initial_prompt):]
         messages: List[Dict[str, str]] = []
         if system_prompt is not None:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
-        if assistant_prefill is not None:
-            messages.append({"role": "assistant", "content": assistant_prefill})
+        if reply is not None:
+            messages.append({"role": "assistant", "content": reply})
 
+        kwargs: Dict[str, Any] = {"temperature": generation_temp, "max_tokens": max_tokens,
+                                  **self._force_call_kwargs()}
+        if reply is not None:
+            kwargs.update(self._continue_kwargs())
+        if generator_kwargs:
+            kwargs.update(generator_kwargs)
         try:
-            kwargs: Dict[str, Any] = {"temperature": generation_temp, "max_tokens": max_tokens}
-            if generator_kwargs:
-                kwargs.update(generator_kwargs)
             forced_output = self.generator.complete(messages, **kwargs)
-            answer = extract_fn(forced_output)
-            self._vprint(-1, "forced_answer", (answer or "(no answer)")[:300])
-            self._record_step(reasoning_path, {
-                'action_type': 'context_limit',
-                'think': FINAL_ANSWER_INSTRUCTION,
-                'prediction': answer,
-            })
-            return answer
-        except Exception as e2:
-            logger.warning(f"Forced final answer also failed: {e2}")
+        except Exception as e:
+            if not is_context_length_error(e):
+                raise
+            logger.warning(f"Forced final answer: the context is still full: {e}")
             return None
+        answer = extract_fn(forced_output)
+        self._vprint(-1, "forced_answer", (answer or "(no answer)")[:300])
+        self._record_step(reasoning_path, {
+            'action_type': 'context_limit',
+            'think': FINAL_ANSWER_INSTRUCTION,
+            'prediction': answer,
+            'tokens': self._step_tokens(),
+        })
+        return answer
+
+    @staticmethod
+    def _force_call_kwargs() -> Dict[str, Any]:
+        """The ``generator.complete`` arguments that mark a forced final
+        answer (its logprobs' kind, ``EndpointGenerator``)."""
+        return {"call_kind": "force"}
+
+    @staticmethod
+    def _continue_kwargs() -> Dict[str, Any]:
+        """The ``generator.complete`` arguments of a call that continues its
+        last message, the assistant's, in place."""
+        return {"continue_final": True}
 
     def retrieve_documents(self, query: str, *, original_query: Optional[str] = None, reasoning: Optional[str] = None) -> List[Dict[str, Any]]:
         """Retrieve documents for a query.
@@ -685,8 +657,6 @@ class BasicAgent(AgentVerboseMixin):
                 tool for use with ``retrieval_input`` / ``post_fusion_reranker_input``
                 composition modes.
         """
-        self._search_iter = getattr(self, "_search_iter", 0) + 1
-
         if self.search_tool is not None:
             return self.search_tool.execute(query, original_query=original_query, reasoning=reasoning)
 
@@ -695,143 +665,3 @@ class BasicAgent(AgentVerboseMixin):
 
         results = self.retriever.retrieve(query)
         return normalize_retrieval_response(results)
-
-
-class TagReasoningAgent(BasicAgent):
-    """Base for reasoning agents using a think/search/answer tag loop.
-
-    Covers the shared inference pattern used by SearchR1, StepSearch, and
-    ReSearch.  Subclasses configure prompt formatting and answer detection
-    via constructor args and optional method overrides.
-
-    Configuration points:
-        _format_initial_prompt(question) — build the initial user prompt.
-        _build_messages(input_prompt)    — wrap prompt into message list.
-        _has_answer(output_text)         — detect whether output contains a final answer.
-        _extract_prediction(output_text) — pull the prediction from the answer output.
-        curr_step_template               — format string for appending search steps.
-        _system_prompt                   — optional system message (None = omit).
-    """
-
-    AGENT_NAME = "TagReasoning"
-
-    def __init__(self, llm_client: BaseGenerator, retriever: Optional[Any] = None, max_iteration: int = 100, seen_top_k: int = 5, verbose: bool = True):
-        super().__init__(llm_client, retriever, max_iteration, seen_top_k)
-        self.verbose = verbose
-        self._system_prompt: Optional[str] = None
-        self.curr_step_template = '\n\n{output_text}<information>{search_results}</information>\n\n'
-
-        self.inference_config = InferenceConfig(
-            api_type="chat_completion",
-        )
-
-    # -- Configuration points (override in subclasses) --
-
-    def _format_initial_prompt(self, question: str) -> str:
-        raise NotImplementedError
-
-    def _build_messages(self, input_prompt: str) -> List[Dict[str, str]]:
-        if self._system_prompt:
-            return [
-                {'role': 'system', 'content': self._system_prompt},
-                {'role': 'user', 'content': input_prompt},
-            ]
-        return [{'role': 'user', 'content': input_prompt}]
-
-    def _has_answer(self, output_text: str) -> bool:
-        return '</answer>' in output_text
-
-    def _extract_prediction(self, output_text: str) -> Optional[str]:
-        return self.get_answer(output_text)
-
-    # -- Shared inference loop --
-
-    def inference(self, question: str, generation_temp: float = 0.7) -> tuple:
-        input_prompt = self._format_initial_prompt(question)
-        messages = self._build_messages(input_prompt)
-
-        reasoning_path: List[Dict[str, Any]] = []
-        for iter_idx in range(self.max_iteration):
-            iter_num = iter_idx
-            self._notify_progress("think", iter_num)
-            try:
-                output_text = self.generator.complete(messages, temperature=generation_temp)
-            except Exception as e:
-                logger.warning(f"Iteration {iter_num} API error: {e}")
-                self._force_answer_on_context_limit(
-                    question, reasoning_path,
-                    f"{TAG_FORMAT}\n<answer>",
-                    lambda out: (out or "").split("</answer>")[0].strip(),
-                    generation_temp=generation_temp,
-                    system_prompt=self._system_prompt,
-                    initial_prompt=self._format_initial_prompt(question),
-                    answer_nudge=f"\n{FINAL_ANSWER_INSTRUCTION}\n<answer>",
-                )
-                break
-
-            if self._has_answer(output_text):
-                one_step_think = self.get_think(output_text)
-                prediction = self._extract_prediction(output_text)
-                self._vprint(iter_num, "think", one_step_think or "(no think)")
-                self._notify_progress("answer", iter_num)
-                self._vprint(iter_num, "answer", prediction or "(no answer)")
-                self._record_step(reasoning_path, {
-                    'iteration': iter_num, 'think': one_step_think, 'prediction': prediction,
-                    'tokens': self._step_tokens(),
-                })
-                break
-
-            tmp_query = self.get_query(output_text)
-            think_text = self.get_think(output_text)
-            self._vprint(iter_num, "think", think_text or "(no think)")
-
-            if tmp_query:
-                self._notify_progress("search", iter_num)
-                self._vprint(iter_num, "search", tmp_query)
-                search_docs = self.retrieve_documents(
-                    tmp_query,
-                    original_query=question,
-                    reasoning=think_text if think_text else None,
-                )
-                search_results = passages2string(search_docs[:self.seen_top_k], self.max_passage_tokens)
-
-            else:
-                search_docs, search_results = [], ''
-
-            step = {
-                'iteration': iter_num,
-                'think': think_text,
-                'search_query': tmp_query,
-                'docs': search_docs,
-                'component_doc_ids': [d.get('doc_id', '') for d in search_docs[:self.seen_top_k]],
-                'tokens': self._step_tokens(),
-            }
-
-            search_text = self.curr_step_template.format(output_text=output_text, search_results=search_results)
-            input_prompt += search_text
-            messages = self._build_messages(input_prompt)
-
-            seen_docs = search_docs[:self.seen_top_k]
-            self._record_iteration(reasoning_path, step, tmp_query, seen_docs, iter_num, seen_docs=seen_docs)
-
-        prediction = reasoning_path[-1].get('prediction') if reasoning_path else None
-
-        if not prediction:
-            action_type = 'max_iter_force'
-            force_input = input_prompt + (
-                f"\n{FINAL_ANSWER_INSTRUCTION} {TAG_FORMAT}\n<answer>"
-            )
-            force_messages = self._build_messages(force_input)
-            force_output = self.generator.complete(force_messages, temperature=generation_temp)
-            prediction = (force_output or "").split("</answer>")[0].strip()
-            self._vprint(iter_num, "think", FINAL_ANSWER_INSTRUCTION)
-            self._vprint(iter_num, "finish", prediction or "(no answer)")
-            self._record_step(reasoning_path, {
-                'action_type': action_type,
-                'think': FINAL_ANSWER_INSTRUCTION,
-                'prediction': prediction,
-                'tokens': self._step_tokens(),
-            })
-
-        num_iterations = iter_idx + 1 if reasoning_path else 0
-        return reasoning_path, prediction, num_iterations

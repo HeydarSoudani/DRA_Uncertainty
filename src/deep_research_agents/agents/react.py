@@ -1,6 +1,7 @@
 """Unified ReAct agent with optional planning.
 
-LLM calls  : LiteLLM client (``self.generator.complete()``)
+LLM calls  : the agent's endpoint (``self.generator``, an ``EndpointGenerator``:
+             vLLM or the API, sampling from ``utils.models.AGENT_SAMPLING``)
 Retrieval  : pipeline local retriever (``self.retrieve_documents``)
 """
 
@@ -14,9 +15,10 @@ REACT_WITH_PLAN_SYSTEM_PROMPT = (_PROMPT_DIR / "system_with_plan.txt").read_text
 
 logger = logging.getLogger(__name__)
 
-from .base_agent import BasicAgent
+from .base import BasicAgent
 from deep_research_agents.agent_tools.react_tools import PlanTool
 from deep_research_agents.prompts.answer_prompts import FINAL_ANSWER_INSTRUCTION, REACT_FORMAT
+from deep_research_agents.shared.endpoint import is_context_length_error
 from deep_research_agents.shared.formatting import passages2string
 from deep_research_agents.shared.config import InferenceConfig
 from deep_research_agents.shared.parsing import get_action, parse_action_call, extract_think_and_clean
@@ -49,7 +51,6 @@ class ReActAgent(BasicAgent):
 
         _sys_prompt = REACT_WITH_PLAN_SYSTEM_PROMPT if use_plan else REACT_SYSTEM_PROMPT
         self.inference_config = InferenceConfig(
-            api_type="chat_completion",
             system_prompt=_sys_prompt,
             format_instructions=REACT_FORMAT,
         )
@@ -215,6 +216,7 @@ class ReActAgent(BasicAgent):
 
         consecutive_parse_errors = 0
         max_consecutive_parse_errors = 3
+        context_limited = False
 
         self._print(f"Query: {query}")
 
@@ -235,14 +237,12 @@ class ReActAgent(BasicAgent):
 
             # Generate thought + action (text-based)
             try:
-                output_text = self.generator.complete(
-                    messages,
-                    temperature=generation_temp,
-                    max_tokens=800,
-                    strip_think=False,
-                )
+                output_text = self.generator.complete(messages, strip_think=False)
             except Exception as e:
-                logger.warning(f"Iteration {display_iter} API error: {e}")
+                if not is_context_length_error(e):
+                    raise
+                logger.warning(f"Iteration {display_iter} context limit: {e}")
+                context_limited = True
                 conclusion = self._force_answer_on_context_limit(
                     query, reasoning_path,
                     REACT_FORMAT,
@@ -392,7 +392,7 @@ class ReActAgent(BasicAgent):
                 input_prompt += current_step_text + "\n"
 
         # ---- force Finish if the loop ended without one ----
-        if not conclusion and reasoning_path:
+        if not conclusion and reasoning_path and not context_limited:
             if self.use_plan:
                 force_prompt = base_prompt + self._build_recent_history_context()
             else:
@@ -408,7 +408,7 @@ class ReActAgent(BasicAgent):
             ]
 
             force_output = self.generator.complete(
-                messages, max_tokens=500, strip_think=False,
+                messages, max_tokens=500, strip_think=False, **self._force_call_kwargs(),
             )
 
             # Try to parse finish action from output

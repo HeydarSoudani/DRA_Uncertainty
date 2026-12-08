@@ -23,7 +23,7 @@ from ..vllm_server.registry import bare_model_name, require_spec
 
 # Parameters the OpenAI SDK takes; any other one is a vLLM extension (top_k,
 # min_p, repetition_penalty, chat_template_kwargs, ...) and goes in extra_body.
-_OPENAI_PARAMS = frozenset({
+OPENAI_CHAT_PARAMS = frozenset({
     "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop", "seed", "n",
     "presence_penalty", "frequency_penalty", "logit_bias", "logprobs", "top_logprobs",
     "response_format", "tools", "tool_choice", "parallel_tool_calls", "user",
@@ -256,7 +256,7 @@ class VLLMGenerator(BaseGenerator):
         for key, value in merged.items():
             if value is None:
                 continue
-            (request if key in _OPENAI_PARAMS else extra_body)[key] = value
+            (request if key in OPENAI_CHAT_PARAMS else extra_body)[key] = value
         if extra_body:
             request["extra_body"] = extra_body
         return request

@@ -30,10 +30,7 @@ SURFACED_DIR = "retrieval/surfaced"
 SEEN_DIR = "retrieval/seen"
 CITED_DIR = "retrieval/cited"
 
-_NON_SEARCH_ACTIONS = frozenset({
-    "write", "init-plan", "extend-plan", "nop",
-    "analyst-init_plan", "analyst-extend_plan",
-})
+_NON_SEARCH_ACTIONS = frozenset({"write", "init-plan", "extend-plan", "nop"})
 
 
 # ── Surfaced ─────────────────────────────────────────────────────────────
@@ -80,7 +77,7 @@ def seen_iterations(result: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
     """
     iterations: List[List[Dict[str, Any]]] = []
     for step in result.get("trajectory", []):
-        action = step.get("action_type") or step.get("action") or step.get("_cpm_state") or ""
+        action = step.get("action_type") or step.get("action") or ""
         if action in _NON_SEARCH_ACTIONS:
             continue
         doc_ids = seen_doc_ids(step)
@@ -99,16 +96,13 @@ def cited_docs(result: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     1. ``cited_docs_ranked_list``: the cited list built by the pipeline
        (``utils.citations.ranked_cited_docs``).
-    2. ``memory_bank``: doc-id keys in insertion order (WebWeaver).
-    3. ``[N]`` markers parsed from ``generation`` / ``final_report`` and
+    2. ``[N]`` markers parsed from ``generation`` / ``final_report`` and
        mapped through ``citation_to_doc_id``, so any report agent works.
     """
     cited_ranked = result.get("cited_docs_ranked_list")
     if cited_ranked:
         docs = [{"doc_id": _doc_id(d), "iter": d.get("iter", 1) if isinstance(d, dict) else 1}
                 for d in cited_ranked]
-    elif result.get("memory_bank"):
-        docs = [{"doc_id": did, "iter": 1} for did in result["memory_bank"]]
     else:
         report = result.get("generation") or result.get("final_report") or ""
         citation_to_doc_id = result.get("citation_to_doc_id") or {}

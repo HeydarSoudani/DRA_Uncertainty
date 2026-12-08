@@ -3,7 +3,7 @@ for the prompt, numbered citations, and the evidence summary of a reasoning path
 
 import json
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from utils.documents import MAX_PASSAGE_TOKENS, doc_text, doc_title
 
@@ -82,30 +82,6 @@ def passages2string(passages: List[Dict[str, Any]], max_tokens: Optional[int] = 
     return "\n\n".join(parts)
 
 
-def format_as_markdown(docs: List[Dict[str, Any]], top_k: int = 5, max_tokens: Optional[int] = MAX_PASSAGE_TOKENS) -> str:
-    """Convert docs to markdown format with ``## Web Results`` header.
-
-    Used by: Tongyi-DR agent.
-    """
-    if not docs:
-        return "No results found."
-
-    parts = []
-    for i, doc in enumerate(docs[:top_k], 1):
-        title = doc_title(doc)
-        text = doc_text(doc, max_tokens)
-        if title and text:
-            parts.append(f"{i}. [{title}]\n{text}")
-        elif text:
-            parts.append(f"{i}. {text}")
-        elif title:
-            parts.append(f"{i}. [{title}]\n(no content available)")
-        else:
-            parts.append(f"{i}. (empty document)")
-
-    return "## Web Results\n" + "\n\n".join(parts)
-
-
 def format_as_json(docs: List[Dict[str, Any]], top_k: int = 5, max_tokens: Optional[int] = MAX_PASSAGE_TOKENS) -> str:
     """Convert docs to JSON format with docid/title/snippet.
 
@@ -120,68 +96,6 @@ def format_as_json(docs: List[Dict[str, Any]], top_k: int = 5, max_tokens: Optio
             "snippet": doc_text(doc, max_tokens),
         })
     return json.dumps(formatted)
-
-
-def format_as_snippets(
-    docs: List[Dict[str, Any]],
-    top_k: int = 5,
-    snippet_offset: int = 0,
-    max_tokens: Optional[int] = MAX_PASSAGE_TOKENS,
-) -> tuple:
-    """Convert docs to DR-Tulu ``<snippet id="SN">…</snippet>`` XML format.
-
-    Used by: DrTulu agent.
-
-    Returns:
-        (xml_string, list_of_snippet_ids_assigned)
-    """
-    parts: List[str] = []
-    ids: List[str] = []
-
-    for i, doc in enumerate(docs[:top_k]):
-        sid = f"S{snippet_offset + i + 1}"
-        ids.append(sid)
-
-        title = doc_title(doc, default="")
-        url = doc.get("url", doc.get("doc_id", ""))
-        body = doc_text(doc, max_tokens)
-        content = f"Title: {title}\nURL: {url}\n{body}".strip()
-
-        parts.append(f'<snippet id="{sid}">{content}</snippet>')
-
-    return "\n".join(parts), ids
-
-
-def number_citations(
-    text: str, citation_re: re.Pattern, doc_of: Callable[[str], Optional[str]],
-) -> Tuple[str, Dict[int, str]]:
-    """Turn an agent's own citations into numbered ``[N]`` markers.
-
-    Every match of *citation_re* is replaced by ``[N]`` markers, one per cited
-    document, after the match's ``span`` group when the pattern has one (a
-    tag that wraps the cited text).  The match's ``ids`` group holds the
-    agent's ids (separated by commas, semicolons or spaces), resolved to doc
-    ids by *doc_of*; an id it cannot resolve is dropped.  N counts the
-    documents in order of first citation.
-
-    Returns the text and ``{N: doc_id}``, the ``citation_to_doc_id`` that
-    :func:`utils.citations.with_references_section` lists.
-    """
-    number_of: Dict[str, int] = {}
-
-    def replace(m: re.Match) -> str:
-        markers: List[str] = []
-        for agent_id in re.split(r"[\s,;]+", m.group("ids").strip()):
-            did = doc_of(agent_id) if agent_id else None
-            if did:
-                marker = f"[{number_of.setdefault(did, len(number_of) + 1)}]"
-                if marker not in markers:
-                    markers.append(marker)
-        span = m.groupdict().get("span") or ""
-        return span + "".join(markers)
-
-    numbered = citation_re.sub(replace, text)
-    return numbered, {n: did for did, n in number_of.items()}
 
 
 # A bracketed list of document ids as an agent cites them: "[id]", "[[id]]",

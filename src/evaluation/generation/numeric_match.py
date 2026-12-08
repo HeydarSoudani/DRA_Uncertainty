@@ -7,6 +7,9 @@ repository:
 
     https://github.com/mahta-r/total-recall-qa/blob/main/c5_task_evaluation/metrics/generation_eval_metrics.py
 
+One addition: a thin or no-break space between digit groups ("12 497")
+is read as a thousands separator, where the official regex stops at it.
+
 Metric: the exact match (as in that repository's ``run_evalution.py``; its
 tolerant matches are not reported), in the accuracy rows (``accuracy.py``).
 The agent's final short answer is extracted from the generation by
@@ -52,6 +55,11 @@ def safe_float_convert(value):
 # Regex to find first number in text (int or decimal, optional minus, optional comma thousands)
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\d*\.\d+)")
 
+# Thin, narrow no-break and no-break spaces used as thousands separators
+# ("12 497"); not in the official repository: there the number would
+# stop at the space (12).
+_DIGIT_SPACE_RE = re.compile(r"(?<=\d)[   ](?=\d{3}(?!\d))")
+
 
 def extract_number_from_string(s):
     """Extract the first number from a string, stripping text/units.
@@ -60,7 +68,7 @@ def extract_number_from_string(s):
     """
     if s is None or (isinstance(s, str) and s.strip() == ""):
         return None
-    s = str(s).strip()
+    s = _DIGIT_SPACE_RE.sub("", str(s).strip())
     m = _NUMBER_RE.search(s)
     if not m:
         return None
