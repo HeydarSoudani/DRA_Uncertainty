@@ -451,7 +451,7 @@ def _plan_gpus(args, vllm_manager, prompt_date: Optional[str], load_models: Opti
     idle = [g for g in stage_gpus if g not in busy and g != retriever_gpu]
     if idle and not (layout is not None and layout.agent_reused):
         print(f"[GPU Plan] WARNING: GPU(s) {','.join(idle)} stay idle (no vLLM server or retriever of this run "
-              "on them). Ask the job for fewer GPUs (scripts/run_dra_inference.sh).")
+              "on them). Ask the job for fewer GPUs (scripts/experiments/run_dra_inference_gpu.sh).")
 
     loaded = None
     if load_models is not None:
@@ -626,7 +626,7 @@ def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGp
     ids = visible_gpus()
     if not ids:
         raise SystemExit(f"the uq stage serves {spec.model} (vllm) on the job's GPUs: none is visible "
-                         "(run the uq stage in a GPU job: scripts/run_dra_inference.sh)")
+                         "(run the uq stage in a GPU job: scripts/experiments/run_dra_inference_gpu.sh)")
     gpu_gb = per_gpu_gb()
     if agent_server:
         if len(ids) < 2:

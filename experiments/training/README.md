@@ -39,7 +39,7 @@ training code.
 (`shared.belief_teacher`), `--belief-student` (`shared.belief_student`), `--init-model` (`rl.init_model`) and `--beliefs` (`rl.beliefs`)
 overwrite their YAML keys. The belief model's backends are YAML keys only, passed to dra_inference as its hidden
 `uq_backend`: `shared.teacher_backend` (stages teacher, filter, sft, rl: it labels the teacher's runs and filter files)
-and `uq_stage.eval_backend` (default `vllm`; stage evaluate). Launcher: `scripts/run_train_belief_model.sh` (one job per stage, `STAGE=...`).
+and `uq_stage.eval_backend` (default `vllm`; stage evaluate). Launchers: `scripts/experiments/run_train_belief_model_gpu.sh` (generate, teacher, filter, sft, rl, evaluate) and `scripts/experiments/run_train_belief_model_cpu.sh` (data_prepare, data_relevance, and filter / teacher / evaluate on api), one job per stage, settings at the top or `--export=ALL,STAGE=...`.
 
 | Stage | Does | Flags | Output |
 |---|---|---|---|

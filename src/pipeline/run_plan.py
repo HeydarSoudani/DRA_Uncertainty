@@ -51,7 +51,7 @@ def _check_uq_gpus(classes, routes) -> None:
     # stage's plan restricts them.
     if need and not count_gpus():
         raise SystemExit(f"{', '.join(need)}: a GPU of the job is needed (an embedder, or the uq model's vLLM server), "
-                         "none is visible (run the uq stage in a GPU job: scripts/run_dra_inference.sh)")
+                         "none is visible (run the uq stage in a GPU job: scripts/experiments/run_dra_inference_gpu.sh)")
 
 
 def _check_logprobs(run_dir: str, run_config: dict, methods, task: str) -> None:

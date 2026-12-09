@@ -24,14 +24,14 @@ backend, see [uq model backends](#uq-model-backends-vllm-and-api)) (inside a job
 runs in place on that job's resources):
 
 ```bash
-AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS H100s (default 4): agent server + retriever
-AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm and oss_120b want 2 or more
-AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 H100 (the retriever's) and its 16 CPUs
-STAGE=uq scripts/run_dra_inference.sh                    # no GPU (rome): UQ_METHOD=verbalized_confidence
-STAGE=uq UQ_METHOD=rupa,p_true,dog scripts/run_dra_inference.sh  # no GPU (rome): CPU and OpenRouter methods
-STAGE=uq UQ_METHOD=tracer scripts/run_dra_inference.sh   # 1 H100: tracer, tracer_text, saup or a sampling method
-STAGE=uq UQ_METHOD=belief_model,crg scripts/run_dra_inference.sh  # GPUS H100s (default 4): the uq model's vLLM server
-STAGE=eval scripts/run_dra_inference.sh                  # no GPU (rome)
+AGENT_BACKEND=vllm scripts/experiments/run_dra_inference_gpu.sh          # GPUS H100s (default 4): agent server + retriever
+AGENT_BACKEND=vllm GPUS=1 scripts/experiments/run_dra_inference_gpu.sh   # oss_20b fits one; glm and oss_120b want 2 or more
+AGENT_BACKEND=api scripts/experiments/run_dra_inference_gpu.sh           # 1 H100 (the retriever's) and its 16 CPUs
+STAGE=uq scripts/experiments/run_dra_inference_gpu.sh                    # no GPU (rome): UQ_METHOD=verbalized_confidence
+STAGE=uq UQ_METHOD=rupa,p_true,dog scripts/experiments/run_dra_inference_gpu.sh  # no GPU (rome): CPU and OpenRouter methods
+STAGE=uq UQ_METHOD=tracer scripts/experiments/run_dra_inference_gpu.sh   # 1 H100: tracer, tracer_text, saup or a sampling method
+STAGE=uq UQ_METHOD=belief_model,crg scripts/experiments/run_dra_inference_gpu.sh  # GPUS H100s (default 4): the uq model's vLLM server
+STAGE=eval scripts/experiments/run_dra_inference_gpu.sh                  # no GPU (rome)
 ```
 
 Underlying command:
@@ -168,7 +168,7 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
   A model that does not fit the GPUs even with 8 GB of KV cache stops the run before its server starts (e.g.
   `oss_120b` or `glm` on one or two 40 GB A100s). Step 5 prints a warning: its small KV cache may preempt the
   threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's:
-  `AGENT_BACKEND=api scripts/run_dra_inference.sh` asks for one. A GPU that no server or retriever of the run uses
+  `AGENT_BACKEND=api scripts/experiments/run_dra_inference_gpu.sh` asks for one. A GPU that no server or retriever of the run uses
   gets a warning (it stays idle).
 - The retriever and rerankers load while the vLLM servers start, unless they share a GPU with a starting server
   (then once it runs). `OSS_API_BASE` / `GLM_API_BASE` (`<AGENT>_API_BASE`) point the agent at a server of yours
@@ -321,7 +321,7 @@ A method takes the other backend when the model has no such route (`qwen3.5_4b` 
 only); `p_true` on `api` needs an OpenRouter host returning token logprobs (`LOGPROB_OPENROUTER_PROVIDER`: none for
 `qwen3.5_9b`, so it stays on `vllm`); the stage prints each method's route and why. The inference config's hidden `uq_backend` (`auto`, the default; `vllm` or
 `api`, also as `--uq-backend X`) puts every method on one backend, e.g. a short debug run of `belief_model` on `api`
-(`scripts/run_dra_inference_cpu.sh` does so); a model without that route stops. The routes are in
+(`scripts/experiments/run_dra_inference_cpu.sh` does so); a model without that route stops. The routes are in
 `UQ_MODEL_ROUTES` and `resolve_uq_model` (`src/utils/models.py`):
 
 | `--uq-model` | `vllm` (local) | `api` (OpenRouter) | precision |
@@ -357,7 +357,7 @@ on a model with `vllm` only they run under a server of their own:
 | on an `api` run | the uq model on every GPU, each copy keeping free the retriever's encoder and in-process rerankers (e.g. 20 GB for qwen3_emb_8b), those on the last GPU |
 | on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
 
-`scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_METHOD`, `UQ_MODEL`, `GPUS`). Weights
+`scripts/experiments/run_dra_inference_gpu.sh` asks SLURM for this when it submits itself (`UQ_METHOD`, `UQ_MODEL`, `GPUS`). Weights
 come from `$DRA_MODELS_DIR/<org>--<model>/` when pre-staged there, else from the Hugging Face cache.
 `$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server, and the script requests
 no GPU for it. A base uq model's belief bank key is its `--uq-model` name (e.g. `qwen3.8_27b`), the same on `vllm`

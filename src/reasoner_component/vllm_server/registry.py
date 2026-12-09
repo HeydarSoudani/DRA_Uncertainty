@@ -148,7 +148,7 @@ def _qwen7b_agent(model: str, label: str) -> ServerSpec:
     return _agent(model, label, max_model_len=32768, model_gb=16.0, allowed_tp=(1, 2))
 
 
-def _uq_model(model: str, label: str, **kw) -> ServerSpec:
+def _uq_model(model: str, label: str, extra_args: Tuple[str, ...] = (), **kw) -> ServerSpec:
     """A uq model's server (a uq method on ``vllm``): the same requests as its
     OpenRouter hosts get (``uncertainty_quantification.shared.uq_llm``).
     Tuned for throughput: the uq stage sends many requests at once, and
@@ -157,11 +157,11 @@ def _uq_model(model: str, label: str, **kw) -> ServerSpec:
     vllm``: no sampling default of the model's generation_config.json (its
     top_k, penalties) is added to a request, as OpenRouter adds none; text
     only (the vision tower is not loaded); tool calls in Qwen3.5's XML
-    format (CRG)."""
+    format (CRG); *extra_args* follow."""
     kw.setdefault("max_num_seqs", 128)
     return ServerSpec(model=model, port=UQ_PORT, role="uq", label=label, enable_prefix_caching=True,
                       tool_parser="qwen3_coder",
-                      extra_args=("--language-model-only", "--generation-config", "vllm"), **kw)
+                      extra_args=("--language-model-only", "--generation-config", "vllm", *extra_args), **kw)
 
 
 _BASE_BELIEF = _uq_model("Qwen/Qwen3.5-4B", "uq model Qwen3.5-4B", max_model_len=65536, dtype="bfloat16",
@@ -268,8 +268,22 @@ _SPECS: Tuple[ServerSpec, ...] = (
     # 24 heads / 4 kv heads, native context 262144), so its settings; FP8 as
     # its pinned OpenRouter hosts.  Natively multimodal: text only
     # (--language-model-only).
+    #
+    # Two speed settings, measured 2026-12-09 on one H100 (real wiki1 prompts,
+    # 32-64 queries at once; scores within the run-to-run spread of an
+    # unchanged rerun):
+    # * --max-num-batched-tokens 32768: a long prompt is read in 32k-token
+    #   steps instead of 8k (verb_1s 1.14x, dog 1.09x);
+    # * MTP speculative decoding with 3 draft tokens: the checkpoint's own
+    #   multi-token prediction layer drafts, the model keeps the tokens it
+    #   would write itself (93-99% accepted); with the above, dog 1.76x,
+    #   verb_1s 1.40x, belief_model about 1.4x (2 draft tokens).  4 draft
+    #   tokens were slower than 3.  The KV cache shrinks (854k to 664k
+    #   tokens), more than the uq stage's queries need.
     _uq_model("Qwen/Qwen3.8-27B-FP8", "uq model Qwen3.8-27B-FP8", max_model_len=262144, max_num_seqs=64,
-              model_gb=30.0, allowed_tp=(1, 2, 4)),
+              model_gb=30.0, allowed_tp=(1, 2, 4),
+              extra_args=("--max-num-batched-tokens", "32768",
+                          "--speculative-config", '{"method": "mtp", "num_speculative_tokens": 3}')),
 )
 
 

@@ -274,7 +274,7 @@ class ResamplingMethod(TrajectoryBaseline):
                                  "has no server spec (reasoner_component/vllm_server/registry.py)")
             if count_gpus() == 0:
                 raise SystemExit(f"{self.name} runs the run's agent again on its vLLM server: no GPU is visible "
-                                 "(run the uq stage of a vllm run in a GPU job: scripts/run_dra_inference.sh)")
+                                 "(run the uq stage of a vllm run in a GPU job: scripts/experiments/run_dra_inference_gpu.sh)")
             from pipeline.run_config import run_environment
             then = self.ctx.run_config.get("environment") or {}
             now = run_environment(agent["model"], agent["llm_model"], "vllm")
