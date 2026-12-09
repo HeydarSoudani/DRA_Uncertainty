@@ -181,8 +181,9 @@ def _phases(cfg: BuildConfig, dataset, paths: DatasetPaths, n_todo: int) -> None
 def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] = None) -> None:
     records = prepared_records(paths)
     dataset = registry.relevance(paths.dataset)
-    if dataset.FACTS is not None:
-        fact_llm(cfg.facts)  # a model without that route stops before any call
+    # The fact LLM's full id; a model without that route stops before any call.
+    fact_model = fact_llm(cfg.facts) if dataset.FACTS is not None else None
+    if fact_model is not None:
         check_fact_writer(cfg.facts, paths, dataset.FACTS)
     if dataset.JUDGE:
         check_judge(cfg.gold_passages, paths)
@@ -190,8 +191,8 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
     todo, processed = pick(paths, records, limit)
     _phases(cfg, dataset, paths, len(todo))
     if todo:
-        if dataset.FACTS is not None:
-            require_api_key(fact_llm(cfg.facts), "the facts of the new questions", "--fact-backend")
+        if fact_model is not None:
+            require_api_key(fact_model, "the facts of the new questions", "--fact-backend")
         if dataset.JUDGE:
             require_judge_key(cfg.gold_passages, "the gold passages of the new questions")
     finish(cfg, paths, records, processed, dataset.build(cfg, paths, processed))

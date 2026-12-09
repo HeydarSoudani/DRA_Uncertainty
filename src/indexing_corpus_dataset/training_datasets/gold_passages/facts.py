@@ -234,8 +234,11 @@ def _given_up() -> dict:
 def fact_llm(gc: FactsConfig) -> str:
     """The full id of the fact LLM (``facts.model`` on ``facts.backend``,
     ``utils.models.resolve_uq_model``); stops on a model without that
-    route."""
-    from utils.models import resolve_uq_model
+    route or a trained belief model (its checkpoint may change under one
+    name, and the memory is keyed by the name)."""
+    from utils.models import TRAINED_BELIEF_RUNS, resolve_uq_model
+    if gc.model in TRAINED_BELIEF_RUNS:
+        raise SystemExit(f"--fact-model {gc.model}: a trained belief model, not a fact writer (pass a base uq model)")
     try:
         return resolve_uq_model(gc.model, gc.backend)
     except ValueError as e:
@@ -243,12 +246,21 @@ def fact_llm(gc: FactsConfig) -> str:
 
 
 def fact_route(gc: FactsConfig) -> Dict[str, Any]:
-    """Where the fact LLM runs, recorded with each fact row and in
-    ``stats.json``: its backend, full id and OpenRouter host pin (None on
-    the local server)."""
+    """Where the fact LLM runs, recorded with each fact row (counted in
+    ``stats.json``, :func:`fact_llm_stats`): its backend, full id and
+    OpenRouter host pin (None on the local server)."""
     from uncertainty_quantification.shared.uq_llm import precision_pin
     llm = fact_llm(gc)
     return {"backend": gc.backend, "llm": llm, "provider": precision_pin(llm)}
+
+
+def fact_llm_stats(gc: FactsConfig, paths: DatasetPaths) -> Dict[str, Any]:
+    """The ``fact_llm`` entry of ``stats.json``: the model and the final
+    facts of the memory per route (``route.llm``; the backend may change
+    between runs, ``unrecorded`` for a row without one)."""
+    final, _ = _read_memory(paths)
+    routes = Counter((r.get("route") or {}).get("llm", "unrecorded") for r in final.values())
+    return {"model": gc.model, "routes": dict(routes.most_common())}
 
 
 def check_fact_writer(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec) -> None:

@@ -136,8 +136,6 @@ class PTrueUQ(TrajectoryBaseline):
     schema_version = 4
     scores = (Score("P(True)", "p_true", "confidence", headline=True),)
     prompt_dir = _PROMPTS
-    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
-    uq_backend = "vllm"
 
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],

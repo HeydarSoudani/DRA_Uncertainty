@@ -667,6 +667,27 @@ def serve_uq_model(model: str, *, local_gpu_gb: float = 0.0, agent_server: bool 
         manager.release_gpus(gpus.server_gpus)
 
 
+@contextmanager
+def uq_model_server(model: str, tag: str, *, local_gpu_gb: float = 0.0,
+                    agent_server: bool = False) -> Iterator[Optional[UQGpuPlan]]:
+    """The server of the uq model *model* (a full id) for the ``with``
+    block, as every caller needs it (the uq stage, the teacher of stage
+    filter, the fact writer): None for an OpenRouter model; at
+    ``$UQ_VLLM_API_BASE`` none started, a plan of one copy on no GPU of the
+    job; else :func:`serve_uq_model`.  *tag*: the log prefix."""
+    from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, is_local, local_api_base
+
+    if not is_local(model):
+        yield None
+        return
+    if external_server():
+        print(f"{tag} {model} at ${UQ_API_BASE_ENV} ({local_api_base(model)}): no server started")
+        yield UQGpuPlan(spec=None, server_gpus=[], tp=0, dp=1, method_gpus=None)
+        return
+    with serve_uq_model(model, local_gpu_gb=local_gpu_gb, agent_server=agent_server) as gpus:
+        yield gpus
+
+
 def gpu_names(ids: List[str]) -> List[str]:
     """The model names of the GPUs *ids* (``nvidia-smi``; empty without it)."""
     if not ids:

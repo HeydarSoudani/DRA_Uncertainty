@@ -158,8 +158,6 @@ class HedgingUQ(TrajectoryBaseline):
     schema_version = 6
     scores = (Score("Hedging", "hedging", "confidence", headline=True),)
     prompt_dir = _PROMPTS
-    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
-    uq_backend = "vllm"
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "max_tokens": MAX_TOKENS}

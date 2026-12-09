@@ -135,8 +135,6 @@ class CrgUQ(TrajectoryBaseline):
     description = ("the product of leaf-goal confidences of a success-claim tree an LLM builds with tools over the "
                    "trajectory and grounds in cited steps (Confidence Reasoning Graphs, King et al. 2026, ported "
                    "from its code)")
-    #: A tool conversation of several calls per query: the stage's server.
-    uq_backend = "vllm"
     #: Schema 5 (2026-12-08): module docstring, schema history.
     schema_version = 5
     detail_fields = ("graph",)

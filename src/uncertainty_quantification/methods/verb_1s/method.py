@@ -104,8 +104,6 @@ class Verb1SUQ(TrajectoryBaseline):
     schema_version = 5
     scores = (Score("Verb-1S", "verb_1s", "confidence", headline=True),)
     prompt_dir = _PROMPTS
-    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
-    uq_backend = "vllm"
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "k": K, "max_tokens": MAX_TOKENS}

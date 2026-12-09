@@ -223,6 +223,8 @@ class ResamplingMethod(TrajectoryBaseline):
     schema_version = 4
     reads_documents = True
     runs_agent = True
+    #: Its judge calls (a few per query) on OpenRouter.
+    uq_backend = "api"
     n_samples: int = N_SAMPLES
 
     def __init__(self, ctx) -> None:

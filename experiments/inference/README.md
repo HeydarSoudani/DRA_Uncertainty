@@ -313,14 +313,13 @@ another port is not reachable.
 | methods | backend | resources |
 |---|---|---|
 | `verbalized_confidence`, `sp`, `perplexity`, `mte`, `self_certainty`, `rupa` | none (no LLM) | CPU |
-| `p_true`, `verb_1s`, `hedging`, `dog`, `sufficient_context` (one call per query) | `api` | none |
 | `tracer`, `tracer_text`, `saup` | none (no LLM) | 1 GPU (the embedder; `saup`'s distance model) |
-| `belief_model` (calls per search iteration), `crg` (a tool conversation) | `vllm` | one server for the stage, a copy per GPU |
+| `belief_model` (calls per search iteration), `crg` (a tool conversation), `p_true`, `verb_1s`, `hedging`, `dog`, `sufficient_context` (one call per query) | `vllm` | one server for the stage, a copy per GPU |
 | `self_consistency`, `reasoning_consistency`, `rrr_consistency`, `r2c` (their judge calls) | `api` | the run's retriever, and a `vllm` run's agent server |
 
 A method takes the other backend when the model has no such route (`qwen3.5_4b` and the trained models: `vllm`
-only), and `p_true` takes `vllm` when the model has no OpenRouter host returning token logprobs (`qwen3.5_9b`); the
-stage prints each method's route and why. The inference config's hidden `uq_backend` (`auto`, the default; `vllm` or
+only); `p_true` on `api` needs an OpenRouter host returning token logprobs (`LOGPROB_OPENROUTER_PROVIDER`: none for
+`qwen3.5_9b`, so it stays on `vllm`); the stage prints each method's route and why. The inference config's hidden `uq_backend` (`auto`, the default; `vllm` or
 `api`, also as `--uq-backend X`) puts every method on one backend, e.g. a short debug run of `belief_model` on `api`
 (`scripts/run_dra_inference_cpu.sh` does so); a model without that route stops. The routes are in
 `UQ_MODEL_ROUTES` and `resolve_uq_model` (`src/utils/models.py`):

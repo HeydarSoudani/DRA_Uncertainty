@@ -179,23 +179,14 @@ class LazyTeacherServer:
 @contextlib.contextmanager
 def teacher_server(cfg: TrainingConfig) -> Iterator[None]:
     """The teacher's vLLM server on the job's GPUs for the block
-    (``shared.teacher_backend`` vllm: ``pipeline.resources.serve_uq_model``);
+    (``shared.teacher_backend`` vllm, ``pipeline.resources.uq_model_server``);
     nothing for an OpenRouter teacher or one at ``$UQ_VLLM_API_BASE``."""
-    from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, local_api_base
+    from pipeline.resources import uq_model_server
     from utils.models import resolve_uq_model
 
     model = resolve_uq_model(cfg.shared.belief_teacher, cfg.shared.teacher_backend)
-    if not model.startswith("vllm/"):
-        yield
-        return
-    if external_server():
-        print(f"[stage filter] the teacher {cfg.teacher} at ${UQ_API_BASE_ENV} ({local_api_base(model)}): "
-              "no server started")
-        yield
-        return
-    from pipeline.resources import serve_uq_model
-    print(f"[stage filter] the teacher {cfg.teacher}'s beliefs missing: starting its vLLM server")
-    with serve_uq_model(model):
+    print(f"[stage filter] the teacher {cfg.teacher}'s beliefs missing")
+    with uq_model_server(model, f"[stage filter] the teacher {cfg.teacher}:"):
         yield
 
 

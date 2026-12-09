@@ -1,7 +1,8 @@
 """Settings of the training dataset build and its paths: ``web`` (the web
 gold pages of webshaper, fetched by stage data_prepare), ``split``,
 ``facts`` (the fact LLM of frames, webshaper and openresearcher) and ``gold_passages``
-(the judge of the gold passages: infoseek_hard, frames, webshaper), used
+(the judge of the gold passages: infoseek_hard, frames, webshaper,
+openresearcher), used
 by stage data_relevance.  The sources and the filters are fixed in code
 (``datasets/``).
 
@@ -279,7 +280,7 @@ class DatasetPaths:
 
     @property
     def facts(self) -> Path:
-        """The memory of the facts (frames, webshaper): one row per question
+        """The memory of the facts (frames, webshaper, openresearcher): one row per question
         whose facts are final, appended as the writer finishes them
         (``gold_passages/facts.py``)."""
         return self.raw / "facts.jsonl"

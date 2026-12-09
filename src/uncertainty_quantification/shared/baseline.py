@@ -118,6 +118,8 @@ class TrajectoryBaseline(UQMethod):
 
     tasks = ("qa",)
     reads_documents = True
+    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
+    uq_backend = "vllm"
     #: The folder of its prompt files (their hash is a setting); None: none.
     prompt_dir: ClassVar[Optional[Path]] = None
 

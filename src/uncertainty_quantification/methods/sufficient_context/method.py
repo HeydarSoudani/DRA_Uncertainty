@@ -222,8 +222,6 @@ class SufficientContextUQ(TrajectoryBaseline):
     scores = (Score("SC label", "sc_label", "label", headline=True),)
     calibrated_scores = (Score("SC + confidence (CV)", "sc_cv", "confidence", headline=True),)
     prompt_dir = PROMPT_DIR
-    #: Its LLM on the stage's vLLM server (the GPU phase), not OpenRouter.
-    uq_backend = "vllm"
 
     def settings(self) -> Dict[str, Any]:
         return {**super().settings(), "max_tokens": MAX_TOKENS, "prompt": "appendix_c1",

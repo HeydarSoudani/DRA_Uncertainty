@@ -26,12 +26,13 @@
 #   AGENT_BACKEND=vllm scripts/run_dra_inference.sh          # GPUS (default 4) H100s: agent server + retriever
 #   AGENT_BACKEND=vllm GPUS=1 scripts/run_dra_inference.sh   # oss_20b fits one; glm / oss_120b want 2 or more
 #   AGENT_BACKEND=api scripts/run_dra_inference.sh           # 1 GPU (the retriever's), its 16 CPUs: the agent on OpenRouter
-#   STAGE=uq UQ_METHOD=belief_model,crg ...                  # GPUS (default 4): the uq model's vLLM server, a copy per GPU
-#                                                           # (also: qwen3.5_4b / the trained models with any LLM
-#                                                           # method, p_true on qwen3.5_9b)
+#   STAGE=uq UQ_METHOD=belief_model,p_true ...               # GPUS (default 4): the uq model's vLLM server, a copy per GPU
+#                                                           # (belief_model, crg, p_true, verb_1s, hedging, dog,
+#                                                           # sufficient_context; also a sampling method on qwen3.5_4b
+#                                                           # or the trained models)
 #   STAGE=uq UQ_METHOD=tracer,saup,r2c ...                   # 1 GPU: TRACER's embedder, SAUP's distance model, a sampling method's retriever
 #                                                           # (+ a vllm run's agent server: GPUS=2 or more)
-#   STAGE=uq UQ_METHOD=p_true,dog,rupa ...                   # no GPU (rome): the CPU methods and the OpenRouter ones
+#   STAGE=uq UQ_METHOD=verbalized_confidence,rupa ...        # no GPU (rome): the CPU methods
 #   UQ_VLLM_API_BASE=http://... ...                         # the uq model on a server of your own: no GPU for it
 #   UQ_BACKEND=api|vllm ...                                 # every method on one backend (debugging; default auto)
 #   STAGE=eval ... scripts/run_dra_inference.sh              # no GPU (rome partition)
@@ -49,18 +50,21 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     # The uq stage, as its methods' backends (uq_llm.method_route): the uq model's vLLM server (unless at
     # $UQ_VLLM_API_BASE) for a method on vllm, else 1 GPU for what a method loads itself, else none.
     METHODS=",${UQ_METHOD:-verbalized_confidence},"
-    LLM_METHODS='belief_model|crg|p_true|verb_1s|hedging|dog|sufficient_context|self_consistency|reasoning_consistency|rrr_consistency|r2c'
+    # The methods whose LLM runs on vllm (UQMethod.uq_backend), and the sampling methods (their judge on api).
+    VLLM_METHODS='belief_model|crg|p_true|verb_1s|hedging|dog|sufficient_context'
+    SAMPLING_METHODS='self_consistency|reasoning_consistency|rrr_consistency|r2c'
     MODEL=${UQ_MODEL:-qwen3.8_27b}
     ON_VLLM=0
-    if [[ "$METHODS" =~ ,($LLM_METHODS), ]]; then
-        if [[ "$UQ_BE" == vllm || ( "$UQ_BE" == auto && ( "$METHODS" =~ ,(belief_model|crg), || "$MODEL" == qwen3.5_4b* \
-              || ( "$MODEL" == qwen3.5_9b && "$METHODS" =~ ,p_true, ) ) ) ]]; then
-            ON_VLLM=1
-        fi
+    if [[ "$METHODS" =~ ,($VLLM_METHODS), ]]; then
+        # api only when UQ_BACKEND=api puts every method there.
+        if [[ "$UQ_BE" != api ]]; then ON_VLLM=1; fi
+    elif [[ "$METHODS" =~ ,($SAMPLING_METHODS), ]]; then
+        # Their judge on vllm when asked, or when the model has no api route (qwen3.5_4b and the trained models).
+        if [[ "$UQ_BE" == vllm || ( "$UQ_BE" == auto && "$MODEL" == qwen3.5_4b* ) ]]; then ON_VLLM=1; fi
     fi
     if (( ON_VLLM )) && [[ -z "${UQ_VLLM_API_BASE:-}" ]]; then
         UQ_N=${GPUS:-4}
-    elif [[ "$METHODS" =~ ,(self_consistency|reasoning_consistency|rrr_consistency|r2c|tracer|tracer_text|saup), ]]; then
+    elif [[ "$METHODS" =~ ,($SAMPLING_METHODS|tracer|tracer_text|saup), ]]; then
         UQ_N=1
     else
         UQ_N=0
@@ -98,9 +102,10 @@ LIMIT=${LIMIT:-200}                 # generate stage only: new queries to genera
 #   qwen3.6_27b  vllm: Qwen/Qwen3.6-27B-FP8; api: OpenRouter (fp8 hosts)
 #   qwen3.5_9b   vllm: Qwen/Qwen3.5-9B; api: OpenRouter (bf16 hosts)
 #   qwen3.5_4b   vllm only (and the trained belief models qwen3.5_4b_sft / _rl / _rl_own_init)
-# on each method's backend: vllm for belief_model and crg (one server for the stage on the job's GPUs, on the
-# job's uq port: `python -m reasoner_component.vllm_server list`, a copy per GPU), api (OpenRouter) for the other
-# LLM methods, the other one when the model has no such route; the same requests on both, runs
+# on each method's backend: vllm for belief_model, crg, p_true, verb_1s, hedging, dog and sufficient_context (one
+# server for the stage on the job's GPUs, on the job's uq port: `python -m reasoner_component.vllm_server list`, a
+# copy per GPU), api (OpenRouter) for the sampling methods' judge calls, the other one when the model has no such
+# route; the same requests on both, runs
 # uq/{method}/{model}_{backend}/.  UQ_BACKEND=api|vllm puts every method on one backend (debugging).
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence}
 UQ_MODEL=${UQ_MODEL:-qwen3.8_27b}

@@ -226,7 +226,7 @@ def uq_server(methods: List[Any], agent_server: bool) -> Iterator[Optional[Any]]
     the ``vllm`` uq model).  Stopped at the end, its GPUs checked free.  At
     ``$UQ_VLLM_API_BASE`` no server is started: yields a plan of one copy on
     no GPU of the job."""
-    from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, is_local, local_api_base
+    from uncertainty_quantification.shared.uq_llm import is_local
 
     local = {m.ctx.uq_model for m in methods if m.ctx.uq_model and is_local(m.ctx.uq_model)}
     if not local:
@@ -234,16 +234,12 @@ def uq_server(methods: List[Any], agent_server: bool) -> Iterator[Optional[Any]]
         return
     if len(local) > 1:
         raise ValueError(f"one uq model per stage, got {sorted(local)}")
-    uq_model = local.pop()
-    from .resources import UQGpuPlan, serve_uq_model
+    from .resources import uq_model_server
 
-    if external_server():
-        print(f"[UQ] uq model {uq_model} at ${UQ_API_BASE_ENV} ({local_api_base(uq_model)}): no server started")
-        yield UQGpuPlan(spec=None, server_gpus=[], tp=0, dp=1, method_gpus=None)
-        return
     # The methods of a group run one after the other: room for the largest.
     local_gpu_gb = max((m.local_gpu_gb() for m in methods), default=0.0)
-    with serve_uq_model(uq_model, local_gpu_gb=local_gpu_gb, agent_server=agent_server) as gpus:
+    with uq_model_server(local.pop(), "[UQ] uq model", local_gpu_gb=local_gpu_gb,
+                         agent_server=agent_server) as gpus:
         yield gpus
 
 

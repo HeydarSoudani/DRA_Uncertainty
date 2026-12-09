@@ -82,24 +82,17 @@ def require_api_key(model: str, what: str, flag: str) -> None:
 def local_server(model: str, what: str, flag: str) -> Iterator[int]:
     """The local vLLM server of the uq model *model* (a full id) for the
     ``with`` block when it is a ``vllm/`` model, on every GPU of the job
-    (``pipeline.resources.serve_uq_model``, stopped at the end), yielding
+    (``pipeline.resources.uq_model_server``, stopped at the end), yielding
     its copies; none for an OpenRouter model (yields 0) or a server at
     ``$UQ_VLLM_API_BASE`` (yields 1, none started).  *what* needs its calls;
     *flag* chooses the API instead (the stop message of a job without a
     GPU)."""
-    from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, is_local, local_api_base
-
-    if not is_local(model):
-        yield 0
-        return
-    if external_server():
-        print(f"[facts] {model} at ${UQ_API_BASE_ENV} ({local_api_base(model)}): no server started")
-        yield 1
-        return
+    from pipeline.resources import uq_model_server
     from reasoner_component.vllm_server.process import visible_gpus
-    if not visible_gpus():
+    from uncertainty_quantification.shared.uq_llm import external_server, is_local
+
+    if is_local(model) and not external_server() and not visible_gpus():
         raise SystemExit(f"{what} need {model} on the job's GPUs: none is visible (run in a GPU job, "
                          f"or pass {flag} api)")
-    from pipeline.resources import serve_uq_model
-    with serve_uq_model(model) as plan:
-        yield plan.dp
+    with uq_model_server(model, "[facts]") as plan:
+        yield plan.dp if plan is not None else 0

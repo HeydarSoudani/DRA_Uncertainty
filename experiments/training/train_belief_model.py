@@ -78,7 +78,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from belief_model_training.shared.config import RL_BELIEFS, load_config
-from utils.models import AGENT_BACKENDS, UQ_BACKENDS, UQ_MODEL_ROUTES
+from utils.models import AGENT_BACKENDS, TRAINED_BELIEF_RUNS, UQ_BACKENDS, UQ_MODEL_ROUTES
 from indexing_corpus_dataset.training_datasets.config import (
     DEFAULT_FACT_BACKEND, DEFAULT_FACT_MODEL, DEFAULT_JUDGE_MODEL,
 )
@@ -193,7 +193,7 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl, evaluate: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
     # ── Data relevance (stage data_relevance) ───────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
-    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, choices=list(UQ_MODEL_ROUTES), help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question: a --uq-model of dra_inference, called as the uq methods call it (reasoning off, the same sampling; on api its precision pin) (default: {DEFAULT_FACT_MODEL}).")
+    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, choices=[m for m in UQ_MODEL_ROUTES if m not in TRAINED_BELIEF_RUNS], help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question: a base --uq-model of dra_inference (not a trained belief model), called as the uq methods call it (reasoning off, the same sampling; on api its precision pin) (default: {DEFAULT_FACT_MODEL}).")
     parser.add_argument("--fact-backend", type=str, default=DEFAULT_FACT_BACKEND, choices=list(UQ_BACKENDS), help=f"data_relevance: where the fact LLM runs: vllm (a server on the job's GPUs, started only when there are facts to write and stopped before the judge; ask for a GPU) or api (OpenRouter, OPENROUTER_API_KEY) (default: {DEFAULT_FACT_BACKEND}). The fact memory keeps one model; its rows may come from either backend.")
     # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
     parser.add_argument("--agent-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.agent_models of the YAML).")
