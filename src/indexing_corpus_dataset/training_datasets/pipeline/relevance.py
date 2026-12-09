@@ -1,7 +1,8 @@
 """Stage data_relevance: the gold passages (qrels), rows and split of the
 prepared questions of a training dataset (``DatasetPaths.prepared``, stage
 data_prepare), with the LLM calls that locate the gold passages: the fact
-writer (frames, webshaper, openresearcher; ``--fact-model``) and the judge
+writer (frames, webshaper, openresearcher; ``--fact-model`` on
+``--fact-backend``, vllm: a server on the job's GPUs) and the judge
 of the gold passages (infoseek_hard, frames, webshaper, openresearcher;
 ``--judge-model``).  The TRQA datasets
 make no call (TRQA's qrels): the stage writes its rows and split only.
@@ -39,7 +40,7 @@ from .. import registry
 from ..annotation import facts as annotation_facts
 from ..annotation import rows as annotation_rows
 from ..config import BuildConfig, DatasetPaths
-from ..gold_passages.facts import check_fact_writer
+from ..gold_passages.facts import check_fact_writer, fact_llm
 from ..gold_passages.judge import check_judge, require_judge_key
 from ..gold_passages.select import chunk_window
 from ..llm import require_api_key
@@ -164,7 +165,8 @@ def _phases(cfg: BuildConfig, dataset, paths: DatasetPaths, n_todo: int) -> None
         return
     steps = []
     if dataset.FACTS is not None:
-        steps.append(f"facts ({cfg.facts.model})")
+        steps.append(f"facts ({cfg.facts.model} on {cfg.facts.backend}"
+                     + (", its server started for the facts to write" if cfg.facts.backend == "vllm" else "") + ")")
     steps.append(f"judge ({cfg.gold_passages.model}, {cfg.gold_passages.workers} workers, "
                  f"first {chunk_window(paths, dataset.CHUNK_WINDOW, dataset.WINDOW_QUANTILE)} passages of each "
                  "page" + (f", the p{round(dataset.WINDOW_QUANTILE * 100)} page length" if dataset.CHUNK_WINDOW is None
@@ -180,6 +182,7 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
     records = prepared_records(paths)
     dataset = registry.relevance(paths.dataset)
     if dataset.FACTS is not None:
+        fact_llm(cfg.facts)  # a model without that route stops before any call
         check_fact_writer(cfg.facts, paths, dataset.FACTS)
     if dataset.JUDGE:
         check_judge(cfg.gold_passages, paths)
@@ -188,7 +191,7 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
     _phases(cfg, dataset, paths, len(todo))
     if todo:
         if dataset.FACTS is not None:
-            require_api_key(cfg.facts.model, "the facts of the new questions", "--fact-model")
+            require_api_key(fact_llm(cfg.facts), "the facts of the new questions", "--fact-backend")
         if dataset.JUDGE:
             require_judge_key(cfg.gold_passages, "the gold passages of the new questions")
     finish(cfg, paths, records, processed, dataset.build(cfg, paths, processed))

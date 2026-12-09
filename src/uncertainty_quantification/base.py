@@ -209,7 +209,7 @@ class UQMethod(ABC):
     def run_name(cls, uq_model_name: Optional[str]) -> str:
         """The run's name, its folder under ``uq/`` and its key in
         ``run_config.json``: ``{method}/{model}`` (*uq_model_name*: the
-        model's label, ``qwen3.6_27b_api``) or ``{method}``."""
+        model's label, ``qwen3.8_27b_api``) or ``{method}``."""
         return f"{cls.name}/{uq_model_name}" if cls.uses_llm else cls.name
 
     @classmethod

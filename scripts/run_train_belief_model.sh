@@ -10,7 +10,7 @@
 #SBATCH --output=script_logging/%x_%j.out
 # Belief model training, one stage per job (experiments/training/train_belief_model.py).
 # The resources above suit stage rl (one GPU shared by vLLM and the trainer).
-# Env vars map to the flags (DATASET, SUBSET, RETRIEVER, AGENT_MODEL, AGENT_BACKEND, LIMIT, JUDGE_MODEL, FACT_MODEL,
+# Env vars map to the flags (DATASET, SUBSET, RETRIEVER, AGENT_MODEL, AGENT_BACKEND, LIMIT, JUDGE_MODEL, FACT_MODEL, FACT_BACKEND,
 # BELIEF_TEACHER, BELIEF_STUDENT, INIT_MODEL, BELIEFS, BELIEF_MODEL, QUIET=1 for --quiet); one the stage does not
 # take is left out.
 # Override the resources per stage on the sbatch line:
@@ -20,7 +20,10 @@
 #     (trqa_wiki12_val and frames the same; webshaper also fetches its web gold pages: DRA_CONTACT in .env,
 #      and a rerun fetches the pages still pending; trqa_ecommerce_val needs the ecommerce corpus, added later:
 #      until it is built the other stages skip it with a warning)
-#   data_relevance (CPU; the judge and the writers on OpenRouter):
+#   data_relevance (the judge on OpenRouter; the fact writer of frames, webshaper and openresearcher on
+#   FACT_BACKEND, vllm by default: its server on the job's GPU while the facts are written, so one H100;
+#   infoseek_hard and the TRQA datasets write no fact, or FACT_BACKEND=api: CPU):
+#     sbatch --time=12:00:00 --export=ALL,STAGE=data_relevance,DATASET=frames scripts/run_train_belief_model.sh
 #     sbatch --partition=rome --gpus=0 --time=12:00:00 --mem=32GB \
 #       --export=ALL,STAGE=data_relevance,DATASET=infoseek_hard,LIMIT=500 scripts/run_train_belief_model.sh
 #   generate (AGENT_BACKEND=vllm, the YAML's default: the agent's vLLM server and the retriever share the job's
@@ -57,7 +60,7 @@ ARGS=(--stage "${STAGE:?set STAGE=data_prepare|data_relevance|generate|teacher|f
 # an env var set for another stage is left out.
 case "$STAGE" in
     data_prepare)   ALLOWED="dataset" ;;
-    data_relevance) ALLOWED="dataset limit judge_model fact_model" ;;
+    data_relevance) ALLOWED="dataset limit judge_model fact_model fact_backend" ;;
     generate)       ALLOWED="dataset subset retriever agent_model agent_backend limit quiet" ;;
     teacher)        ALLOWED="dataset subset retriever agent_model agent_backend belief_teacher limit quiet" ;;
     filter)         ALLOWED="retriever agent_backend belief_teacher" ;;
@@ -79,6 +82,7 @@ add_flag agent_backend "$AGENT_BACKEND"
 add_flag limit "$LIMIT"
 add_flag judge_model "$JUDGE_MODEL"
 add_flag fact_model "$FACT_MODEL"
+add_flag fact_backend "$FACT_BACKEND"
 add_flag belief_teacher "$BELIEF_TEACHER"
 add_flag belief_student "$BELIEF_STUDENT"
 add_flag init_model "$INIT_MODEL"

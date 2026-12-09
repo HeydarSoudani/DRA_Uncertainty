@@ -8,7 +8,7 @@ agent's verbalized confidence (:data:`BASELINE_UQ_METHODS`), a baseline
 with no LLM call, scored in the same ``eval/metrics.md`` for comparison.
 Training reads the belief model's files only, those of the uq run
 ``belief_model/{label}`` (:func:`belief_uq_run`; *label*: the model on its
-backend, ``utils.models.uq_model_label``, e.g. ``qwen3.6_27b_vllm``).
+backend, ``utils.models.uq_model_label``, e.g. ``qwen3.8_27b_vllm``).
 """
 
 import subprocess

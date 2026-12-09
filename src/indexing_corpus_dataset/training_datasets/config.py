@@ -1,14 +1,15 @@
 """Settings of the training dataset build and its paths: ``web`` (the web
 gold pages of webshaper, fetched by stage data_prepare), ``split``,
-``facts`` (the fact LLM of frames and webshaper) and ``gold_passages``
+``facts`` (the fact LLM of frames, webshaper and openresearcher) and ``gold_passages``
 (the judge of the gold passages: infoseek_hard, frames, webshaper), used
 by stage data_relevance.  The sources and the filters are fixed in code
 (``datasets/``).
 
 The ``data`` section of ``experiments/configs/belief_training.yaml`` has the same
 sections and keys as the dataclasses below, except the models of the fact
-writer and the judge: the CLI flags ``--fact-model`` and ``--judge-model``
-(defaults ``DEFAULT_FACT_MODEL``, ``DEFAULT_JUDGE_MODEL``) set them, as
+writer and the judge and the fact writer's backend: the CLI flags
+``--fact-model``, ``--judge-model`` and ``--fact-backend`` (defaults
+``DEFAULT_FACT_MODEL``, ``DEFAULT_JUDGE_MODEL``, ``DEFAULT_FACT_BACKEND``) set them, as
 ``--limit`` sets the questions of a run.  An unknown section or key is an
 error.
 """
@@ -71,22 +72,37 @@ class SplitConfig:
         return {name: getattr(self, name) for name in TRAINING_SPLITS}
 
 
-#: The fact LLM: the teacher belief model of training (native reasoning off).
-DEFAULT_FACT_MODEL = "openrouter/qwen/qwen3.6-27b"
+#: The fact LLM: the teacher belief model of training, a uq model name
+#: (``utils.models.UQ_MODEL_ROUTES``), called as the uq methods call it
+#: (``uncertainty_quantification.shared.uq_llm.uq_generator``: reasoning off,
+#: the same sampling, its OpenRouter precision pin).
+DEFAULT_FACT_MODEL = "qwen3.8_27b"
+#: Where the fact LLM runs: vllm (a server on the job's GPUs, started for the
+#: facts to write only) or api (OpenRouter).
+DEFAULT_FACT_BACKEND = "vllm"
 #: The judge of the gold passages: TRQA's (gpt-4o-mini, temperature 0).
 DEFAULT_JUDGE_MODEL = "openrouter/openai/gpt-4o-mini"
 
 
 @dataclass
 class FactsConfig:
-    """The fact LLM of frames and webshaper (``gold_passages/facts.py``):
-    one call per question (frames: the properties of each gold page, with
-    their values when the question or the answer states them; webshaper:
-    the gold pages of each fact).  Its model is
-    ``--fact-model``."""
+    """The fact LLM of frames, webshaper and openresearcher
+    (``gold_passages/facts.py``): one call per question (frames: the
+    properties of each gold page, with their values when the question or the
+    answer states them; webshaper: the gold pages of each fact;
+    openresearcher: the facts of the question and the answer).  Its model
+    and backend are ``--fact-model`` (a uq model name) and
+    ``--fact-backend``."""
     model: str = DEFAULT_FACT_MODEL
+    backend: str = DEFAULT_FACT_BACKEND
+    # Concurrent calls on api; on vllm FACT_WORKERS_PER_COPY per copy of the server.
     workers: int = 8
     max_tokens: int = 4096
+
+
+#: Concurrent fact calls per copy of the fact LLM's local server (as the uq
+#: stage's, ``pipeline.uq_stage.UQ_AUTO_WORKERS_LOCAL``).
+FACT_WORKERS_PER_COPY = 64
 
 
 @dataclass
@@ -127,9 +143,10 @@ def require_contact(cfg: BuildConfig, what: str) -> None:
                          "DRA_CONTACT in .env or web.contact in the config")
 
 
-# The settings the command line sets (``--fact-model``, ``--judge-model``),
-# never the YAML.
-FLAG_KEYS = {("facts", "model"): "--fact-model", ("gold_passages", "model"): "--judge-model"}
+# The settings the command line sets (``--fact-model``, ``--fact-backend``,
+# ``--judge-model``), never the YAML.
+FLAG_KEYS = {("facts", "model"): "--fact-model", ("facts", "backend"): "--fact-backend",
+             ("gold_passages", "model"): "--judge-model"}
 
 
 def load_config(path: Optional[str]) -> BuildConfig:

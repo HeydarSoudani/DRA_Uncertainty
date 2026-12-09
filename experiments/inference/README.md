@@ -52,7 +52,7 @@ python experiments/inference/dra_inference.py \
 | `--agent-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
 | `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |
 | `--uq-method` | the uncertainty methods of the uq stage, comma-separated, run in order (default `belief_model`); see [Uncertainty quantification methods](#uncertainty-quantification-methods) |
-| `--uq-model` | the LLM of the methods that call one, one of `UQ_MODEL_ROUTES` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b` (default), the trained belief models; see [uq model backends](#uq-model-backends-vllm-and-api) |
+| `--uq-model` | the LLM of the methods that call one, one of `UQ_MODEL_ROUTES` (`src/utils/models.py`): `qwen3.5_4b`, `qwen3.5_9b`, `qwen3.6_27b`, `qwen3.8_27b` (default), the trained belief models; see [uq model backends](#uq-model-backends-vllm-and-api) |
 | `--belief-source` | `gold` or `silver` beliefs of the belief model (trqa_test and the training datasets) |
 | `--agent-backend` | `vllm` (default) or `api`: where `oss_20b`, `oss_120b` and `glm` run, the local vLLM server or OpenRouter (`OPENROUTER_API_KEY`); see [Agent backends](#agent-backends-vllm-and-api). Part of the run folder's name (`{agent}_{backend}_{model}`): the uq and eval stages of an API run need `--agent-backend api` too. `api` on an agent without an OpenRouter route stops; other agents run where they run |
 | `--limit N` | each stage runs at most N queries |
@@ -285,7 +285,7 @@ ran with the same settings; the uq and eval stages are refused when the `dataset
 relevance threshold) differ. The corpus path is recorded but not compared (a data root may move); a change is printed.
 
 One generation, many uq runs: a run is one method, with its LLM on its backend for a method calling one
-(`{method}/{model}_{backend}`, e.g. `belief_model/qwen3.6_27b_api`; `{method}` otherwise, e.g. `verbalized_confidence`;
+(`{method}/{model}_{backend}`, e.g. `belief_model/qwen3.8_27b_api`; `{method}` otherwise, e.g. `verbalized_confidence`;
 the runs made before 2026-12-05 as `{method}/{model}`, all on the API, were renamed `{method}/{model}_api`). Each run has its own folder
 `uq/{run}/` and its own entry in the `uq_methods` section of `run_config.json`, so running the uq stage with another
 method, `--uq-model` or backend adds that run and keeps the others. A uq stage whose settings for a run (e.g. the belief source and cap)
@@ -327,7 +327,8 @@ stage prints each method's route and why. The inference config's hidden `uq_back
 
 | `--uq-model` | `vllm` (local) | `api` (OpenRouter) | precision |
 |---|---|---|---|
-| `qwen3.6_27b` (default) | `Qwen/Qwen3.6-27B-FP8` | `qwen/qwen3.6-27b`, fp8 hosts only | fp8 |
+| `qwen3.8_27b` (default) | `Qwen/Qwen3.8-27B-FP8` | `qwen/qwen3.8-27b`, fp8 hosts only | fp8 |
+| `qwen3.6_27b` | `Qwen/Qwen3.6-27B-FP8` | `qwen/qwen3.6-27b`, fp8 hosts only | fp8 |
 | `qwen3.5_9b` | `Qwen/Qwen3.5-9B` | `qwen/qwen3.5-9b`, bf16 hosts only | bf16 |
 | `qwen3.5_4b`, `qwen3.5_4b_sft`, `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` | yes | none | bf16 |
 
@@ -336,11 +337,11 @@ client): the prompt, temperature and `max_tokens` are the method's; reasoning is
 template's `enable_thinking`, on OpenRouter through `reasoning.enabled`); the vLLM server adds none of the model's
 own sampling defaults (`--generation-config vllm`), as OpenRouter adds none. What differs: on vLLM every call can read
 token logprobs (`p_true` and its step-U variants read them there); on OpenRouter only the host pinned in
-`LOGPROB_OPENROUTER_PROVIDER` returns them (qwen3.6-27b on Reka, whose precision is not stated; `p_true` is pinned to
+`LOGPROB_OPENROUTER_PROVIDER` returns them (Reka for both 27B models: fp8 for qwen3.8-27b, unstated for qwen3.6-27b; `p_true` is pinned to
 it, every other call to the precision pin `BELIEF_OPENROUTER_PROVIDER`). A method's settings record the backend
 (`uq_backend`) and, on vLLM, the server (`uq_server`: vLLM version, context length, server arguments); another server
 runs the method again; a server this run did not start is recorded as `{"reused": true}` (one already on the port,
-`DRA_REUSE_VLLM=1`) or `{"external": true}` (`$UQ_VLLM_API_BASE`), its settings unknown. The context window on vLLM is the server's `max_model_len` (registry): 262144 tokens for Qwen3.6-27B, 131072 for Qwen3.5-9B, 65536 for the 4B models; a longer prompt is saved
+`DRA_REUSE_VLLM=1`) or `{"external": true}` (`$UQ_VLLM_API_BASE`), its settings unknown. The context window on vLLM is the server's `max_model_len` (registry): 262144 tokens for Qwen3.8-27B and Qwen3.6-27B, 131072 for Qwen3.5-9B, 65536 for the 4B models; a longer prompt is saved
 with a context-window error and no score, as on OpenRouter.
 
 Order and GPUs (`run_uq` in `src/pipeline/uq_stage.py`, `plan_uq_gpus` in `src/pipeline/resources.py`). The stage
@@ -360,7 +361,7 @@ on a model with `vllm` only they run under a server of their own:
 `scripts/run_dra_inference.sh` asks SLURM for this when it submits itself (`UQ_METHOD`, `UQ_MODEL`, `GPUS`). Weights
 come from `$DRA_MODELS_DIR/<org>--<model>/` when pre-staged there, else from the Hugging Face cache.
 `$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server, and the script requests
-no GPU for it. A base uq model's belief bank key is its `--uq-model` name (e.g. `qwen3.6_27b`), the same on `vllm`
+no GPU for it. A base uq model's belief bank key is its `--uq-model` name (e.g. `qwen3.8_27b`), the same on `vllm`
 and `api`, so both backends read the same beliefs; a trained belief model's names the checkpoint its server loads
 (`{model}@{path}`), so a bank is read without the server.
 
@@ -398,7 +399,7 @@ The backbone is chosen by `--uq-model`, on `vllm` (see [uq model backends](#uq-m
 the models differ in size only (same prompts, temperature, token caps, passage cut, reasoning off), for the model size
 study. The OpenRouter models are pinned to the hosts of one precision (`BELIEF_OPENROUTER_PROVIDER` in
 `src/utils/models.py`, OpenRouter's `provider.quantizations`), so every call of a model runs the same weights;
-qwen3.6-27b has no bf16 host, so its local weights are FP8 too. The pin is recorded in the run's `uq_methods` entry
+qwen3.6-27b has no bf16 host, so its local weights are FP8 too; qwen3.8-27b is pinned to its fp8 hosts, as its local FP8 weights. The pin is recorded in the run's `uq_methods` entry
 (`openrouter_provider`); a changed pin makes that run's beliefs again. The uq stage sends 64 queries at once per copy of
 the local server (16 on OpenRouter; each query's calls run one after another), and belief init runs as many queries
 at once. Each model and backend writes its own `uq/belief_model/{model}_{backend}/` folder.
@@ -499,7 +500,7 @@ Rules of a bank line:
 
 - It is used only when the query id and text, `belief_model`, the query shape, `max_beliefs` and a hash of the
   init prompt all match, so a changed prompt or cap extracts again. A base uq model is keyed by its `--uq-model`
-  name (`qwen3.6_27b`), one key for its `vllm` and `api` routes; a trained belief model with the checkpoint its
+  name (`qwen3.8_27b`), one key for its `vllm` and `api` routes; a trained belief model with the checkpoint its
   server loaded (`{model}@{path}`), so two checkpoints served under one name do not share beliefs.
 - A truncated reply is asked once more and fails when truncated again. A failed extraction is never added, so every
   belief list a run uses is banked.
@@ -660,7 +661,7 @@ kept, the `metrics.md` header gives its schema, and the next uq stage runs it ag
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
 the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
 group) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
-`metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.6_27b_api`; "-" on the generation's rows), with their per-query
+`metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.8_27b_api`; "-" on the generation's rows), with their per-query
 columns of `per_query.csv` prefixed `{run}/` and their section (update issues) titled `({run})`.
 
 | Group | Measures | Datasets |
@@ -718,11 +719,11 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
 The terminal log prints one block: one line per group of the generation, then per uq run its lines:
 
 ```
-EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.6_27b_api, verbalized_confidence  (n=200; scored now: generation, belief_model/qwen3.6_27b_api, verbalized_confidence)
+EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.8_27b_api, verbalized_confidence  (n=200; scored now: generation, belief_model/qwen3.8_27b_api, verbalized_confidence)
 retrieval    Recall@N 0.232 | Precision@N 0.063 (N 60.9)
 generation   accuracy 0.185 (37/200)
 trajectory   searches 26.6 | agent tok 551912 | forced 0
-[belief_model/qwen3.6_27b_api]
+[belief_model/qwen3.8_27b_api]
 uncertainty  Belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | Belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
 cost         tokens 101751 | calls 24.0 (n 100)
 belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009

@@ -264,6 +264,12 @@ _SPECS: Tuple[ServerSpec, ...] = (
     # verb_1s), mostly failed ones (2026-12-07).
     _uq_model("Qwen/Qwen3.6-27B-FP8", "uq model Qwen3.6-27B-FP8", max_model_len=262144, max_num_seqs=64,
               model_gb=30.0, allowed_tp=(1, 2, 4)),
+    # The default uq model: Qwen3.6-27B's architecture (hybrid Gated DeltaNet,
+    # 24 heads / 4 kv heads, native context 262144), so its settings; FP8 as
+    # its pinned OpenRouter hosts.  Natively multimodal: text only
+    # (--language-model-only).
+    _uq_model("Qwen/Qwen3.8-27B-FP8", "uq model Qwen3.8-27B-FP8", max_model_len=262144, max_num_seqs=64,
+              model_gb=30.0, allowed_tp=(1, 2, 4)),
 )
 
 

@@ -42,8 +42,8 @@ logger = logging.getLogger(__name__)
 #: The sampling filters of every uq call on both backends: none (top_p 1,
 #: top_k 0 = off on vLLM and OpenRouter), as the local server applies with
 #: ``--generation-config vllm``.  Sent explicitly: an OpenRouter host may
-#: otherwise apply the model's generation_config.json (Qwen3.6: top_p 0.95,
-#: top_k 20) to a call with a temperature above 0.
+#: otherwise apply the model's generation_config.json (Qwen3.6 and Qwen3.8:
+#: top_p 0.95, top_k 20) to a call with a temperature above 0.
 SAMPLING: Dict[str, Any] = {"top_p": 1.0, "top_k": 0}
 #: The chat template switch of every uq call: the model's reasoning off.
 CHAT_TEMPLATE_KWARGS: Dict[str, Any] = {"enable_thinking": False}

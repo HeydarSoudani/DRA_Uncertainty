@@ -95,7 +95,7 @@ A `GroupResult` carries:
 - `sections`: extra titled tables, such as the belief issue table.
 - `raw`: output that a later evaluator reads.
 
-The runner tags a uq run's rows with the run (`verbalized_confidence`, `belief_model/qwen3.6_27b`), prefixes its per-query columns
+The runner tags a uq run's rows with the run (`verbalized_confidence`, `belief_model/qwen3.8_27b_vllm`), prefixes its per-query columns
 with `{run}/`, and adds ` ({run})` to its section titles. A uq evaluator reads the run's method
 (`ctx.method`, a `uncertainty_quantification.UQMethod` class): the uncertainty group scores the fields the method
 declares (`scores`, `report_field`) and the cost group its `tokens` meta key (`UQOutput`), so a new method needs

@@ -27,7 +27,7 @@ AGENT_BACKEND=${AGENT_BACKEND:-vllm}  # vllm | api: the backend the generate run
 STAGE=${STAGE:-uq}                 # uq | eval
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence,belief_model}  # uq stage: methods, comma-separated (src/uncertainty_quantification UQ_METHODS)
 WORKERS_FLAG=(${WORKERS:+--workers "$WORKERS"})  # uq stage: queries at once per method are automatic (16 on OpenRouter); WORKERS=N overrides
-UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}  # uq stage: qwen3.6_27b | qwen3.5_9b on OpenRouter (uq_backend api); methods on local vLLM (belief_model, crg; qwen3.5_4b and the trained belief models): scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}_api/, the others are kept
+UQ_MODEL=${UQ_MODEL:-qwen3.8_27b}  # uq stage: qwen3.8_27b | qwen3.6_27b | qwen3.5_9b on OpenRouter (uq_backend api); methods on local vLLM (belief_model, crg; qwen3.5_4b and the trained belief models): scripts/run_dra_inference.sh. Each run has its own folder uq/{method}/{model}_api/, the others are kept
 LIMIT=${LIMIT:-199}                # uq stage only: trajectories left without a file per method (not a total); empty = all
 
 COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEVER"

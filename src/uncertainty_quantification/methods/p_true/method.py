@@ -51,8 +51,9 @@ Where it departs from DoG, and why:
   On OpenRouter (``api``) its hosts differ from the others': the fp8 hosts
   the belief model and the other baselines are pinned to return no
   logprobs, so P(True) is pinned to the host that returns the model's raw
-  distribution (``utils.models.LOGPROB_OPENROUTER_PROVIDER``: qwen3.6-27b
-  -> Reka, no fallback; Reka does not state its precision).  An OpenRouter
+  distribution (``utils.models.LOGPROB_OPENROUTER_PROVIDER``: qwen3.8-27b
+  -> Reka, fp8, no fallback; qwen3.6-27b -> Reka, which does not state its
+  precision there).  An OpenRouter
   LLM without such a pin cannot run the method.
 * The model's own reasoning is off (``enable_thinking`` false) and decoding
   greedy (temperature 0), as for every belief model call

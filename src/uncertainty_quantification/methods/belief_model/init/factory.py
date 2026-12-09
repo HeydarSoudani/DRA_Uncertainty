@@ -69,7 +69,7 @@ def belief_llm(model: str):
 def bank_model_id(model: str) -> str:
     """The name of *model* (a full uq model id) in the bank key.  A base uq
     model is named by its ``--uq-model`` name (``utils.models.
-    UQ_MODEL_ROUTES``, e.g. ``qwen3.6_27b``) on both routes, so its runs
+    UQ_MODEL_ROUTES``, e.g. ``qwen3.8_27b``) on both routes, so its runs
     on ``vllm`` and ``api`` read the same banked beliefs.  A trained belief
     model is named with the checkpoint its server loads (``{model}@{path}``:
     the ``root`` of vLLM's ``/models`` for a server the uq stage starts,

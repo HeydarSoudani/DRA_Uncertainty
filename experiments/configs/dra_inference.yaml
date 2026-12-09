@@ -8,7 +8,7 @@
 #   --stage
 #   generation: --dataset  --subset  --agent-model  --agent-backend  --retriever
 #   uq:         --uq-method  (comma-separated, e.g. verbalized_confidence,belief_model; src/uncertainty_quantification UQ_METHODS)
-#               --uq-model  (qwen3.6_27b | qwen3.5_9b: vllm or api; qwen3.5_4b and the trained belief models
+#               --uq-model  (qwen3.8_27b, the default | qwen3.6_27b | qwen3.5_9b: vllm or api; qwen3.5_4b and the trained belief models
 #                            qwen3.5_4b_sft | qwen3.5_4b_rl | qwen3.5_4b_rl_own_init: vllm only;
 #                            src/utils/models.py UQ_MODEL_ROUTES)
 #               --belief-source   (default below)

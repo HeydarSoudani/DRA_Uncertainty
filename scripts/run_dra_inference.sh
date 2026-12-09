@@ -50,7 +50,7 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     # $UQ_VLLM_API_BASE) for a method on vllm, else 1 GPU for what a method loads itself, else none.
     METHODS=",${UQ_METHOD:-verbalized_confidence},"
     LLM_METHODS='belief_model|crg|p_true|verb_1s|hedging|dog|sufficient_context|self_consistency|reasoning_consistency|rrr_consistency|r2c'
-    MODEL=${UQ_MODEL:-qwen3.6_27b}
+    MODEL=${UQ_MODEL:-qwen3.8_27b}
     ON_VLLM=0
     if [[ "$METHODS" =~ ,($LLM_METHODS), ]]; then
         if [[ "$UQ_BE" == vllm || ( "$UQ_BE" == auto && ( "$METHODS" =~ ,(belief_model|crg), || "$MODEL" == qwen3.5_4b* \
@@ -94,6 +94,7 @@ STAGE=${STAGE:-all}                # generate | uq | eval | all (= generate, the
 LIMIT=${LIMIT:-200}                 # generate stage only: new queries to generate (200 of 1258 done -> 400)
 # Uncertainty methods of the uq stage (comma-separated; each run has its own folder uq/{method}[/{model}]/,
 # the others are kept) and the LLM of those that call one:
+#   qwen3.8_27b  vllm: Qwen/Qwen3.8-27B-FP8; api: OpenRouter (fp8 hosts); the default
 #   qwen3.6_27b  vllm: Qwen/Qwen3.6-27B-FP8; api: OpenRouter (fp8 hosts)
 #   qwen3.5_9b   vllm: Qwen/Qwen3.5-9B; api: OpenRouter (bf16 hosts)
 #   qwen3.5_4b   vllm only (and the trained belief models qwen3.5_4b_sft / _rl / _rl_own_init)
@@ -102,7 +103,7 @@ LIMIT=${LIMIT:-200}                 # generate stage only: new queries to genera
 # LLM methods, the other one when the model has no such route; the same requests on both, runs
 # uq/{method}/{model}_{backend}/.  UQ_BACKEND=api|vllm puts every method on one backend (debugging).
 UQ_METHOD=${UQ_METHOD:-verbalized_confidence}
-UQ_MODEL=${UQ_MODEL:-qwen3.6_27b}
+UQ_MODEL=${UQ_MODEL:-qwen3.8_27b}
 UQ_BACKEND=${UQ_BACKEND:-auto}
 # Queries at once are automatic (generate: up to 32 per agent server copy, fewer with a small KV cache (glm: 16
 # per copy at TP 2), 16 on the API; uq: 64 per copy of the uq model's server, 16 on OpenRouter; a sampling method: the generate stage's

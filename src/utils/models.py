@@ -83,12 +83,14 @@ UQ_BACKEND_CHOICES = ("auto",) + UQ_BACKENDS
 
 #: Each uq model's routes, by backend.  The local weights are those of its
 #: OpenRouter hosts' precision (BELIEF_OPENROUTER_PROVIDER): qwen3.5-9b bf16;
-#: qwen3.6-27b fp8 (its hosts state no other), so Qwen3.6-27B-FP8 locally.
+#: qwen3.6-27b and qwen3.8-27b fp8 (3.6's hosts state no other; 3.8's fp8
+#: hosts are pinned), so their FP8 weights locally.
 #: Qwen3.5-4B (no OpenRouter host) and the trained belief models are local only.
 UQ_MODEL_ROUTES: Dict[str, Dict[str, str]] = {
     "qwen3.5_4b":  {"vllm": "vllm/Qwen/Qwen3.5-4B"},
     "qwen3.5_9b":  {"vllm": "vllm/Qwen/Qwen3.5-9B", "api": "openrouter/qwen/qwen3.5-9b"},
     "qwen3.6_27b": {"vllm": "vllm/Qwen/Qwen3.6-27B-FP8", "api": "openrouter/qwen/qwen3.6-27b"},
+    "qwen3.8_27b": {"vllm": "vllm/Qwen/Qwen3.8-27B-FP8", "api": "openrouter/qwen/qwen3.8-27b"},
     **{name: {"vllm": f"vllm/{trained_belief_checkpoint(*run)}"} for name, run in TRAINED_BELIEF_RUNS.items()},
 }
 _remote_students = [s for s in STUDENT_BELIEF_MODELS if "vllm" not in UQ_MODEL_ROUTES[s]]
@@ -152,7 +154,7 @@ def uq_local_route(model: str) -> Optional[str]:
 
 def uq_model_label(name: str, backend: str) -> str:
     """The name of the uq model *name* on *backend* in a run: its folder
-    under ``uq/{method}/`` and its ``uq_methods`` key (``qwen3.6_27b_api``)."""
+    under ``uq/{method}/`` and its ``uq_methods`` key (``qwen3.8_27b_api``)."""
     return f"{name}_{backend}"
 
 
@@ -169,17 +171,20 @@ def student_weights(student: str) -> str:
     return UQ_MODEL_ROUTES[student]["vllm"].removeprefix("vllm/")
 
 
-DEFAULT_BELIEF_MODEL = "qwen3.6_27b"
+DEFAULT_BELIEF_MODEL = "qwen3.8_27b"
 
 # OpenRouter routing of a belief model's calls (OpenRouter's ``provider``
 # request field), by LLM id: only hosts that serve the weights at this
 # precision, so every call of a model runs the same weights.  qwen3.5-9b:
 # bf16, as the local qwen3.5_4b (its fp8 and fp4 hosts left out); qwen3.6-27b:
-# fp8, the only precision its hosts state (2026-11-18).  Recorded in the run's
-# uq_methods entry; a changed pin makes that run's files again.
+# fp8, the only precision its hosts state (2026-11-18); qwen3.8-27b: fp8, as
+# its local weights (its fp4, fp16 and unstated hosts left out, 2026-12-09).
+# Recorded in the run's uq_methods entry; a changed pin makes that run's files
+# again.
 BELIEF_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
     "openrouter/qwen/qwen3.5-9b":  {"quantizations": ["bf16"]},
     "openrouter/qwen/qwen3.6-27b": {"quantizations": ["fp8"]},
+    "openrouter/qwen/qwen3.8-27b": {"quantizations": ["fp8"]},
 }
 
 
@@ -188,12 +193,16 @@ BELIEF_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
 # of qwen3.6-27b's hosts only Alibaba and Reka do (2026-12-03), and only
 # Reka's are its raw distribution (the same on every call and at any
 # temperature; Alibaba's change between identical calls and with the
-# temperature).  Reka does not state its precision.  require_parameters
+# temperature).  Reka does not state its precision.  qwen3.8-27b: Reka too
+# (fp8); of its fp8 hosts Reka, Parasail, PrimeIntellect, AkashML and
+# CoreWeave all returned raw logprobs (2026-12-09), each host its own
+# numbers, so one host only.  require_parameters
 # refuses a host that ignores logprobs; no fallback, so an unavailable host
 # fails instead of rerouting.  Recorded in the run's uq_methods entry; a
 # changed pin makes that run's files again.
 LOGPROB_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
     "openrouter/qwen/qwen3.6-27b": {"order": ["Reka"], "allow_fallbacks": False, "require_parameters": True},
+    "openrouter/qwen/qwen3.8-27b": {"order": ["Reka"], "allow_fallbacks": False, "require_parameters": True},
 }
 
 

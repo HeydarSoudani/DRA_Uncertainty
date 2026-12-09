@@ -6,7 +6,8 @@ data_raw/training_datasets_raw/{dataset}, again when the code that makes them
 changes), filtered with no LLM call into
 data_raw/training_datasets_raw/{dataset}/prepared.jsonl.  data_relevance: the gold
 annotation, qrels and split of the prepared questions, with the LLM calls
-(the fact writer and the judge: ``--fact-model``, ``--judge-model``);
+(the fact writer and the judge: ``--fact-model`` on ``--fact-backend``,
+``--judge-model``);
 incremental: ``limit`` processes the next N prepared questions not
 processed yet (0: none, the dataset files are rewritten; None: all of
 them).  The settings are the ``data`` section of the training config.  One
@@ -54,9 +55,10 @@ def prepare_dataset(cfg: TrainingConfig, dataset: str) -> None:
 
 
 def relevance_dataset(cfg: TrainingConfig, dataset: str, limit: Optional[int], judge_model: str,
-                      fact_model: str) -> None:
-    """*judge_model*, *fact_model*: the judge of the gold passages and the
-    fact writer (``--judge-model``, ``--fact-model``)."""
+                      fact_model: str, fact_backend: str) -> None:
+    """*judge_model*, *fact_model*, *fact_backend*: the judge of the gold
+    passages, the fact writer (a uq model name) and where it runs
+    (``--judge-model``, ``--fact-model``, ``--fact-backend``)."""
     from indexing_corpus_dataset.training_datasets import build_relevance
 
     # LiteLLM and its HTTP client log every call of the writer and the judge at INFO.
@@ -68,4 +70,5 @@ def relevance_dataset(cfg: TrainingConfig, dataset: str, limit: Optional[int], j
     build = cfg.build_config()
     build.gold_passages.model = judge_model
     build.facts.model = fact_model
+    build.facts.backend = fact_backend
     build_relevance(build, paths, limit)

@@ -36,20 +36,28 @@ LLM only maps each fact to the gold pages likely to state it (from the
 pages' titles; a web page without a fetched title by its site and the
 words of its address, ``url_words``).
 
-Memory (frames, webshaper): ``facts.jsonl`` gets one row per question whose
+The fact LLM (``facts.model``, ``--fact-model``) is a uq model name
+(``utils.models.UQ_MODEL_ROUTES``) on ``facts.backend`` (``--fact-backend``):
+vllm, a server on the job's GPUs started for the facts to write only and
+stopped before the judge (``llm.local_server``), or api (OpenRouter, the
+hosts of its precision pin); the same requests on both (``JsonWriter``).
+
+Memory (frames, webshaper, openresearcher): ``facts.jsonl`` gets one row per question whose
 facts are final (``{"id", "structure", "facts", "ok", "errors", "model",
-"prompt"}``), appended as the LLM finishes them.  A run reuses them for a
+"route", "prompt"}``; ``route``: ``fact_route``), appended as the LLM finishes them.  A run reuses them for a
 question whose user prompt is unchanged (``structure``: its hash, so the
 question, the answer, the pages with their titles and, for webshaper, the
 facts written by code); ``ok`` false
 is final (the question is dropped), an API error is not saved (asked
 again next run).  A reply that is not a JSON object is saved as
-``{"id", "structure", "failed": true, "error", "model", "prompt"}``; after
+``{"id", "structure", "failed": true, "error", "model", "route", "prompt"}``; after
 ``MAX_REPLY_FAILURES`` of them (one per run) the facts fail for good.  An
-LLM (``facts.model``, ``--fact-model``) or prompts other than those of the
-memory are refused (``check_fact_writer``).
+LLM (``facts.model``) or prompts other than those of the memory are
+refused (``check_fact_writer``); its backend may differ (the same weights
+and requests: the belief bank's rule, one key per base model).
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -63,8 +71,8 @@ from urllib.parse import unquote, urlsplit
 
 from utils.io import drop_partial_line, iter_jsonl
 
-from ..config import DatasetPaths, FactsConfig
-from ..llm import MAX_REPLY_FAILURES, JsonWriter, ReplyError, require_api_key
+from ..config import FACT_WORKERS_PER_COPY, DatasetPaths, FactsConfig
+from ..llm import MAX_REPLY_FAILURES, JsonWriter, ReplyError, local_server, require_api_key
 from ..pipeline.checks import norm_spaces
 from ..pipeline.progress import CallBar
 
@@ -223,6 +231,26 @@ def _given_up() -> dict:
     return {"facts": [], "ok": False, "errors": [f"writer: {MAX_REPLY_FAILURES} replies were not a JSON object"]}
 
 
+def fact_llm(gc: FactsConfig) -> str:
+    """The full id of the fact LLM (``facts.model`` on ``facts.backend``,
+    ``utils.models.resolve_uq_model``); stops on a model without that
+    route."""
+    from utils.models import resolve_uq_model
+    try:
+        return resolve_uq_model(gc.model, gc.backend)
+    except ValueError as e:
+        raise SystemExit(f"--fact-model {gc.model} --fact-backend {gc.backend}: {e}")
+
+
+def fact_route(gc: FactsConfig) -> Dict[str, Any]:
+    """Where the fact LLM runs, recorded with each fact row and in
+    ``stats.json``: its backend, full id and OpenRouter host pin (None on
+    the local server)."""
+    from uncertainty_quantification.shared.uq_llm import precision_pin
+    llm = fact_llm(gc)
+    return {"backend": gc.backend, "llm": llm, "provider": precision_pin(llm)}
+
+
 def check_fact_writer(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec) -> None:
     """Refuse another writer or other prompts than the facts in the memory."""
     used = {(r["model"], r["prompt"]) for r in _memory_rows(paths)}
@@ -231,7 +259,8 @@ def check_fact_writer(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec) -> N
     if other:
         raise SystemExit(f"{paths.facts} holds facts of other writers or prompts ((model, prompt hash): {other}; "
                          f"this run: {current}). Pass that --fact-model and restore the "
-                         f"prompts, or remove {paths.facts} (and {paths.judgments}) to write every fact again")
+                         f"prompts, or remove {paths.facts} to write every fact again (the judgments, "
+                         f"{paths.judgments}, are kept per fact text and passage)")
 
 
 def fill_facts(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec,
@@ -240,7 +269,9 @@ def fill_facts(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec,
     question id -> ``{"facts", "ok", "errors"}``, those of the
     memory for an unchanged input, the writer's for the others (added to the
     memory once final); None for a writer error (asked again next run).
-    *writer*: a ``JsonWriter`` (None: one for ``facts.model``, ``--fact-model``)."""
+    *writer*: a ``JsonWriter`` (None: one for ``facts.model`` on
+    ``facts.backend``, :func:`fact_llm`; on vllm its server runs for these
+    calls only, ``FACT_WORKERS_PER_COPY`` calls at once per copy)."""
     memory, failures = _read_memory(paths)
     out: Dict[str, Optional[dict]] = {}
     ask = []
@@ -254,11 +285,31 @@ def fill_facts(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec,
         else:
             ask.append((record, pages))
     print(f"[facts] {len(todo)} questions: {len(todo) - len(ask)} with final facts, "
-          f"{len(ask)} to write with {gc.model}")
+          f"{len(ask)} to write")
     if not ask:
         return out
-    require_api_key(gc.model, f"the facts of {len(ask)} questions", "--fact-model")
-    writer = writer or JsonWriter(gc.model, gc.max_tokens)
+    route = fact_route(gc)
+    with contextlib.ExitStack() as stack:
+        workers = gc.workers
+        if writer is None:
+            what = f"the facts of {len(ask)} questions"
+            require_api_key(route["llm"], what, "--fact-backend")
+            copies = stack.enter_context(local_server(route["llm"], what, "--fact-backend"))
+            if copies:
+                workers = FACT_WORKERS_PER_COPY * copies
+            writer = JsonWriter(route["llm"], gc.max_tokens)
+        _write_all(gc, paths, spec, ask, writer, route, workers, failures, out)
+    return out
+
+
+def _write_all(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec, ask: List[Tuple[dict, List[dict]]],
+               writer: Any, route: Dict[str, Any], workers: int, failures: Counter,
+               out: Dict[str, Optional[dict]]) -> None:
+    """Write the facts of the questions of *ask* with *writer* (*workers*
+    calls at once), each final one appended to the memory with *route*, into
+    *out*."""
+    print(f"[facts] {len(ask)} questions with {gc.model} on {route['backend']} ({route['llm']}), "
+          f"{workers} calls at once")
 
     def one(record: dict, pages: List[dict]) -> Tuple[dict, List[dict], Optional[dict], Optional[str]]:
         """The question, its pages, its facts (None: failed) and the
@@ -270,7 +321,7 @@ def fill_facts(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec,
             return record, pages, None, str(e)[:300] if isinstance(e, ReplyError) else None
 
     paths.facts.parent.mkdir(parents=True, exist_ok=True)
-    pool = ThreadPoolExecutor(max_workers=max(1, gc.workers))
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
     try:
         with open(paths.facts, "a", encoding="utf-8") as fh, \
                 CallBar(len(ask), "[facts]", getattr(writer, "token_meter", None), unit="question") as bar:
@@ -282,17 +333,17 @@ def fill_facts(gc: FactsConfig, paths: DatasetPaths, spec: FactSpec,
                 structure = _structure(spec, record, pages)
                 if reply_error is not None:
                     fh.write(json.dumps({"id": record["id"], "structure": structure, "failed": True,
-                                         "error": reply_error, "model": gc.model, "prompt": spec.prompt_hash()},
+                                         "error": reply_error, "model": gc.model, "route": route,
+                                         "prompt": spec.prompt_hash()},
                                         ensure_ascii=False) + "\n")
                     fh.flush()
                     if failures[(str(record["id"]), structure)] + 1 >= MAX_REPLY_FAILURES:
                         out[record["id"]] = _given_up()
                 elif result is not None:
                     row = {"id": record["id"], "structure": structure, **result,
-                           "model": gc.model, "prompt": spec.prompt_hash()}
+                           "model": gc.model, "route": route, "prompt": spec.prompt_hash()}
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
                     fh.flush()
                     out[record["id"]] = row
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    return out

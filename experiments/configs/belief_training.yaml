@@ -25,7 +25,7 @@ shared:
   agent_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
   retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
-  belief_teacher: qwen3.6_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
+  belief_teacher: qwen3.8_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
   teacher_backend: vllm               # vllm | api: where the teacher runs (dra_inference's hidden uq_backend; vllm, the default: its server on the job's GPUs, as the student's; api: OpenRouter); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl
   belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
   inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
@@ -46,7 +46,8 @@ shared:
 # (queries/{dataset}.jsonl, qrels/{dataset}.txt) of the repo.  data_prepare uses `web` only
 # (webshaper: the fetches; openresearcher: min_words, write_corpus); data_relevance uses `split`, `facts`, `gold_passages`.  The models of
 # the fact writer and the judge are the flags --fact-model and --judge-model
-# (defaults: openrouter/qwen/qwen3.6-27b, openrouter/openai/gpt-4o-mini), not keys here.
+# (defaults: qwen3.8_27b, a --uq-model of dra_inference, and openrouter/openai/gpt-4o-mini), and
+# where the fact writer runs the flag --fact-backend (vllm, the default, or api), not keys here.
 # No beliefs in the build: it finds the gold passages of each question; the belief
 # model makes its gold beliefs when it first needs them (stage teacher).
 data:
@@ -65,11 +66,15 @@ data:
   # each fact (its facts are the formalization's triples, written by code);
   # openresearcher: the facts the question and the answer state, each with the gold
   # pages likely to state it.
-  # Earlier replies are kept (facts.jsonl of the dataset); new calls need
-  # OPENROUTER_API_KEY.  The model (and the prompts) must stay those of the kept
-  # ones; to change them, remove that file.
+  # The model is called as the uq methods call it (reasoning off, the same sampling) on
+  # --fact-backend: vllm (default), a server on the job's GPUs started only when there
+  # are facts to write and stopped before the judge (one H100 for qwen3.8_27b), or api
+  # (OpenRouter, its fp8 hosts; OPENROUTER_API_KEY).
+  # Earlier replies are kept (facts.jsonl of the dataset, each row with its route).
+  # The model (and the prompts) must stay those of the kept ones, the backend may
+  # change; to change them, remove that file (the judge's labels are kept per fact text).
   facts:
-    workers: 8                        # concurrent LLM calls
+    workers: 8                        # concurrent LLM calls on api (vllm: 64 per server copy)
     max_tokens: 4096
 
   # Judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; --judge-model): one

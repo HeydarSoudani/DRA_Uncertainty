@@ -2,7 +2,8 @@
 a client that answers with a JSON object (``JsonWriter``: the fact LLM,
 ``gold_passages/facts.py``; the gold belief writer,
 ``uncertainty_quantification/methods/belief_model/init/fact_gold.py``), the cap on replies
-without a usable answer, the request timeout and the API key check.
+without a usable answer, the request timeout, the API key check and the
+local vLLM server of a ``vllm/`` fact LLM (``local_server``).
 
 The judge of the gold passages (``gold_passages/judge.py``) answers with a
 label, not a JSON object; it shares ``MAX_REPLY_FAILURES``,
@@ -10,7 +11,8 @@ label, not a JSON object; it shares ``MAX_REPLY_FAILURES``,
 """
 
 import os
-from typing import Any, Dict
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator
 
 from utils.json_parse import parse_json_object
 
@@ -20,7 +22,8 @@ from utils.json_parse import parse_json_object
 MAX_REPLY_FAILURES = 2
 # Seconds a call may take before it fails (an API error: retried by the
 # client, else asked again next run); the API default (100 minutes) lets one
-# stalled call hold a whole stage.
+# stalled call hold a whole stage.  On OpenRouter only: a call on the local
+# vLLM server has the uq calls' timeout (``uq_llm.request_timeout``).
 REQUEST_TIMEOUT = 60.0
 
 
@@ -33,14 +36,23 @@ class JsonWriter:
     """An LLM whose reply is a JSON object (native reasoning off)."""
 
     def __init__(self, model: str, max_tokens: int, llm: Any = None) -> None:
-        """*llm*: a client with ``complete(messages, **kwargs) -> str`` for
-        *model* (None: an API client, reasoning off)."""
+        """*model*: a full uq model id (``vllm/...`` on the local server,
+        ``openrouter/...``).  *llm*: a client with ``complete(messages,
+        **kwargs) -> str`` for *model* (None: the uq backbone's client of
+        *model*, ``uncertainty_quantification.shared.uq_llm.uq_generator``:
+        reasoning off, its sampling filters, on OpenRouter the hosts of its
+        precision pin ``utils.models.BELIEF_OPENROUTER_PROVIDER``, e.g. fp8
+        for qwen3.8-27b; the fact LLM thus runs as the uq methods' calls).
+        The timeout of a call: :data:`REQUEST_TIMEOUT` on OpenRouter, the uq
+        calls' on the local server (``uq_llm.request_timeout``)."""
+        from uncertainty_quantification.shared.uq_llm import precision_pin, request_timeout, uq_generator
+
         self.model = model
         if llm is None:
-            from reasoner_component import create_generator, disable_native_thinking
-            llm = disable_native_thinking(create_generator(model, backend="api"))
+            llm = uq_generator(model, provider=precision_pin(model))
         self._llm = llm
         self._max_tokens = max_tokens
+        self._timeout = request_timeout(llm, REQUEST_TIMEOUT)
 
     @property
     def token_meter(self):
@@ -51,7 +63,7 @@ class JsonWriter:
         """The reply as a JSON object; a reply that is none raises
         ``ReplyError``."""
         raw = self._llm.complete([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                 max_tokens=self._max_tokens, temperature=0.0, timeout=REQUEST_TIMEOUT)
+                                 max_tokens=self._max_tokens, temperature=0.0, timeout=self._timeout)
         data = parse_json_object(raw or "")
         if not isinstance(data, dict):
             raise ReplyError(f"reply is not a JSON object: {(raw or '')[:200]!r}")
@@ -64,3 +76,30 @@ def require_api_key(model: str, what: str, flag: str) -> None:
     chooses another model."""
     if model.startswith("openrouter/") and not os.environ.get("OPENROUTER_API_KEY"):
         raise SystemExit(f"{what} need {model}: set OPENROUTER_API_KEY (.env) or pass another {flag}")
+
+
+@contextmanager
+def local_server(model: str, what: str, flag: str) -> Iterator[int]:
+    """The local vLLM server of the uq model *model* (a full id) for the
+    ``with`` block when it is a ``vllm/`` model, on every GPU of the job
+    (``pipeline.resources.serve_uq_model``, stopped at the end), yielding
+    its copies; none for an OpenRouter model (yields 0) or a server at
+    ``$UQ_VLLM_API_BASE`` (yields 1, none started).  *what* needs its calls;
+    *flag* chooses the API instead (the stop message of a job without a
+    GPU)."""
+    from uncertainty_quantification.shared.uq_llm import UQ_API_BASE_ENV, external_server, is_local, local_api_base
+
+    if not is_local(model):
+        yield 0
+        return
+    if external_server():
+        print(f"[facts] {model} at ${UQ_API_BASE_ENV} ({local_api_base(model)}): no server started")
+        yield 1
+        return
+    from reasoner_component.vllm_server.process import visible_gpus
+    if not visible_gpus():
+        raise SystemExit(f"{what} need {model} on the job's GPUs: none is visible (run in a GPU job, "
+                         f"or pass {flag} api)")
+    from pipeline.resources import serve_uq_model
+    with serve_uq_model(model) as plan:
+        yield plan.dp

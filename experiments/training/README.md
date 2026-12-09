@@ -14,7 +14,7 @@ the PPO clip.
 | | |
 |---|---|
 | Student | `qwen3.5_4b`, Qwen3.5-4B (`shared.belief_student` or `--belief-student`, a local base `--uq-model` of dra_inference), one model for every call |
-| Teacher | `qwen3.6_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.teacher_backend` (YAML only: `vllm`, the default, FP8 weights on the job's GPUs as the student's, or `api`, OpenRouter); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.6_27b_vllm` |
+| Teacher | `qwen3.8_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.teacher_backend` (YAML only: `vllm`, the default, FP8 weights on the job's GPUs as the student's, or `api`, OpenRouter); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.8_27b_vllm` |
 | Calls trained | belief update and final score; belief init in the own-init RL run (and from the teacher's silver init in SFT) |
 | Prompts | the inference prompts, built by the inference belief model itself |
 | Training data | `infoseek_hard` and `frames` (multi_hop), `webshaper` (multi_clue), `trqa_wiki12_val` and `trqa_ecommerce_val` (multi_member), pooled; `trqa_ecommerce_val` needs the ecommerce corpus, added later, and is skipped (with a warning) until it is built |
@@ -44,7 +44,7 @@ and `uq_stage.eval_backend` (default `vllm`; stage evaluate). Launcher: `scripts
 | Stage | Does | Flags | Output |
 |---|---|---|---|
 | `data_prepare` | the questions of a training dataset worth its gold annotation: the source as loaded, then the checks (no LLM) | `--dataset` (required) | `data_raw/training_datasets_raw/{dataset}/` |
-| `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
+| `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model`, `--fact-backend` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val), `--agent-model`, `--limit`, `--belief-teacher` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
 | `filter` | what is trained on: SFT samples from the teacher's replies, RL episodes (CPU; the teacher's LLM calls for the gold and silver init beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--belief-teacher` | `filter/{teacher}_{backend}/` |
@@ -97,7 +97,11 @@ runs the dataset's checks and writes the questions that pass to `data_raw/traini
 `data_relevance` finds the gold passages (qrels), writes the rows and splits the prepared questions, with the LLM calls that locate
 the gold passages: the fact LLM (frames: the property of each gold page; webshaper: the gold pages of each fact;
 openresearcher: the facts of the question and the answer with their gold pages;
-`--fact-model`, default `openrouter/qwen/qwen3.6-27b`) and the
+`--fact-model`, a `--uq-model` of dra_inference, default `qwen3.8_27b`, on `--fact-backend`: `vllm` (default; its
+server on the job's GPUs, started only when there are facts to write and stopped before the judge, so the
+job needs one H100) or `api` (OpenRouter, its fp8 hosts); called as the uq backbone: reasoning off, the same
+sampling, the uq calls' timeout on vLLM; each saved fact row records its route, and a rerun may switch the
+backend but not the model) and the
 judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; `--judge-model`, default `openrouter/openai/gpt-4o-mini`).
 The TRQA datasets make no call (TRQA's qrels). The stage has no beliefs: the belief model makes its gold beliefs when it
 first needs them, as at inference (see [Stage teacher](#stage-teacher-teacher-beliefs)). A rerun of `data_prepare`
@@ -535,7 +539,7 @@ beliefs the teacher, SFT and RL run `rl` start from; silver for `{student}_rl_ow
 question is the silver extraction at inference (the choice matters on trqa_test and the training datasets only).
 `M` is a trained model (`{student}_sft`, `{student}_rl`, `{student}_rl_own_init`,
 served from its checkpoint on local vLLM: `uq_stage.eval_backend` `vllm`) or a prompted baseline (`qwen3.5_4b` on vLLM only,
-`qwen3.5_9b` and `qwen3.6_27b` on either backend). The datasets: the val splits and the test sets
+`qwen3.5_9b`, `qwen3.6_27b` and `qwen3.8_27b` on either backend). The datasets: the val splits and the test sets
 (BrowseComp-Plus, trqa_test, the report sets; multi_aspect queries are not in the training data, multi_clue ones
 come from webshaper).
 Headline: s_T AUROC and Brier against y.

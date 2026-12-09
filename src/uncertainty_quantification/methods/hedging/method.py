@@ -110,8 +110,9 @@ _PROMPTS = Path(__file__).parent / "prompts"
 JUDGE_TEMPLATE = read_prompt(_PROMPTS / "user.txt")
 
 #: Output tokens of the judge's reply: one line is asked for, but the judge
-#: writes an explanation first (150-170 tokens on qwen3.6-27b, 2026-12-01);
-#: a cut reply would lose its score line.
+#: writes an explanation first (150-170 tokens on qwen3.6-27b, 2026-12-01;
+#: the cap leaves room for a longer one on another backbone, e.g.
+#: qwen3.8-27b); a cut reply would lose its score line.
 MAX_TOKENS = 1024
 
 #: What precedes the answer in R (DoG K.3: "Final answer: " a).

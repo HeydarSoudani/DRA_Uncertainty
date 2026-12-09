@@ -8,7 +8,9 @@
               the checks in its prepared.jsonl
     data_relevance  the gold passages (qrels), rows and sft / rl / val split
               of the prepared questions (LLM calls: the fact LLM
-              --fact-model, frames, webshaper and openresearcher; the judge
+              --fact-model on --fact-backend (vllm: a server on the job's
+              GPUs, started for the facts to write), frames, webshaper and
+              openresearcher; the judge
               of the gold passages --judge-model, every dataset but the TRQA
               ones; none for the TRQA datasets): --dataset,
               --limit (the next N prepared questions; 0 = rewrite the
@@ -22,7 +24,7 @@
               backend shared.teacher_backend of the YAML --belief-source
               gold on --dataset / --subset (sft | val) for each agent, over the
               generated trajectories (uq/belief_model/{teacher}/ of each run,
-              teacher = {model}_{backend}, e.g. qwen3.6_27b_vllm);
+              teacher = {model}_{backend}, e.g. qwen3.8_27b_vllm);
               each query's belief init right before its updates (banked)
     filter    what is trained on (CPU): first the teacher's beliefs no uq run
               made (gold of the rl / val episodes, silver init of the sft / val
@@ -76,8 +78,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from belief_model_training.shared.config import RL_BELIEFS, load_config
-from utils.models import AGENT_BACKENDS
-from indexing_corpus_dataset.training_datasets.config import DEFAULT_FACT_MODEL, DEFAULT_JUDGE_MODEL
+from utils.models import AGENT_BACKENDS, UQ_BACKENDS, UQ_MODEL_ROUTES
+from indexing_corpus_dataset.training_datasets.config import (
+    DEFAULT_FACT_BACKEND, DEFAULT_FACT_MODEL, DEFAULT_JUDGE_MODEL,
+)
 
 _CONFIG_DEFAULT = str(Path(__file__).resolve().parents[1] / "configs" / "belief_training.yaml")
 
@@ -86,7 +90,7 @@ STAGES = ("data_prepare", "data_relevance", "generate", "teacher", "filter", "sf
 #: The flags each stage takes (besides --stage, --config).
 STAGE_FLAGS = {
     "data_prepare":   {"dataset"},
-    "data_relevance": {"dataset", "limit", "judge_model", "fact_model"},
+    "data_relevance": {"dataset", "limit", "judge_model", "fact_model", "fact_backend"},
     "generate": {"dataset", "subset", "retriever", "agent_model", "agent_backend", "limit", "quiet"},
     "teacher":  {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_teacher",
                  "limit", "quiet"},
@@ -155,7 +159,7 @@ def main() -> None:
         prepare_dataset(cfg, args.dataset)
     elif stage == "data_relevance":
         from belief_model_training.data.build import relevance_dataset
-        relevance_dataset(cfg, args.dataset, args.limit, args.judge_model, args.fact_model)
+        relevance_dataset(cfg, args.dataset, args.limit, args.judge_model, args.fact_model, args.fact_backend)
     elif stage == "generate":
         from belief_model_training.trajectories.run import run_trajectories
         run_trajectories(cfg, args.dataset, args.subset, agents, args.limit)
@@ -189,7 +193,8 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl, evaluate: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
     # ── Data relevance (stage data_relevance) ───────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
-    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question (default: {DEFAULT_FACT_MODEL}).")
+    parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, choices=list(UQ_MODEL_ROUTES), help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question: a --uq-model of dra_inference, called as the uq methods call it (reasoning off, the same sampling; on api its precision pin) (default: {DEFAULT_FACT_MODEL}).")
+    parser.add_argument("--fact-backend", type=str, default=DEFAULT_FACT_BACKEND, choices=list(UQ_BACKENDS), help=f"data_relevance: where the fact LLM runs: vllm (a server on the job's GPUs, started only when there are facts to write and stopped before the judge; ask for a GPU) or api (OpenRouter, OPENROUTER_API_KEY) (default: {DEFAULT_FACT_BACKEND}). The fact memory keeps one model; its rows may come from either backend.")
     # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
     parser.add_argument("--agent-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.agent_models of the YAML).")
     parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
@@ -221,6 +226,7 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset openresearcher --limit 100
+# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --fact-backend api
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
 

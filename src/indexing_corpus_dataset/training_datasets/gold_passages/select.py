@@ -80,7 +80,7 @@ from utils.io import atomic_write_text, iter_jsonl
 
 from ..annotation import facts as annotation_facts
 from ..config import BuildConfig, DatasetPaths, GoldPassagesConfig
-from .facts import FactSpec, fill_facts
+from .facts import FactSpec, fact_route, fill_facts
 from .judge import DIFFERENT, fact_key, judge_pairs, label_counts, relevant
 
 # Why a question is dropped: its facts failed for good; it has no relevant
@@ -434,5 +434,6 @@ def facts_and_gold(cfg: BuildConfig, paths: DatasetPaths, spec: FactSpec, found:
             items.append({"record": record, "chunks": record["features"]["page_chunks"], "facts": got["facts"]})
     kept, no_gold, unjudged, section = gold_and_report(cfg, paths, items, window, spread, empty,
                                                           min_verified, require_answer)
-    section = {"judge": section.pop("judge"), "fact_llm": {"model": cfg.facts.model}, **section}
+    section = {"judge": section.pop("judge"), "fact_llm": {"model": cfg.facts.model, **fact_route(cfg.facts)},
+               **section}
     return kept, dropped + no_gold, pending + unjudged, section
