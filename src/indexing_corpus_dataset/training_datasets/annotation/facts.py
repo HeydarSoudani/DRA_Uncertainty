@@ -31,8 +31,8 @@ Line (the TRQA datasets and trqa_test: a multi-member query)::
 The facts are the dataset's (``gold_passages/facts.py``): InfoSeek's
 claims, the facts of FRAMES' and WebShaper's LLM, TRQA's members.
 
-- statement (not of a member): every occurrence of the value is blanked (``blank_statement``),
-  so the statement does not state its answer; the values of other facts of
+- statement (not of a member): its value slot is blanked (``blank_statement``),
+  so the slot does not state its answer; the values of other facts of
   the question stay as names (a later hop names an earlier hop's answer).
   An InfoSeek attribute claim ("A was created in 1965 ...") has no value
   apart from the claim: its statement is the claim, its value None.
@@ -46,7 +46,6 @@ claims, the facts of FRAMES' and WebShaper's LLM, TRQA's members.
   ``gold_passages/select.fact_docs``); TRQA: the member's documents.
 """
 
-import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -65,17 +64,20 @@ MEMBER_FACT_KEYS = ("entity", "doc_ids", "value")
 
 
 def blank_statement(statement: str, value: Any) -> str:
-    """*statement* with every occurrence of *value* blanked: its bracketed
-    one (``[v]``) and every other whole-word one, case-insensitive, as
-    ``[___]``.  As is for a value None (the statement has its blank) or a
-    value equal to the whole statement (an InfoSeek attribute claim)."""
+    """*statement* with its value slot blanked: the last bracketed *value*
+    (``[v]``) as ``[___]``.  Other mentions of the value stay (an entity
+    named like its value, an InfoSeek claim that names its target before
+    the bracket): the gold belief writer reads the value next to the
+    statement and checks its beliefs for it (``fact_gold``).  As is for a
+    value None (the statement has its blank) or a value equal to the whole
+    statement (an InfoSeek attribute claim)."""
     if value is None:
         return statement
     text = str(value).strip()
     if not text or text == statement.strip():
         return statement
-    out = statement.replace(f"[{text}]", BLANK_TERM)
-    return re.sub(rf"(?<![\w\[]){re.escape(text)}(?![\w\]])", BLANK_TERM, out, flags=re.IGNORECASE)
+    head, slot, tail = statement.rpartition(f"[{text}]")
+    return f"{head}{BLANK_TERM}{tail}" if slot else statement
 
 
 def line(qid: str, facts: List[dict]) -> dict:
@@ -135,6 +137,7 @@ def stats(lines: List[dict], mismatched: List[str]) -> dict:
             "facts_without_value": sum(f["value"] is None for f in facts),
             "facts_without_docs": sum(not f["doc_ids"] for f in facts),
             "facts_without_blank": sum(BLANK_TERM not in f["statement"] for f in facts if "statement" in f),
+            "facts_with_extra_blank": sum(f["statement"].count(BLANK_TERM) > 1 for f in facts if "statement" in f),
             "docs_per_fact": round(sum(len(f["doc_ids"]) for f in facts) / n, 2) if n else None,
             "queries_docs_not_qrels": len(mismatched)}
 

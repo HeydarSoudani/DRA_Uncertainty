@@ -8,8 +8,8 @@
               the checks in its prepared.jsonl
     data_relevance  the gold passages (qrels), rows and sft / rl / val split
               of the prepared questions (LLM calls: the fact LLM
-              --fact-model on --fact-backend (vllm: a server on the job's
-              GPUs, started for the facts to write), frames, webshaper and
+              --fact-model on --fact-backend (api: OpenRouter; vllm: a
+              server on the job's GPUs, started for the facts to write), frames, webshaper and
               openresearcher; the judge
               of the gold passages --judge-model, every dataset but the TRQA
               ones; none for the TRQA datasets): --dataset,
@@ -194,7 +194,7 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     # ── Data relevance (stage data_relevance) ───────────────────────────────
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, choices=[m for m in UQ_MODEL_ROUTES if m not in TRAINED_BELIEF_RUNS], help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question: a base --uq-model of dra_inference (not a trained belief model), called as the uq methods call it (reasoning off, the same sampling; on api its precision pin) (default: {DEFAULT_FACT_MODEL}).")
-    parser.add_argument("--fact-backend", type=str, default=DEFAULT_FACT_BACKEND, choices=list(UQ_BACKENDS), help=f"data_relevance: where the fact LLM runs: vllm (a server on the job's GPUs, started only when there are facts to write and stopped before the judge; ask for a GPU) or api (OpenRouter, OPENROUTER_API_KEY) (default: {DEFAULT_FACT_BACKEND}). The fact memory keeps one model; its rows may come from either backend.")
+    parser.add_argument("--fact-backend", type=str, default=DEFAULT_FACT_BACKEND, choices=list(UQ_BACKENDS), help=f"data_relevance: where the fact LLM runs: api (OpenRouter, OPENROUTER_API_KEY) or vllm (a server on the job's GPUs, started only when there are facts to write and stopped before the judge; ask for a GPU) (default: {DEFAULT_FACT_BACKEND}). The fact memory keeps one model; its rows may come from either backend.")
     # ── Generation (stages generate, teacher, filter, rl, evaluate) ─────────
     parser.add_argument("--agent-model", type=str, default=None, help="generate, teacher, evaluate: one agent (default: every agent of shared.agent_models of the YAML).")
     parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
@@ -226,7 +226,6 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset webshaper --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --limit 100
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset openresearcher --limit 100
-# python experiments/training/train_belief_model.py --stage data_relevance --dataset frames --fact-backend api
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_ecommerce_val
 # python experiments/training/train_belief_model.py --stage data_relevance --dataset trqa_wiki12_val
 

@@ -95,24 +95,37 @@ def uq_runs(run_dir: Union[str, Path]) -> List[str]:
     return runs
 
 
-#: Decimals of a saved float, and of a :class:`Precise` one.
+#: Decimals of a saved float, and of a :class:`Precise` one of magnitude at
+#: least 1; significant digits of a smaller :class:`Precise` one.
 DECIMALS = 4
 PRECISE_DECIMALS = 6
+PRECISE_DIGITS = 7
 
 
 class Precise(float):
-    """A float saved to :data:`PRECISE_DECIMALS` decimals, not :data:`DECIMALS`
+    """A float saved with more precision than :data:`DECIMALS` decimals
     (:func:`clean_record`): a value ranked against other queries' values,
-    where 4 decimals make ties (e.g. RUPA's search confidences)."""
+    where 4 decimals make ties (e.g. RUPA's search confidences).  Saved to
+    :data:`PRECISE_DECIMALS` decimals, or, below 1 in magnitude, to
+    :data:`PRECISE_DIGITS` significant digits, so a small value keeps its
+    order (SAUP-D's confidences are ~1e-6: 6 decimals tied 49 of 169
+    queries at 0 and 1e-6, 2026-12-09)."""
+
+
+def _precise(value: float) -> float:
+    """*value* rounded as a :class:`Precise` one is saved."""
+    if abs(value) < 1:
+        return float(f"{value:.{PRECISE_DIGITS - 1}e}")
+    return round(value, PRECISE_DECIMALS)
 
 
 def clean_record(obj: Any) -> Any:
     """JSON-safe copy: numpy scalars to Python, non-finite floats to None,
-    floats rounded to :data:`DECIMALS` decimals (a :class:`Precise` one to
-    :data:`PRECISE_DECIMALS`), tuples and sets to lists."""
+    floats rounded to :data:`DECIMALS` decimals (a :class:`Precise` one as
+    :func:`_precise`), tuples and sets to lists."""
     if isinstance(obj, Precise):
         value = float(obj)
-        return round(value, PRECISE_DECIMALS) if math.isfinite(value) else None
+        return _precise(value) if math.isfinite(value) else None
     if isinstance(obj, dict):
         return {str(k): clean_record(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):

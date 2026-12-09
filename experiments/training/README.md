@@ -97,9 +97,9 @@ runs the dataset's checks and writes the questions that pass to `data_raw/traini
 `data_relevance` finds the gold passages (qrels), writes the rows and splits the prepared questions, with the LLM calls that locate
 the gold passages: the fact LLM (frames: the property of each gold page; webshaper: the gold pages of each fact;
 openresearcher: the facts of the question and the answer with their gold pages;
-`--fact-model`, a `--uq-model` of dra_inference, default `qwen3.8_27b`, on `--fact-backend`: `vllm` (default; its
-server on the job's GPUs, started only when there are facts to write and stopped before the judge, so the
-job needs one H100) or `api` (OpenRouter, its fp8 hosts); called as the uq backbone: reasoning off, the same
+`--fact-model`, a `--uq-model` of dra_inference, default `qwen3.8_27b`, on `--fact-backend`: `api` (default; OpenRouter,
+its fp8 hosts) or `vllm` (its server on the job's GPUs, started only when there are facts to write and stopped
+before the judge, so the job needs one H100); called as the uq backbone: reasoning off, the same
 sampling, the uq calls' timeout on vLLM; each saved fact row records its route, and a rerun may switch the
 backend but not the model) and the
 judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; `--judge-model`, default `openrouter/openai/gpt-4o-mini`).

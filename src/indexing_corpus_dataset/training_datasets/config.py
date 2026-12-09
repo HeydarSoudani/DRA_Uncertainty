@@ -78,9 +78,9 @@ class SplitConfig:
 #: (``uncertainty_quantification.shared.uq_llm.uq_generator``: reasoning off,
 #: the same sampling, its OpenRouter precision pin).
 DEFAULT_FACT_MODEL = "qwen3.8_27b"
-#: Where the fact LLM runs: vllm (a server on the job's GPUs, started for the
-#: facts to write only) or api (OpenRouter).
-DEFAULT_FACT_BACKEND = "vllm"
+#: Where the fact LLM runs: api (OpenRouter) or vllm (a server on the job's
+#: GPUs, started for the facts to write only).
+DEFAULT_FACT_BACKEND = "api"
 #: The judge of the gold passages: TRQA's (gpt-4o-mini, temperature 0).
 DEFAULT_JUDGE_MODEL = "openrouter/openai/gpt-4o-mini"
 

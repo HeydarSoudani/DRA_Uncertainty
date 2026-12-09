@@ -21,9 +21,11 @@
 #      and a rerun fetches the pages still pending; trqa_ecommerce_val needs the ecommerce corpus, added later:
 #      until it is built the other stages skip it with a warning)
 #   data_relevance (the judge on OpenRouter; the fact writer of frames, webshaper and openresearcher on
-#   FACT_BACKEND, vllm by default: its server on the job's GPU while the facts are written, so one H100;
-#   infoseek_hard and the TRQA datasets write no fact, or FACT_BACKEND=api: CPU):
-#     sbatch --time=12:00:00 --export=ALL,STAGE=data_relevance,DATASET=frames scripts/run_train_belief_model.sh
+#   FACT_BACKEND, api (OpenRouter) by default: CPU; FACT_BACKEND=vllm: its server on the job's GPU while the
+#   facts are written, so one H100):
+#     sbatch --partition=rome --gpus=0 --time=12:00:00 --mem=32GB \
+#       --export=ALL,STAGE=data_relevance,DATASET=frames scripts/run_train_belief_model.sh
+#     sbatch --time=12:00:00 --export=ALL,STAGE=data_relevance,DATASET=frames,FACT_BACKEND=vllm scripts/run_train_belief_model.sh
 #     sbatch --partition=rome --gpus=0 --time=12:00:00 --mem=32GB \
 #       --export=ALL,STAGE=data_relevance,DATASET=infoseek_hard,LIMIT=500 scripts/run_train_belief_model.sh
 #   generate (AGENT_BACKEND=vllm, the YAML's default: the agent's vLLM server and the retriever share the job's

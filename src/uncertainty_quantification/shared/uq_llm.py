@@ -181,10 +181,19 @@ class ContextWindowExceeded(ValueError):
     (``litellm_client.is_context_window_error``)."""
 
 
-@lru_cache(maxsize=None)
+_TOKENIZER_LOAD = threading.Lock()
+
+
 def _tokenizer(weights: str):
     """The tokenizer (with its chat template) of the local weights
-    *weights*, as the uq model's vLLM server loads them."""
+    *weights*, as the uq model's vLLM server loads them: loaded once, by
+    the first of the worker threads that asks for it (the others wait)."""
+    with _TOKENIZER_LOAD:
+        return _load_tokenizer(weights)
+
+
+@lru_cache(maxsize=None)
+def _load_tokenizer(weights: str):
     from transformers import AutoTokenizer
 
     from reasoner_component.vllm_server.process import served_weights

@@ -25,7 +25,9 @@ scores:
   documents; the mean over the step's searches that returned documents, 0
   when none did and at the answer step, which observes nothing); Dis is the
   inverse of a RoBERTa SQuAD v2 score (``distance``, texts in
-  ``trajectory``);
+  ``trajectory``).  A search query is no question, so D_o is heavy-tailed
+  (trqa_test wiki1: median ~470, up to ~1e8; D_a median ~3) and U_agent
+  of SAUP-D reaches ~1e7: the paper's distance, kept;
 * "RMS (uniform)": W_i = 1, the paper's unweighted propagation (its
   Table 3).
 
@@ -63,7 +65,7 @@ Where it departs from the paper, and why:
 Run: ``uq/saup/``.  The distance model is recorded in the run's settings:
 another one runs every query again.
 
-Its line of ``uq/saup/queries.jsonl`` (``utils.run_files.uq``), schema_version 3::
+Its line of ``uq/saup/queries.jsonl`` (``utils.run_files.uq``), schema_version 4::
 
     {"query_id": "q1",
      "meta": {"agent_steps": 7, "searches": 12, "tokens_scored": 5210, "markup_tokens": 160,
@@ -86,6 +88,9 @@ confidence 1 / (1 + U_agent), no LLM; schema 1's U was a judge LLM's
 Schema 3 (2026-12-08): the summary line and detail file of
 ``utils.run_files.uq``; ``u`` in ``step_scores``, the weights only in the
 steps.
+Schema 4 (2026-12-09): confidences and U below 1 saved to 7 significant
+digits (``utils.run_files.uq.Precise``): SAUP-D's, ~1e-6, tied at 6
+decimals.
 """
 
 from typing import Any, Callable, Dict, List, Optional
@@ -119,7 +124,7 @@ class SaupUQ(UQMethod):
     #: Its distance model: on the CPU no query of a 64-query run finished
     #: in 10 minutes (94 cores, 2026-12-07).
     needs_gpu = True
-    schema_version = 3
+    schema_version = 4
     step_scores = ("u",)
     scores = (Score("SAUP-P", "saup_p", "confidence_p", probability=False),
               Score("SAUP-D", "saup_d", "confidence_d", headline=True, probability=False),

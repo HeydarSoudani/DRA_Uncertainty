@@ -2,7 +2,7 @@
 prepared questions of a training dataset (``DatasetPaths.prepared``, stage
 data_prepare), with the LLM calls that locate the gold passages: the fact
 writer (frames, webshaper, openresearcher; ``--fact-model`` on
-``--fact-backend``, vllm: a server on the job's GPUs) and the judge
+``--fact-backend``, api: OpenRouter, or vllm: a server on the job's GPUs) and the judge
 of the gold passages (infoseek_hard, frames, webshaper, openresearcher;
 ``--judge-model``).  The TRQA datasets
 make no call (TRQA's qrels): the stage writes its rows and split only.

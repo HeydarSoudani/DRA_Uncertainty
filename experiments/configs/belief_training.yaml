@@ -47,7 +47,7 @@ shared:
 # (webshaper: the fetches; openresearcher: min_words, write_corpus); data_relevance uses `split`, `facts`, `gold_passages`.  The models of
 # the fact writer and the judge are the flags --fact-model and --judge-model
 # (defaults: qwen3.8_27b, a --uq-model of dra_inference, and openrouter/openai/gpt-4o-mini), and
-# where the fact writer runs the flag --fact-backend (vllm, the default, or api), not keys here.
+# where the fact writer runs the flag --fact-backend (api, the default, or vllm), not keys here.
 # No beliefs in the build: it finds the gold passages of each question; the belief
 # model makes its gold beliefs when it first needs them (stage teacher).
 data:
@@ -67,9 +67,9 @@ data:
   # openresearcher: the facts the question and the answer state, each with the gold
   # pages likely to state it.
   # The model is called as the uq methods call it (reasoning off, the same sampling) on
-  # --fact-backend: vllm (default), a server on the job's GPUs started only when there
-  # are facts to write and stopped before the judge (one H100 for qwen3.8_27b), or api
-  # (OpenRouter, its fp8 hosts; OPENROUTER_API_KEY).
+  # --fact-backend: api (default; OpenRouter, its fp8 hosts; OPENROUTER_API_KEY) or vllm,
+  # a server on the job's GPUs started only when there are facts to write and stopped
+  # before the judge (one H100 for qwen3.8_27b).
   # Earlier replies are kept (facts.jsonl of the dataset, each row with its route).
   # The model (and the prompts) must stay those of the kept ones, the backend may
   # change; to change them, remove that file (the judge's labels are kept per fact text).

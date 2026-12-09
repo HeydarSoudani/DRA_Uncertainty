@@ -31,7 +31,8 @@ Wikipedia gold page without a judged relevant passage gets its first one
               VALUE, ``judge.relevant``); a pair without a label leaves the
               question unfinished (next run)
     pages     the relevant passages of a gold page (``SOURCES``): its
-              judged relevant passages (``judged``); else, a Wikipedia
+              judged relevant passages (``judged``); else a page no fact
+              is judged on (openresearcher): none (``not_routed``); else, a Wikipedia
               page: its passage (one passage, ``one_chunk``) or its first
               passage (``chunk_1``), both unverified; else, a web page (``web:`` key): none,
               ``empty_web`` when its fetch shows no page text (*empty*:
@@ -95,8 +96,9 @@ ANSWER_NOT_VERIFIED = "answer_not_verified"
 # Where the relevant passages of a gold page come from: the judge; else,
 # a Wikipedia page, its one passage or its first passage; else, a web
 # page, none (a fetch without the page's text, or no judged passage).
-JUDGED, ONE_CHUNK, FIRST, EMPTY_WEB, NOT_FOUND = "judged", "one_chunk", "chunk_1", "empty_web", "not_found"
-SOURCES = (JUDGED, ONE_CHUNK, FIRST, EMPTY_WEB, NOT_FOUND)
+JUDGED, ONE_CHUNK, FIRST, EMPTY_WEB, NOT_FOUND, NOT_ROUTED = (
+    "judged", "one_chunk", "chunk_1", "empty_web", "not_found", "not_routed")
+SOURCES = (JUDGED, ONE_CHUNK, FIRST, EMPTY_WEB, NOT_FOUND, NOT_ROUTED)
 # The sources whose page gives its first passage to the facts judged on it.
 GIVEN = (ONE_CHUNK, FIRST)
 # The page keys of web pages (``corpus/pages.py``).
@@ -153,18 +155,23 @@ def window_docs(keys: List[str], chunks: Dict[str, List[str]], window: int) -> L
     return list(dict.fromkeys(out))
 
 
-def page_sources(chunks: Dict[str, List[str]], docs: Set[str], empty: AbstractSet[str] = frozenset()
-                 ) -> Dict[str, str]:
+def page_sources(chunks: Dict[str, List[str]], docs: Set[str], routed: AbstractSet[str],
+                 empty: AbstractSet[str] = frozenset()) -> Dict[str, str]:
     """The source of the relevant passages of each gold page (``SOURCES``)
-    with *docs* the judged relevant passages and *empty* the keys of the web
-    pages whose fetch holds no page text; *docs* gets the first passage of
-    each Wikipedia page without a judged relevant one."""
+    with *docs* the judged relevant passages, *routed* the pages some fact
+    is judged on and *empty* the keys of the web pages whose fetch holds no
+    page text; *docs* gets the first passage of each routed Wikipedia page
+    without a judged relevant one.  A page no fact is judged on
+    (openresearcher, no ``spread``) gets none (``not_routed``): no fact
+    explains its passage, and its title matched no fact."""
     sources = {}
     for key, ids in chunks.items():
         if not ids:
             continue
         if any(d in docs for d in ids):
             sources[key] = JUDGED
+        elif key not in routed:
+            sources[key] = NOT_ROUTED
         elif not key.startswith(WEB_KEY_PREFIX):
             sources[key] = ONE_CHUNK if len(ids) == 1 else FIRST
             docs.add(ids[0])
@@ -312,12 +319,12 @@ def judge_questions(gc: GoldPassagesConfig, paths: DatasetPaths, items: List[dic
             pending.append(record["id"])
             continue
         docs = {d for ids in judged.values() for d in ids}
-        sources = page_sources(chunks, docs, empty)
+        routed = {key for keys in item["routes"].values() for key in keys}
+        sources = page_sources(chunks, docs, routed, empty)
         if not docs:
             dropped.append({"id": record["id"], "source": record["source"],
                             "reasons": [{"status": NO_GOLD_PASSAGE, "pages": len(sources)}]})
             continue
-        routed = {key for keys in item["routes"].values() for key in keys}
         failed = pages_check(sources, routed, min_verified) or (answer_check(item["facts"], judged)
                                                                 if require_answer else None)
         if failed:

@@ -95,8 +95,9 @@ saved twice); ``search_confidences`` one per configuration of the search.  A que
 and step lines with the U fields only.
 
 Every value is saved to 4 decimals (``utils.run_files.uq.clean_record``),
-but U and the confidences, to 6 (``Precise``: RUPA ranks them unrounded, and
-4 decimals tie queries).
+but U and the confidences, more precisely (``Precise``: 6 decimals, 7
+significant digits below 1; RUPA ranks them unrounded, and 4 decimals tie
+queries).
 
 Schema 3 (2026-12-07): U_i from the agent's token logprobs, RUPA's own
 keyword check for the observation, no LLM; schema 2's U was a judge LLM's

@@ -22,9 +22,10 @@ qrels of the prepared OpenResearcher questions (stage data_prepare:
                and a page it maps no fact to is a search hit about none;
                spreading cost most of the judge calls for few relevant
                passages); a passage is relevant when the judge finds
-               the fact in it; a page without a judged relevant passage: a
-               Wikipedia page gets its first passage, a web page none
-               (``not_found``); a question left with no relevant passage is
+               the fact in it; a page no fact maps to gets no passage
+               (``not_routed``); a mapped page without a judged relevant
+               passage: a Wikipedia page gets its first passage, a web page
+               none (``not_found``); a question left with no relevant passage is
                dropped (``no_gold_passage``)
     pages      a question is dropped when no gold page has a judged
                relevant passage (``no_judged_page``) or fewer than 30% of

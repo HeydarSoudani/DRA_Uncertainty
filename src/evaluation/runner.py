@@ -34,7 +34,7 @@ from . import generation, retrieval, trajectory, uq
 from .generation import AccuracyEvaluator, ArgueReportEvaluator, NumericMatchEvaluator
 from .retrieval import SeenDocEvaluator
 from .shared.context import GENERATION, EvalContext, EvalSetup
-from .shared.files import (EVAL_DIR, GENERATION_EVAL_DIR, METRICS_FILE, PER_QUERY_FILE, read_header,
+from .shared.files import (EVAL_DIR, GENERATION_EVAL_DIR, METRICS_FILE, PER_QUERY_FILE, fmt, read_header,
                            read_metrics, read_per_query, read_sections, write_metrics, write_per_query)
 from .shared.log import RULE, log_lines
 from .shared.result import NO_RUN, GroupResult, Row, Section
@@ -194,10 +194,14 @@ def evaluate_and_save(
     uq run reads the answer verdicts from ``eval/generation/`` (the
     evaluators that ``provide`` them run again on their saved verdicts, with
     no judge call, and add no row).  The generation is scored too when its
-    saved rows cannot be kept (:func:`_saved_generation_stale`) or when a
+    saved rows cannot be kept (:func:`_saved_generation_stale`), when a
     verdict is missing from ``eval/generation/`` (a judge failure of the
-    generation's evaluation, judged again now): the verdicts the uq runs are
-    scored against are then always those of the generation's rows.  A uq
+    generation's evaluation, judged again now), or when the verdicts read
+    now differ from the saved ``per_query.csv`` (:func:`_verdicts_changed`:
+    an evaluator without a judge, e.g. the numeric match, scores again on
+    every evaluation, so a change of its rule changes them): the verdicts the
+    uq runs are scored against are then always those of the generation's
+    rows.  A uq
     run without any file to read, or of a method no longer registered,
     keeps its saved rows.
 
@@ -217,15 +221,6 @@ def evaluate_and_save(
     run_runs = uq_runs(run_dir) if run_dir is not None else []
     runs = run_runs if runs is None else [r for r in run_runs if r in runs]
     ctx = EvalContext(results=results, run_dir=run_dir, qrels=ev.setup.qrels or {})
-    if not generation:
-        stale = _saved_generation_stale(run_dir, results)
-        if not stale and runs:
-            pending = sum(e.pending(ctx) for e in ev.generation if e.provides)
-            if pending:
-                stale = f"{pending} verdict(s) missing from {GENERATION_EVAL_DIR}/ (judge failures)"
-        if stale:
-            print(f"  {stale}: the generation is evaluated too.")
-            generation = True
     timings: Dict[str, float] = {}
     # Rows, sections and per-query values by scope: the generation (NO_RUN) or a uq run.
     rows: Dict[str, List[Row]] = {}
@@ -252,13 +247,30 @@ def evaluate_and_save(
             else [(f"{title} ({run})", cols, cells) for title, cols, cells in res.sections])
         return res
 
+    # The verdicts of the evaluators that provide them, read for the uq runs
+    # when the generation is not scored (none pending, so no judge call).
+    saved_verdicts: Dict[str, GroupResult] = {}
+    if not generation:
+        stale = _saved_generation_stale(run_dir, results)
+        if not stale and runs:
+            pending = sum(e.pending(ctx) for e in ev.generation if e.provides)
+            if pending:
+                stale = f"{pending} verdict(s) missing from {GENERATION_EVAL_DIR}/ (judge failures)"
+            else:
+                for e in ev.generation:
+                    if e.provides:
+                        saved_verdicts[e.name] = timed(f"{e.name} (saved verdicts)", e.evaluate, ctx)
+                stale = _verdicts_changed(run_dir, saved_verdicts.values())
+        if stale:
+            print(f"  {stale}: the generation is evaluated too.")
+            generation = True
+
     for e in ev.generation:
         if generation:
             res = collect(e.name, e.evaluate, ctx)
         elif e.provides and runs:
-            # y only (the verdicts saved by the generation's evaluation, none
-            # pending, so no judge call): no rows.
-            res = timed(f"{e.name} (saved verdicts)", e.evaluate, ctx)
+            # y only (read above): no rows.
+            res = saved_verdicts[e.name]
         else:
             continue
         if e.provides:
@@ -348,6 +360,19 @@ def _saved_generation_stale(run_dir: Optional[Path], results: Dict[str, Any]) ->
     if missing:
         return f"{len(missing)} of the run's queries are not in eval/per_query.csv"
     return None
+
+
+def _verdicts_changed(run_dir: Path, verdicts: Iterable[GroupResult]) -> Optional[str]:
+    """Why the saved generation rows no longer match *verdicts* (the
+    evaluators that provide them, read now): the queries whose per-query
+    value differs from the saved ``per_query.csv`` cell; None when every
+    one matches."""
+    saved = read_per_query(run_dir / PER_QUERY_FILE)
+    changed = sorted({qid for res in verdicts for qid, rec in res.per_query.items()
+                      for k, v in rec.items() if fmt(v) != saved.get(qid, {}).get(k)})
+    if not changed:
+        return None
+    return f"{len(changed)} verdict(s) differ from eval/per_query.csv (e.g. {changed[0]})"
 
 
 def _keep_saved(run_dir: Path, kept: List[str], run_runs: List[str], rows: Dict[str, List[Row]],

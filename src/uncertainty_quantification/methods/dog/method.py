@@ -66,6 +66,23 @@ Where it departs from DoG's code, and why:
   any other API error is not a missing DAG: the query is not saved and the
   next uq stage runs it again, as for every uq method.
 
+What to expect on our runs (trqa_test wiki1, oss_20b, qwen3.8-27b on
+vLLM, 169 queries, 2026-12-09):
+* Unparsed replies are the builder's own slips, left out as DoG leaves
+  them (no retry, no JSON repair): 2 of 169, a stray quote inside the JSON
+  (``, " "evidence_quality"``) and a repetition loop (the same nodes
+  written again until the reply stopped inside the JSON, finish reason
+  "stop", 9k tokens).
+* ``log_min_obs_in_chain`` often measures the answer's length: the
+  ``final_answer`` step's observation is the answer (DoG's code records
+  the tool's output, the answer, there; ``shared.tool_steps``), and when
+  the answer chain cites that step, a short answer (TRQA's numbers) is
+  the chain's shortest observation: 89 of 167 DAGs at 3 characters or
+  fewer (median log1p 1.1, i.e. 2 characters).  Kept, as DoG's
+  feature; the bundled prior was fitted on GAIA and GPQA answers, whose
+  lengths differ, which the per-run calibration (``evaluation.uq.dog``)
+  refits.
+
 Its line of ``uq/dog/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 4::
 
     {"query_id": "q1",
