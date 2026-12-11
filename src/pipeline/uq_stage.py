@@ -32,7 +32,8 @@ a reason other than the method's own reply (an API error, an exception) is
 not saved, so the next call runs it again; the stage lists these queries at
 its end.  Parallel threads take the queries from one queue, each thread
 with its own scorer (its own client and token meter, so each query's tokens
-are its own) and its own progress bar (``utils.progress.WorkerBars``).
+are its own); one cumulative progress bar covers all threads
+(``utils.progress.WorkerBars``).
 Ctrl-C or SIGTERM stops the method as the generate stage stops
 (``pipeline.workers.run_query_threads``): no new query starts, the queries
 in flight end; one ending once a vLLM server of the stage is being stopped
@@ -377,8 +378,8 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
 
     # Verbose prints each query's output, which live bars would scramble:
     # one line per finished query instead.
-    bars = WorkerBars([len(qids)], run, live=False if method.ctx.verbose else None,
-                      queue_workers=workers, quiet_report=QUIET_REPORT_SECONDS)
+    bars = WorkerBars(len(qids), run, workers, live=False if method.ctx.verbose else None,
+                      quiet_report=QUIET_REPORT_SECONDS)
     not_saved: Dict[str, str] = {}
 
     def run_worker(worker: int) -> None:
@@ -395,7 +396,7 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
                 failed = f"{type(exc).__name__}: {exc}"
             if failed:
                 not_saved[qid] = failed
-            bars.done(worker, qid, f"not saved: {failed}" if failed else "saved")
+            bars.done(worker, qid, f"not saved: {failed}" if failed else "saved", ok=not failed)
 
     try:
         run_query_threads(workers, run_worker, todo, flags, name="uq")

@@ -2,27 +2,28 @@
 #SBATCH --job-name=run_dra_inference
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --gpus=4
-#SBATCH --cpus-per-task=64
+#SBATCH --gpus=2
+#SBATCH --cpus-per-task=32
 #SBATCH --partition=gpu_h100
-#SBATCH --time=04:00:00
-#SBATCH --mem=640GB
+#SBATCH --time=06:00:00
+#SBATCH --mem=320GB
 #SBATCH --output=script_logging/%x_%j.out
 
 # dra_inference. Run it directly (not through sbatch): it asks SLURM for what the stage and methods need (GPUS H100s,
-# default 4; no GPU for eval and CPU-only methods) and runs in that job, named after the run. Resources per method:
+# default 1; no GPU for eval and CPU-only methods) and runs in that job, named after the run. Resources per method:
 # experiments/inference/README.md. Inside a job (interactive node) it runs in place.
 
 DATASET=trqa_test                 # trqa_test | browsecomp_plus | neuclir | ragtime | infoseek_hard | frames | ...
 SUBSET=wiki2                      # trqa_test: wiki1 | wiki2 | ecommerce; training: sft | rl | val; empty = default
 RETRIEVER=qwen3_emb_4b
 AGENT_MODEL=oss_20b               # oss_20b | oss_120b | glm | ...
-AGENT_BACKEND=${AGENT_BACKEND:-vllm}  # vllm | api
-STAGE=${STAGE:-all}               # generate | uq | eval | all
-LIMIT=${LIMIT:-200}               # generate: new queries
-UQ_METHOD=${UQ_METHOD:-verbalized_confidence}
-UQ_MODEL=${UQ_MODEL:-qwen3.8_27b} # qwen3.8_27b | qwen3.6_27b | qwen3.5_9b | qwen3.5_4b | trained models
-UQ_BACKEND=${UQ_BACKEND:-auto}    # auto | api | vllm
+AGENT_BACKEND=vllm                # vllm | api
+STAGE=uq                          # generate | uq | eval | all
+LIMIT=                            # empty = all queries; else cap per stage (generate: new queries, uq: per method)
+UQ_METHOD=belief_model
+UQ_MODEL=qwen3.5_4b               # qwen3.8_27b | qwen3.6_27b | qwen3.5_9b | qwen3.5_4b | trained models
+UQ_BACKEND=auto                   # auto | api | vllm
+GPUS=2                            # H100s for generate and the vLLM uq methods
 WORKERS_FLAG=(${WORKERS:+--workers "$WORKERS"})  # empty = auto
 
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
@@ -70,11 +71,11 @@ COMMON=(--dataset "$DATASET" ${SUBSET:+--subset "$SUBSET"} --retriever "$RETRIEV
 
 if [[ "$STAGE" == "generate" || "$STAGE" == "all" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" \
-        --stage generate --limit "$LIMIT" "${WORKERS_FLAG[@]}"
+        --stage generate ${LIMIT:+--limit "$LIMIT"} "${WORKERS_FLAG[@]}"
 fi
 if [[ "$STAGE" == "uq" || "$STAGE" == "all" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" \
-        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-backend "$UQ_BACKEND" "${WORKERS_FLAG[@]}"
+        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-backend "$UQ_BACKEND" ${LIMIT:+--limit "$LIMIT"} "${WORKERS_FLAG[@]}"
 fi
 if [[ "$STAGE" == "eval" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" --stage eval

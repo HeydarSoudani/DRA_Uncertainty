@@ -144,7 +144,7 @@ def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, ag
     # it may have failed by the stop (as in _run_threads).
     manager = kwargs.get("vllm_manager")
     keep = StopFlags(manager.stopping if manager is not None else None).keep
-    bars = None if verbose else WorkerBars([len(query_items)], "Worker")
+    bars = None if verbose else WorkerBars(len(query_items), "Worker")
     for idx, (query_id, query_text) in enumerate(query_items, 1):
         status_cb = None
         if bars is None:
@@ -165,7 +165,7 @@ def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, ag
             if bars is None:
                 print(f"  ✗ Skipping {query_id} (error during processing)")
             else:
-                bars.done(0, query_id, "skipped")
+                bars.done(0, query_id, "skipped (error during processing)", ok=False)
             continue
         n_done += 1
         if bars is None:
@@ -180,15 +180,16 @@ def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, ag
 def _run_threads(agents: list, query_items: List[Tuple[str, str]], plan: RunPlan, agent_model: str,
                  llm_model: str, verbose: bool, kwargs: dict) -> int:
     """The queries in one thread per agent of *agents*, each taking the next
-    query from one queue; returns the number finished.  One bar per thread
-    (verbose: one line per finished query, the agents' traces interleaved)."""
+    query from one queue; returns the number finished.  One cumulative bar
+    over all threads (verbose: one line per finished query, the agents'
+    traces interleaved)."""
     run_dir, answers = plan.run_dir, plan.answers
     max_iteration = kwargs["max_iteration"]
     todo: "queue.SimpleQueue[Tuple[str, str]]" = queue.SimpleQueue()
     for item in query_items:
         todo.put(item)
-    bars = WorkerBars([len(query_items)], "Worker", live=False if verbose else None,
-                      queue_workers=len(agents), quiet_report=QUIET_REPORT_SECONDS)
+    bars = WorkerBars(len(query_items), "Worker", len(agents), live=False if verbose else None,
+                      quiet_report=QUIET_REPORT_SECONDS)
     finished: Dict[str, bool] = {}
     # A query ending after an interrupt's second one, or once the servers
     # are stopping, is not saved (it may have failed by the stop).
@@ -217,7 +218,7 @@ def _run_threads(agents: list, query_items: List[Tuple[str, str]], plan: RunPlan
             finished[query_id] = result is not None
             bars.done(worker, query_id,
                       f"turns {result.get('num_iterations', '?')}/{max_iteration}" if result is not None
-                      else "skipped")
+                      else "skipped (error during processing)", ok=result is not None)
 
     try:
         run_query_threads(len(agents), run_worker, todo, flags, name="generate")

@@ -4,10 +4,13 @@ On a terminal the bars redraw in place.  Off a terminal (an sbatch ``.out``
 file) every redraw would be appended verbatim, so the bars are off there and
 each finished item prints one line instead:
 
-* :class:`WorkerBars`: one bar per worker (generate: per GPU worker or the
-  one sequential worker; belief: per belief thread), the postfix naming the
-  worker's current query and step; off a terminal one line per finished
-  query, and a line per busy worker when no query finished for a while.
+* :class:`WorkerBars`: one cumulative bar over the queries of all workers
+  (generate: the GPU or API agent threads, or the one sequential worker;
+  uq: the scoring threads), its postfix the busy workers and the saved and
+  failed counts, with a few lines under it naming the workers longest on
+  their current step; failed queries print above the bar.  Off a terminal
+  one line per finished query, and a line per busy worker when no query
+  finished for a while.
 * :class:`StepBar` / :func:`step_iter`: one bar per eval step (loading the
   results, the judge calls); off a terminal one line when the step ends.
 """
@@ -21,9 +24,14 @@ from tqdm import tqdm
 
 T = TypeVar("T")
 
-_WORKER_FORMAT = "{desc} {percentage:3.0f}%|{bar}| {n}/{total} [{elapsed}<{remaining}{postfix}]"
-_QUEUE_WORKER_FORMAT = "{desc} {n} done [{elapsed}{postfix}]"
-_STEP_FORMAT ="{desc} {percentage:3.0f}%|{bar}| {n}/{total} [{elapsed}<{remaining}]"
+_MAIN_FORMAT = "{desc} {percentage:3.0f}%|{bar}| {n}/{total} [{elapsed}<{remaining}, {rate_fmt}{postfix}]"
+_LINE_FORMAT = "{desc}"
+_STEP_FORMAT = "{desc} {percentage:3.0f}%|{bar}| {n}/{total} [{elapsed}<{remaining}]"
+
+#: Lines under the cumulative bar: the workers longest on their current step.
+SLOWEST_SHOWN = 4
+#: Seconds between redraws of the bar and the worker lines (elapsed times).
+_REFRESH_SECONDS = 1.0
 
 
 def live_bars() -> bool:
@@ -40,81 +48,102 @@ def _since(seconds: float) -> str:
 
 
 class WorkerBars:
-    """One bar per worker, ``[{label} i]``, with the worker's current query
-    and step as its postfix.  Thread-safe.
+    """One cumulative bar over the queries of all workers, ``[{label}]``.
+    Thread-safe.
+
+    On a terminal, the bar counts the finished queries of all workers (with
+    ETA and rate); its postfix gives the busy workers and the saved and
+    failed counts.  Under it, up to :data:`SLOWEST_SHOWN` lines name the busy
+    workers longest on their current step (query, step, time on it).  A
+    failed query prints one line above the bar.
+
+    Off a terminal, each finished query prints one line with the count over
+    all workers; every *quiet_report* seconds without a finished query, one
+    line per busy worker.
 
     Args:
-        totals: The number of queries of each worker.
-        label: The bar name ("Worker", "Belief").
-        live: Redraw in place; None: :func:`live_bars`.  Off, each finished
-            query prints one line.
-        queue_workers: The workers (this many) take their queries from one
-            queue; *totals* is then one number, the queries of all of them.
-            Each bar counts its worker's finished queries without a total;
-            each finished line counts against the queries of all workers.
-        quiet_report: Off a terminal, every this many seconds without a
-            finished query, one line per busy worker: its query, step and
-            how long it has been on that step.  None: no such lines.
+        total: The number of queries of all workers.
+        label: The bar name ("Worker", the uq method).
+        workers: The number of workers.
+        live: Redraw in place; None: :func:`live_bars`.
+        quiet_report: Off a terminal, the seconds without a finished query
+            before the busy workers are printed.  None: no such lines.
     """
 
-    def __init__(self, totals: List[int], label: str, live: Optional[bool] = None, *,
-                 queue_workers: Optional[int] = None, quiet_report: Optional[float] = None):
+    def __init__(self, total: int, label: str, workers: int = 1, live: Optional[bool] = None, *,
+                 quiet_report: Optional[float] = None):
         self.label = label
         self.live = live_bars() if live is None else live
-        self.queue_total: Optional[int] = None
-        if queue_workers is not None:
-            self.queue_total = sum(totals)
-            totals = [None] * queue_workers
-        self.totals = list(totals)
-        self.done_counts = [0] * len(totals)
+        self.total = total
+        self.n_done = 0
+        self.n_failed = 0
         self._lock = threading.Lock()
-        fmt = _WORKER_FORMAT if self.queue_total is None else _QUEUE_WORKER_FORMAT
-        self.bars = [
-            tqdm(total=t, position=i, leave=True, desc=f"[{label} {i}]", bar_format=fmt,
-                 dynamic_ncols=True, disable=not self.live)
-            for i, t in enumerate(self.totals)
-        ]
-        if self.live:
-            for bar in self.bars:
-                bar.set_postfix_str("init", refresh=True)
-        # Off a terminal: each worker's status and since when (None: idle),
-        # for the quiet report.
-        self._status: List[Optional[Tuple[str, float]]] = [None] * len(self.totals)
+        # Each worker's status and since when (None: idle).
+        self._status: List[Optional[Tuple[str, float]]] = [None] * workers
         self._last_done = time.time()
         self._stop = threading.Event()
-        self._reporter: Optional[threading.Thread] = None
-        if quiet_report and not self.live:
-            self._reporter = threading.Thread(target=self._report_quiet, args=(quiet_report,),
-                                              name="worker-bars-quiet-report", daemon=True)
-            self._reporter.start()
+        self._thread: Optional[threading.Thread] = None
+        self.bar = tqdm(total=total, position=0, leave=True, desc=f"[{label}]", unit="q", bar_format=_MAIN_FORMAT,
+                        dynamic_ncols=True, disable=not self.live)
+        self.lines = [
+            tqdm(total=0, position=i + 1, leave=False, bar_format=_LINE_FORMAT, desc="",
+                 dynamic_ncols=True, disable=not self.live)
+            for i in range(min(SLOWEST_SHOWN, workers))
+        ]
+        if self.live:
+            self._redraw()
+            self._thread = threading.Thread(target=self._refresh, name="worker-bars-refresh", daemon=True)
+        elif quiet_report:
+            self._thread = threading.Thread(target=self._report_quiet, args=(quiet_report,),
+                                            name="worker-bars-quiet-report", daemon=True)
+        if self._thread is not None:
+            self._thread.start()
 
     def status(self, worker: int, text: str) -> None:
         """The worker's current query and step, e.g. ``q12, turn 3/20, search``."""
         with self._lock:
+            self._status[worker] = (text, time.time())
             if self.live:
-                self.bars[worker].set_postfix_str(text, refresh=True)
-            else:
-                self._status[worker] = (text, time.time())
+                self._redraw()
 
-    def done(self, worker: int, qid: str, text: str) -> None:
-        """The worker finished query *qid* (saved or not, *text* says)."""
+    def done(self, worker: int, qid: str, text: str, ok: bool = True) -> None:
+        """The worker finished query *qid*: saved (*ok*) or failed, *text* says
+        how."""
         with self._lock:
-            self.done_counts[worker] += 1
-            if self.live:
-                bar = self.bars[worker]
-                bar.update(1)
-                bar.set_postfix_str(f"{qid}, {text}", refresh=True)
-                return
+            self.n_done += 1
+            self.n_failed += not ok
             self._status[worker] = None
             self._last_done = time.time()
-            if self.queue_total is None:
-                count = f"{self.done_counts[worker]}/{self.totals[worker]}"
+            if self.live:
+                if not ok:
+                    tqdm.write(f"[{self.label} {worker}] {qid}: {text}")
+                self.bar.update(1)
+                self._redraw()
+                return
+            print(f"[{self.label} {worker}] {self.n_done}/{self.total} done ({qid}, {text})", flush=True)
+
+    def _redraw(self) -> None:
+        """The bar's postfix and the worker lines (under the lock)."""
+        now = time.time()
+        # Longest on its current step first.
+        busy = sorted((s[1], i, s[0]) for i, s in enumerate(self._status) if s is not None)
+        self.bar.set_postfix_str(f"busy {len(busy)}/{len(self._status)} | saved {self.n_done - self.n_failed}, "
+                                 f"failed {self.n_failed}", refresh=True)
+        for k, line in enumerate(self.lines):
+            if k < len(busy):
+                since, i, text = busy[k]
+                line.set_description_str(f"  [{self.label} {i}] {text} ({_since(now - since)})", refresh=True)
             else:
-                count = f"{sum(self.done_counts)}/{self.queue_total}"
-            print(f"[{self.label} {worker}] {count} done ({qid}, {text})", flush=True)
+                line.set_description_str("", refresh=True)
+
+    def _refresh(self) -> None:
+        """The redraw thread on a terminal: elapsed times keep moving."""
+        while not self._stop.wait(_REFRESH_SECONDS):
+            with self._lock:
+                self._redraw()
 
     def _report_quiet(self, interval: float) -> None:
-        """The quiet report thread (see *quiet_report*)."""
+        """The quiet report thread off a terminal (see *quiet_report*)."""
         while not self._stop.wait(interval):
             with self._lock:
                 now = time.time()
@@ -122,8 +151,8 @@ class WorkerBars:
                     continue
                 busy = [(i, s) for i, s in enumerate(self._status) if s is not None]
                 lines = [f"[{self.label} {i}] still on {text} ({_since(now - since)})" for i, (text, since) in busy]
-                print(f"[{self.label}] no query finished for {_since(now - self._last_done)}"
-                      + "".join(f"\n  {line}" for line in lines), flush=True)
+                print(f"[{self.label}] {self.n_done}/{self.total} done, no query finished for "
+                      f"{_since(now - self._last_done)}" + "".join(f"\n  {line}" for line in lines), flush=True)
 
     def write(self, message: str) -> None:
         """A line above the bars (without scrambling them)."""
@@ -135,8 +164,12 @@ class WorkerBars:
 
     def close(self) -> None:
         self._stop.set()
-        for bar in self.bars:
-            bar.close()
+        if self._thread is not None:
+            self._thread.join()
+        with self._lock:
+            for line in self.lines:
+                line.close()
+            self.bar.close()
 
 
 class StepBar:
