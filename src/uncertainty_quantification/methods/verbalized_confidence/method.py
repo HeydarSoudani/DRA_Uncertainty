@@ -12,7 +12,7 @@ Method: verbalized confidence (Tian et al., EMNLP 2023), as the baseline
         B.1, B.4).
 
 The agents whose answer format asks for it (glm, oss) end their answer with
-``Confidence: <0-100>%``; :func:`confidence.verbalized_confidence` reads it from
+``Confidence: <0-100>%``; :func:`shared.stated_confidence.verbalized_confidence` reads it from
 the saved generation (``generation/{qid}.md``).  QA datasets only (a report
 states none).
 
@@ -42,7 +42,7 @@ from utils.run_files.generation import read_generation
 
 from ...base import DocsOf, Score, UQMethod, UQOutput, UQScorer
 from ...shared.saved_query import SavedQuery
-from .confidence import verbalized_confidence
+from ...shared.stated_confidence import verbalized_confidence
 
 
 class VerbalizedConfidenceUQ(UQMethod):

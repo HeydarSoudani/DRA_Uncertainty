@@ -55,10 +55,10 @@ Where it departs from CRG's code, and why:
   stage runs the query again, as for every method.
 * Output cap 16,000 tokens per call (CRG sets none).
 
-Its line of ``uq/crg/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 5::
+Its line of ``uq/crg/{model}/queries.jsonl`` (``utils.run_files.uq``), schema_version 6::
 
     {"query_id": "q1",
-     "meta": {"responses": 12, "action_steps": 13, "trajectory_chars": 98234,
+     "meta": {"responses": 12, "action_steps": 13, "trajectory_chars": 98234, "confidences_removed": 1,
               "tokens": {"input_tokens": 612034, "output_tokens": 9310, "total_tokens": 621344, "num_calls": 14}},
      "final": {"confidence": 0.42, "parsed": true, "finish_reason": "stop", "error": null,
                "leaf_goals": 6, "depth": 3, "construction_responses": 4, "evidence_attempts": 1, "stuck": null}}
@@ -87,6 +87,9 @@ inside a line (``agent_answer``); each leaf step keeps its
 ``finish_reason``, the final line's is the last leaf's.
 5 (2026-12-08): the summary line and detail file of ``utils.run_files.uq``;
 no ``answer``.
+6 (2026-12-14): the ``finish`` message leaves out the confidence the
+generation states (``trajectory.finish_message``); ``confidences_removed``
+in the meta.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -104,7 +107,7 @@ from .graph import (EVIDENCE_EDGE_LABEL_DESCRIPTIONS, GOAL_EDGE_LABEL_DESCRIPTIO
                     goal_leaves, leaves, new_graph)
 from .parse import SCALE_MAX, SCALE_MIN, SCALE_SUFFIX
 from .populate import LEAF_ATTEMPTS, LEAF_WORKERS, PopulationError, populate
-from .trajectory import render, responses, step_count
+from .trajectory import finish_message, render, responses, step_count
 
 _PROMPTS = Path(__file__).parent / "prompts"
 #: The domain success criteria file (ours, in CRG's format).
@@ -135,8 +138,8 @@ class CrgUQ(TrajectoryBaseline):
     description = ("the product of leaf-goal confidences of a success-claim tree an LLM builds with tools over the "
                    "trajectory and grounds in cited steps (Confidence Reasoning Graphs, King et al. 2026, ported "
                    "from its code)")
-    #: Schema 5 (2026-12-08): module docstring, schema history.
-    schema_version = 5
+    #: Schema 6 (2026-12-14): module docstring, schema history.
+    schema_version = 6
     detail_fields = ("graph",)
     scores = (Score("CRG", "crg", "confidence", headline=True),)
     prompt_dir = _PROMPTS
@@ -208,7 +211,8 @@ class CrgScorer(UQScorer):
         built = Construction(graph=new_graph(GOAL_ZERO_NAME, GOAL_ZERO_CLAIM, GOAL_ZERO_REASONING))
         prompts = self._prompts(question, trajectory, built.graph)
         call_kwargs = {"max_tokens": MAX_TOKENS, "request_timeout": request_timeout(self.llm, REQUEST_TIMEOUT)}
-        meta: Dict[str, Any] = {"responses": len(rs), "action_steps": step_count(rs), "trajectory_chars": len(trajectory)}
+        meta: Dict[str, Any] = {"responses": len(rs), "action_steps": step_count(rs), "trajectory_chars": len(trajectory),
+                                "confidences_removed": finish_message(saved)[1]}
         final = final_fields(leaf_goals=None, depth=None, construction_responses=None, evidence_attempts=None,
                              stuck=None, graph=None)
         leaf_records: List[Dict[str, Any]] = []

@@ -8,7 +8,9 @@ in the BrowseComp format (``Explanation: ...``, ``Exact Answer: ...``,
 ``Exact Answer:`` inside a line when the generation is one line).  A
 generation without such a label (a refusal, a tool call or narration as the
 final text) is its own answer, without the References section the pipeline
-appends.
+appends.  The answer never carries the confidence the agent states
+(``stated_confidence.strip_stated_confidence``: "Roshan. (Confidence: 65%)",
+or a generation without labels that ends with its confidence).
 
 DoG's P(True) shows "up to five unique final_answer candidates" of τ as
 brainstormed ideas.  An agent of ours commits to one answer per
@@ -22,6 +24,7 @@ from typing import List, Optional
 from utils.citations import strip_references
 
 from .saved_query import SavedQuery
+from .stated_confidence import strip_stated_confidence
 
 #: Candidates shown at most (DoG Appendix K.1).
 MAX_CANDIDATES = 5
@@ -68,11 +71,12 @@ def committed_answer(generation: Optional[str]) -> str:
     label starting a line, on the label's line or the next; else of its
     last ``Exact Answer:`` inside a line; else of its last bare ``Answer``
     label starting a line; else the generation without References (""
-    when empty)."""
+    when empty); the confidence it states left out."""
     text = strip_references(generation or "")
     values = (_labelled_values(text, exact=True) or _inline_exact_values(text)
               or _labelled_values(text, exact=False))
-    return values[-1] if values else text
+    answer, removed = strip_stated_confidence(values[-1] if values else text)
+    return answer.strip(_EMPHASIS) if removed else answer
 
 
 def answer_candidates(saved: SavedQuery) -> List[str]:

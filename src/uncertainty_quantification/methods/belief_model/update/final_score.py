@@ -6,7 +6,7 @@ reasoning, without the answer: ``BeliefModel.finish_answer``): it reads the quer
 the final belief b_T (every belief with its statement, the passages on its
 candidates and the proposals: ``format_belief``, as the update reads it)
 and the agent's final answer only (``clean_response``: no citations and no
-confidence line; the reasoning is not shown), and replies with one JSON
+stated confidence; the reasoning is not shown), and replies with one JSON
 object:
 
 - ``reason``: one or two sentences naming the beliefs that set the word;
@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from utils.json_parse import parse_json_object
 
+from ....shared.stated_confidence import strip_stated_confidence
 from ..core.state import BeliefState
 from ..core.types import BELIEF_STATUSES, MULTI_CLUE, parse_status, status_probability
 from ..prompts import BELIEF_SCORE_SYSTEMS, BELIEF_SCORE_USER
@@ -45,15 +46,14 @@ MAX_TOKENS = 4096
 # digit), or a list of them ("[5412]", "【68484】", "[15641‑0005]", "[12, 34]").
 _ID = r"[\w\-\u2010-\u2011.:/]+"
 _CITATION_RE = re.compile(r"[ \t\u202f\u00a0]*[\[【](?=[^\]】]*\d)" + _ID + r"(?:\s*[,;]\s*" + _ID + r")*[\]】]")
-# The agent's confidence line ("Confidence: 75%", "**Confidence:** 75%").
-_CONFIDENCE_RE = re.compile(r"^[ \t>*#_-]*confidence[*_ \t]*:.*(?:\n|$)", re.IGNORECASE | re.MULTILINE)
 
 
 def clean_response(response: str) -> str:
     """The agent's final response as the scorer reads it: its citations
-    and its confidence line removed (the scorer judges from the belief,
-    and s_T is compared with the agent's verbalized confidence)."""
-    text = _CONFIDENCE_RE.sub("", _CITATION_RE.sub("", response))
+    and the confidence it states removed (``shared.stated_confidence``: the
+    scorer judges from the belief, and s_T is compared with the agent's
+    verbalized confidence)."""
+    text, _ = strip_stated_confidence(_CITATION_RE.sub("", response))
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 

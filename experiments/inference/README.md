@@ -682,7 +682,7 @@ raw outputs stay in the run).
 query out). Per uq run (`uq/scores.py`) the scores its method declares (`UQMethod.scores`), read from each
 query's final line, on the queries with y and the method's headline score. `verbalized_confidence` (the method `verbalized_confidence`): the
 agent's own `Confidence: X%` (glm and oss; read from `generation/{qid}.md` by a regex,
-`src/uncertainty_quantification/methods/verbalized_confidence/confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
+`src/uncertainty_quantification/shared/stated_confidence.py`: "~85 %", a value of at most 1 without "%" such as "0.85" or "1" read as a fraction, the value on the line after the label and
 text after a "%" value accepted), on every judged query; a query without a stated confidence (no confidence line, a
 tool call or narration as the final text) is scored 0.5 (unknown) and counted in the `missing` row, its
 per_query.csv cell left blank. `Belief rule-based` (the fixed function of the final statuses,

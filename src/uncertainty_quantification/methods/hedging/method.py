@@ -78,7 +78,7 @@ prompt did not fit (``error``); the evaluation leaves such a query out and
 counts it (DoG: "dropped during evaluation").
 ``confidences_stripped`` counts the expressions the regexes removed;
 ``leaked_confidence`` is true when a stated confidence is still in R after
-them (read by the verbalized_confidence method's reader, ``verbalized_confidence.verbalized_confidence``).
+them (read by the verbalized_confidence method's reader, ``shared.stated_confidence``).
 
 Schema 2 (2026-12-01): τ from ``shared.tool_steps`` in K.3's ϕ, nothing
 cut; a query without an answer is judged; common final fields.
@@ -101,7 +101,7 @@ from ...shared.prompts import fill, read_prompt
 from ...shared.saved_query import SavedQuery
 from ...shared.uq_llm import request_timeout
 from ...shared.tool_steps import FINAL_ANSWER_TOOL, ToolStep, js_repr, js_string, observation_text
-from ..verbalized_confidence.confidence import verbalized_confidence
+from ...shared.stated_confidence import verbalized_confidence
 from .parse import judge_confidence
 from .strip import strip_confidences
 

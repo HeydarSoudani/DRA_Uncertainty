@@ -41,7 +41,9 @@ Our saved run maps onto it: one response per search iteration, one call
 ``search({"query": q})`` per search, its observation the documents it
 returned as the tool-calling agents read them (``format_as_json``); the
 answer turn last, a ``finish({"message": <the agent's generation>})`` call
-(OpenHands agents end with ``finish``) whose observation is the message.
+(OpenHands agents end with ``finish``) whose observation is the message,
+the confidence the generation states left out (:func:`finish_message`;
+one drafted in the turn's reasoning stays, as all reasoning does).
 A response's content is the turn's whole reasoning: our agents' reasoning
 is their only narration (OpenHands shows a response's visible text, not its
 hidden reasoning; decision 2026-12-01).
@@ -68,9 +70,10 @@ keep the steps' numbers; in the full render the two agree.
 
 import json
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from ...shared.saved_query import SavedQuery
+from ...shared.stated_confidence import strip_stated_confidence
 from ...shared.tool_steps import SEARCH_TOOL, call_observation
 
 MAX_RENDERED_EVENT_CONTENT_CHARS = 50_000
@@ -96,6 +99,13 @@ class Response:
     calls: List[Call] = field(default_factory=list)
 
 
+def finish_message(saved: SavedQuery) -> Tuple[str, int]:
+    """The ``finish`` call's message: the agent's generation without the
+    confidence it states (``shared.stated_confidence``), and how many
+    confidences were removed."""
+    return strip_stated_confidence(saved.answer or "")
+
+
 def responses(saved: SavedQuery, docs_of, max_passage_tokens: Optional[int]) -> List[Response]:
     """The responses of one saved query (module docstring)."""
     out: List[Response] = []
@@ -111,10 +121,11 @@ def responses(saved: SavedQuery, docs_of, max_passage_tokens: Optional[int]) -> 
             out.append(r)
     if saved.answer:
         step += 1
+        message, _ = finish_message(saved)
         out.append(Response(content=saved.full_answer_reasoning,
                             calls=[Call(step=step, name=FINISH_TOOL,
-                                        arguments=json.dumps({"message": saved.answer}, ensure_ascii=False),
-                                        observation=saved.answer)]))
+                                        arguments=json.dumps({"message": message}, ensure_ascii=False),
+                                        observation=message)]))
     return out
 
 
