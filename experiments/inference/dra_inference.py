@@ -374,4 +374,4 @@ if __name__ == "__main__":
 #   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset browsecomp_plus --quiet --limit 200 
 #   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset trqa_test --subset wiki2 --quiet --limit 70
 
-#   python experiments/inference/dra_inference.py --stage eval --dataset trqa_test --subset wiki2 --quiet
+#   python experiments/inference/dra_inference.py --stage eval --dataset browsecomp_plus --quiet
