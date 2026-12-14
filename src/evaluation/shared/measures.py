@@ -6,9 +6,10 @@ also used by ``belief_model_training.rl``).
     brier         mean squared error of a probability against the label
     ece           expected calibration error of a probability against the
                   label (ECE_BINS equal-width bins)
-    prr           prediction rejection ratio of a score for a binary label
-                  (full rejection curve, ties by expectation); NaN when one
-                  class is missing
+    prr           prediction rejection ratio of a score for a quality in
+                  [0, 1]: a binary label or a graded one (full rejection
+                  curve, ties by expectation); NaN when the quality is
+                  constant
     tau_b         Kendall's tau-b; NaN with fewer than two items or one class
     mean          the mean, NaN when empty
     mean_or_none  the mean of the defined values (None and NaN left out),
@@ -72,37 +73,38 @@ def ece(y: np.ndarray, s: np.ndarray, bins: int = ECE_BINS) -> float:
 
 def prr(y: np.ndarray, s: np.ndarray) -> float:
     """Prediction rejection ratio of score *s* (higher = more likely
-    correct) for the binary label *y* (Malinin et al. 2017; LM-Polygraph,
-    Fadeeva et al. 2023), over the full rejection curve.
+    correct) for the quality *y* in [0, 1] of each answer: a binary label
+    (correct or not) or a graded one (Malinin et al. 2017; LM-Polygraph,
+    Fadeeva et al. 2023, which uses it with graded qualities such as ROUGE),
+    over the full rejection curve.
 
-    The queries are rejected least confident first; acc(k) is the accuracy
+    The queries are rejected least confident first; q(k) is the mean quality
     of the k kept, for k = n .. 1 (one step per query), and AUC the mean of
-    acc(k) over k.  Random rejection keeps the base accuracy p; the oracle
-    rejects the wrong answers first (acc(k) = min(1, n p / k)).  PRR =
-    (AUC - p) / (AUC_oracle - p): 1 for the oracle ranking, 0 for a random
-    one, below 0 for a worse one.  Tied scores count by expectation over
-    their orders (within a block of equal scores, the correct answers kept
-    grow linearly), as :func:`auroc` counts ties as halves, so the result
-    does not depend on the input order.  NaN when one class is missing (the
-    oracle is then random) or when empty."""
+    q(k) over k.  Random rejection keeps the mean quality p; the oracle
+    rejects the lowest quality first (for a binary label, the wrong answers:
+    q(k) = min(1, n p / k)).  PRR = (AUC - p) / (AUC_oracle - p): 1 for the
+    oracle ranking, 0 for a random one, below 0 for a worse one.  Tied scores
+    count by expectation over their orders (within a block of equal scores,
+    the quality kept grows linearly), as :func:`auroc` counts ties as halves,
+    so the result does not depend on the input order.  NaN when the quality
+    is constant (the oracle is then random) or when empty."""
     y = np.asarray(y, dtype=float)
     s = np.asarray(s, dtype=float)
     n = len(y)
-    pos = float(y.sum())
-    if n == 0 or pos == 0 or pos == n:
+    if n == 0 or np.all(y == y[0]):
         return math.nan
-    # Tie blocks in descending score order: their sizes and correct counts.
+    # Tie blocks in descending score order: their sizes and quality sums.
     _, block, size = np.unique(-s, return_inverse=True, return_counts=True)
     block = block.ravel()
-    correct = np.bincount(block, weights=y, minlength=len(size))
+    quality = np.bincount(block, weights=y, minlength=len(size))
     end = np.cumsum(size)                       # kept count at the end of each block
-    correct_before = np.cumsum(correct) - correct
+    quality_before = np.cumsum(quality) - quality
     k = np.arange(1, n + 1)
     b = np.searchsorted(end, k, side="left")    # the block the k-th kept query falls in
-    kept_correct = correct_before[b] + (k - (end[b] - size[b])) * correct[b] / size[b]
-    p = pos / n
-    auc = float(np.mean(kept_correct / k))
-    auc_oracle = float(np.mean(np.minimum(k, pos) / k))
+    kept_quality = quality_before[b] + (k - (end[b] - size[b])) * quality[b] / size[b]
+    p = float(y.mean())
+    auc = float(np.mean(kept_quality / k))
+    auc_oracle = float(np.mean(np.cumsum(np.sort(y)[::-1]) / k))
     return (auc - p) / (auc_oracle - p)
 
 

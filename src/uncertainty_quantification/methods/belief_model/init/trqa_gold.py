@@ -18,16 +18,16 @@ the same way from TRQA's intermediate info
 member, named by the page title of its first document.  Each member is
 one fact, "the <property> of <member> is [___]" with its value, a list
 value with its items (``member_facts``; the annotation line keeps no
-statement of its own); the writer never reads these facts, they give the
+statement of its own); the belief model never reads these facts, they give the
 values hidden from the beliefs (``fact_gold.hidden_names``) and the row
 banked with them.  What the query computes is no fact, the query states
-it.  The writer reads the given member beliefs (``given_beliefs``): one
+it.  The belief model reads the given member beliefs (``given_beliefs``): one
 "<member>: <property>" per member, in the facts' order, under its page
 title, with TRQA's property label; it gets the multi-member init prompt
 with facts (its ``---*_with_facts---`` sections), copies them, adds the
 query's qualifiers to the property and adds the aggregate.  Code keeps
 the members' names and order (``fact_gold.member_beliefs``), so the
-members are the annotation's, never the writer's choice.  The members are
+members are the annotation's, never the belief model's choice.  The members are
 never hidden from the beliefs, by any of their names
 (``fact_gold.hidden_names``; the row's ``entity_names`` are the members'
 names, TRQA's labels among them).
@@ -75,9 +75,9 @@ class MemberGoldBeliefs(GoldFromFacts):
 
     SOURCE = "dataset_annotations"
 
-    def __init__(self, dataset: str, writer: str, llm_client: Any = None, split: Optional[str] = None,
+    def __init__(self, dataset: str, model: str, llm_client: Any = None, split: Optional[str] = None,
                  data_root: Optional[Path | str] = None) -> None:
-        super().__init__(MULTI_MEMBER, writer, llm_client)
+        super().__init__(MULTI_MEMBER, model, llm_client)
         self.path, self.annotations = gold_inputs(dataset, split, data_root)
         require_inputs(self.path, self.annotations)
         self._rows: Optional[Dict[str, dict]] = None
@@ -104,7 +104,7 @@ class MemberGoldBeliefs(GoldFromFacts):
         row, why = self.row(query_id, query)
         if row is None:
             return None, [], why
-        # Every member is a fact, with or without a value: the writer lists
+        # Every member is a fact, with or without a value: the belief model lists
         # every member of the set.
         return row, member_facts(row), None
 

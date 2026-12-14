@@ -64,7 +64,7 @@ def run_pipeline(plan: RunPlan, data_path: str, agent_model: str = "cpm_report",
     # call the OpenRouter-hosted judge directly and reuse the verdicts saved in
     # the run directory; no local server to start.
     scope = {"generate": dict(generation=True, runs=[]),
-             "uq": dict(generation=False, runs=uq_run_names(kwargs))}.get(stage, {})
+             "uq": dict(generation=False, runs=uq_run_names(dataset, kwargs))}.get(stage, {})
     evaluate_and_save(results, evaluators, run_dir, num_unfinished=len(unfinished), **scope)
 
     # ==================== Final status ==========================================

@@ -2,7 +2,7 @@
 val (validation) splits, as (messages, reply) pairs.
 
 **Update and final score.**  The teacher's beliefs of an episode (its
-line of ``uq/belief_model/{teacher}/queries.jsonl`` of the generated run and
+line of ``uq/belief_model/{teacher}_gold/queries.jsonl`` of the generated run and
 its detail file ``queries/{qid}.jsonl``, joined by
 ``utils.run_files.read_uq_query``; written by stage teacher: dra_inference's
 uq stage, ``--uq-method belief_model``) are
@@ -48,6 +48,8 @@ from utils.io import write_jsonl
 
 from ..shared.chain import INIT, SCORE, UPDATE, ReplayClient, init_source, run_chain
 from ..shared.config import RunPaths, TrainingConfig
+from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
+
 from ..shared.inference import belief_schema_version, belief_uq_run
 from ..shared.reward import score_probability, step_passes
 from ..shared.runs import DocumentStore, Episode, read_gold_rows
@@ -72,14 +74,14 @@ class Replayed(NamedTuple):
 
 
 @lru_cache(maxsize=None)
-def _teacher_run(run_dir: Path, teacher: str) -> Optional[Dict[str, Any]]:
+def _teacher_run(run_dir: Path, teacher: str, dataset: str) -> Optional[Dict[str, Any]]:
     """``{qid: UQQuery}`` of the teacher's belief run in *run_dir* (its
     summary lines, read once); None when it was saved with another schema
     (``run_config.json``)."""
     from utils.run_files import load_uq_queries
     from utils.run_files.run_config import read_run_config, uq_config_of
 
-    run = belief_uq_run(teacher)
+    run = belief_uq_run(teacher, dataset, GOLD_BELIEFS)
     if (uq_config_of(read_run_config(run_dir), run) or {}).get("schema_version") != belief_schema_version():
         return None
     return load_uq_queries(run_dir, run)
@@ -90,13 +92,13 @@ def _read_teacher(episode: Episode, teacher: str):
     *episode* (outcome ``ok``, else why they are not usable)."""
     from utils.run_files import read_uq_query
 
-    queries = _teacher_run(Path(episode.run_dir), teacher)
+    queries = _teacher_run(Path(episode.run_dir), teacher, episode.dataset)
     if queries is None:
         return "teacher_belief_old_schema", [], None
     query = queries.get(episode.qid)
     if query is None:
         return "no_teacher_belief", [], None
-    _, steps, final = read_uq_query(episode.run_dir, belief_uq_run(teacher), episode.qid, query)
+    _, steps, final = read_uq_query(episode.run_dir, belief_uq_run(teacher, episode.dataset, GOLD_BELIEFS), episode.qid, query)
     return "ok", steps, final
 
 

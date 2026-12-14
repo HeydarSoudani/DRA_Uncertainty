@@ -446,7 +446,7 @@ silver when an LLM extracts structure the question does not state (`DatasetSpec.
 |---|---|---|
 | BrowseComp-Plus, NeuCLIR, RAGTIME | the extractor's beliefs (the question's own clues and requirements) | none |
 | infoseek_hard, frames, webshaper | made from the facts of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/fact_gold.py`) | the extractor's beliefs from the question |
-| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, the same writer as the facts, `fact_gold.GoldFromFacts`; the member beliefs given, the writer adds the query's qualifiers and the aggregate) | the extractor's set beliefs |
+| trqa_test | made on demand from the members of its annotations (`DATA_ROOT/trqa_test/annotations/annotations_{subset}.jsonl`, `uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, written as from facts, `fact_gold.GoldFromFacts`; the member beliefs given, the belief model adds the query's qualifiers and the aggregate) | the extractor's set beliefs |
 | trqa_wiki12_val, trqa_ecommerce_val | made from the members of the dataset's annotations (`data/training_datasets/annotations/{dataset}.jsonl`), as trqa_test's | the extractor's set beliefs |
 
 **Belief source** (`belief_source`: `gold`, the default, or `silver`). A choice on trqa_test and the training
@@ -473,25 +473,28 @@ them). `--limit N` makes at most N belief lists. The settings are checked before
 
 The banks:
 
-- The extractor's beliefs (`belief_model`): `BELIEF_ROOT/{dataset}/belief_bank/{gold|silver}/beliefs_{split}.jsonl`
+One bank per kind and belief model (`layout.belief_bank_path`): a folder per `belief_model`, named by its bank id
+(`init.factory.bank_model_id`, e.g. `qwen3.8_27b`); every line names it as `model`.
+
+- The extractor's beliefs (`belief_model`): `BELIEF_ROOT/{dataset}/belief_bank/{gold|silver}/{model}/beliefs_{split}.jsonl`
   (gold for BrowseComp-Plus, NeuCLIR, RAGTIME; silver for trqa_test; a training dataset has one bank for all its splits,
-  `BELIEF_ROOT/training_datasets/belief_bank/silver/{dataset}.jsonl`), `BankedBeliefSource`.
-- trqa_test's gold beliefs, in `belief_bank/gold/` next to its silver ones (key: the writer, the query shape and the
-  hash of its prompt). Code gives the member beliefs, one "<member>: <property>" per member of the query's annotation
+  `BELIEF_ROOT/training_datasets/belief_bank/silver/{model}/{dataset}.jsonl`), `BankedBeliefSource`.
+- trqa_test's gold beliefs, in `belief_bank/gold/{model}/` next to its silver ones (key: the belief model, the query
+  shape, the hash of its prompt, the checks' version and a hash of the query's facts). Code gives the member beliefs, one "<member>: <property>" per member of the query's annotation
   line with TRQA's property label (`annotations/annotations_{subset}.jsonl`, written by
   `src/indexing_corpus_dataset/trqa_test/build_trqa_test.py` from TRQA's intermediate info in `trqa_raw`, the
   members named by the page title of their first document in the subset's corpus, HTML entities unescaped);
   `belief_model` reads them with the multi-member init prompt with facts (the `---*_with_facts---` sections of
   `prompts/belief_init/multi_member.txt`), copies them, adds the query's qualifiers (a year, a unit) to the property
   and adds the aggregate (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py`,
-  `fact_gold.member_beliefs`). Code keeps the members' names and order; it takes the writer's property when it is
+  `fact_gold.member_beliefs`). Code keeps the members' names and order; it takes the belief model's property when it is
   the same for every member and contains TRQA's label, else it keeps the given beliefs (a warning). The aggregate
   must not be a member nor state a value or the answer. The bank line keeps the row and its facts under `bank_only`, never written to a run's files. A rejected list
-  is banked as final with no beliefs, and the query gets silver ones; a failed writer call is not banked and is asked
+  is banked as final with no beliefs, and the query gets silver ones; a failed belief model call is not banked and is asked
   again next run.
 - A training dataset's gold beliefs made from its annotation lines (the TRQA datasets: members; the others: facts): as
   trqa_test's, from the row of its queries file and its annotation line (`data_relevance` writes them, no texts), with
-  the texts by `belief_model`, in `BELIEF_ROOT/training_datasets/belief_bank/gold/{dataset}.jsonl`
+  the texts by `belief_model`, in `BELIEF_ROOT/training_datasets/belief_bank/gold/{model}/{dataset}.jsonl`
   (`trqa_gold.MemberGoldBeliefs`, `fact_gold.FactGoldBeliefs`). Stage teacher
   banks them for every query, so training reads the teacher's texts. A query without them gets silver ones.
 
@@ -661,7 +664,7 @@ The measures, by group, in the order of the files and the log. The generation's 
 the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
 group) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
 `metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.8_27b_api`; "-" on the generation's rows), with their per-query
-columns of `per_query.csv` prefixed `{run}/` and their section (update issues) titled `({run})`.
+columns of `per_query.csv` prefixed `{run}/` and their sections (update issues, belief score vs gold) titled `({run})`.
 
 | Group | Measures | Datasets |
 |---|---|---|
@@ -669,10 +672,10 @@ columns of `per_query.csv` prefixed `{run}/` and their section (update issues) t
 | generation | accuracy (LLM judge, `--judge-model`; TRQA: numeric exact match), correct, evaluated, judge errors | QA |
 | | Auto-ARGUE nugget coverage and F1 (NeuCLIR: also the weighted ones), reports evaluated, without nuggets, empty, without citations, with unmapped citations, judge failures | reports |
 | trajectory | searches, agent tokens (per query, means), forced answers, max iterations reached | all |
-| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], PRR [CI] (prediction rejection ratio over the full rejection curve: 1 oracle, 0 random), Brier and ECE (not for a ranking-only score: `tracer`, `rupa`, `saup` and the white-box methods), `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score, Belief LLM score (tie-broken); `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `tracer_text`: TRACER text-only (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `sp`, `perplexity`, `mte`, `self_certainty`: SP, Perplexity, MTE, Self-certainty, each (last), (mean), (max); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER text-only (tuned, CV); RUPA (tuned, CV) | QA |
+| uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], PRR [CI] (prediction rejection ratio over the full rejection curve: 1 oracle, 0 random), Brier and ECE (not for a ranking-only score: `tracer`, `rupa`, `saup` and the white-box methods), `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `tracer_text`: TRACER text-only (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `sp`, `perplexity`, `mte`, `self_certainty`: SP, Perplexity, MTE, Self-certainty, each (last), (mean), (max); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER text-only (tuned, CV); RUPA (tuned, CV) | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
 | cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM | all |
-| belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels) |
+| belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; each belief score's PRR (g_last) [CI] and PRR (g_traj) [CI]; update issue table (below); `belief_model` runs | QA datasets (qrels) |
 
 CIs are 95% percentile bootstrap intervals over queries (1000 resamples, `evaluation.shared.measures`). Nothing else is
 computed: no @k tables, NDCG, MAP, GradedRecall, cited-doc or fusion metrics, soft match or length statistics (the
@@ -687,9 +690,7 @@ text after a "%" value accepted), on every judged query; a query without a state
 tool call or narration as the final text) is scored 0.5 (unknown) and counted in the `missing` row, its
 per_query.csv cell left blank. `Belief rule-based` (the fixed function of the final statuses,
 `certainty_formula`: the mean of the status probabilities of the beliefs the updater judges, aggregates left out) and
-`Belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) and `Belief LLM score
-(tie-broken)` (s_T with the queries sharing one WEP ordered by the rule-based score: 0.99 s_T + 0.01 `certainty_formula`,
-`Score.tie_break`) of a `belief_model` run, on the
+`Belief LLM score` (s_T, the final scorer's WEP on b_T and the answer, the headline) of a `belief_model` run, on the
 queries with y and the LLM score. The verbalized confidence and belief rows can therefore have different n (verbalized confidence covers every
 judged query of the run). Rows: AUROC [CI], PRR [CI], Brier and ECE [CI] for every score (Brier and ECE not for a ranking-only score). On a report dataset (`uq/report.py`)
 s_T is the certainty of the final belief (the mean of the aspects' status probabilities; a report has no
@@ -716,8 +717,20 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
 - `issues.py`: `update calls` (every call, the final update's included) and `update calls: format gate failed`
   (the share whose reply did not parse or has a `gate` code); below the table, every issue code that occurs, with
   its effect, training role, count and the share of calls it occurs in.
+- `score_gold.py`: the belief score against a graded gold (no per-query column). Per query, with the gold
+  documents = the query's qrels: **trajectory recall** = the gold documents shown to the belief model over the
+  trajectory / all gold documents (the documents the agent saw, so it equals the query's Recall@N and is the same
+  for every belief model); **last belief recall** = the gold documents the belief model attached to a belief (any
+  document in the final record's `references`, the belief trace: any belief, any candidate, against or not, a
+  candidate removed later included; agent-turn references left out) / all gold documents (it depends on this
+  belief model). **g_traj** = correct x trajectory recall,
+  **g_last** = correct x last belief recall: a wrong answer has g = 0, a correct one the share of the gold documents
+  found. Rows, for each belief score (rule-based, LLM score): `{score} PRR (g_last)` and `{score} PRR (g_traj)` [CI],
+  the PRR with g as the answer's quality (1 for the ranking by g itself, 0 for a random one; with g = correct it is
+  the uncertainty group's PRR on the same queries), on the judged queries with gold documents and the LLM score (n per score).
 
-The terminal log prints one block: one line per group of the generation, then per uq run its lines:
+The terminal log prints one block: one line per group of the generation, then per uq run its uncertainty line
+(cost and belief are in `metrics.md` only):
 
 ```
 EVALUATION  trqa_test / wiki2 / oss_20b / uq runs: belief_model/qwen3.8_27b_api, verbalized_confidence  (n=200; scored now: generation, belief_model/qwen3.8_27b_api, verbalized_confidence)
@@ -726,8 +739,6 @@ generation   accuracy 0.185 (37/200)
 trajectory   searches 26.6 | agent tok 551912 | forced 0
 [belief_model/qwen3.8_27b_api]
 uncertainty  Belief rule-based AUROC 0.790 [0.70,0.86] Brier 0.397 (n 100) | Belief LLM score AUROC 0.792 [0.69,0.87] Brier 0.233 (n 100)
-cost         tokens 101751 | calls 24.0 (n 100)
-belief       evidence uptake 0.760 [0.67,0.84] (n 75) | false uptake 0.329 [0.26,0.40] (n 92) | update calls 2257 | format gate failed 0.009
 [verbalized_confidence]
 uncertainty  Verbalized confidence AUROC 0.798 [0.71,0.87] Brier 0.636 (n 200, missing 0)
 ```
@@ -754,7 +765,7 @@ src/evaluation/
 ├── trajectory/      TrajectoryEvaluator (agent.py)
 └── uq/              every uq run: UncertaintyEvaluator (scores.py), ReportUncertaintyEvaluator (report.py),
                      CostEvaluator (cost.py); belief_model/: EvidenceUptakeEvaluator (uptake.py),
-                     IssueEvaluator (issues.py), belief_model runs only
+                     IssueEvaluator (issues.py), ScoreGoldEvaluator (score_gold.py), belief_model runs only
 ```
 
 ### Report evaluation (Auto-ARGUE)

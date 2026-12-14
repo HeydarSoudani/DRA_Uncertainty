@@ -139,9 +139,10 @@ def read_accuracy(run_dir: Path) -> Dict[str, Optional[bool]]:
 def teacher_bank(dataset: str, teacher: str, kind: str = GOLD_BELIEFS):
     """The bank of *dataset*'s beliefs of *kind* as the uq stage's belief
     model on the teacher label *teacher* (``TrainingConfig.teacher``) banks them (``build_belief_source``), read
-    only.  Silver: the extractor's (the teacher's init on the question;
-    model, shape, cap and prompt in the key).  Gold: those made from the
-    dataset's annotation with the teacher's texts
+    only: the teacher's own bank (``layout.belief_bank_path``).  Silver:
+    the extractor's (the teacher's init on the question; model, shape, cap
+    and prompt in the key).  Gold: those made from the dataset's
+    annotation with the teacher's texts
     (``init.factory.dataset_gold_beliefs``: its producer sets the key)."""
     from uncertainty_quantification.methods.belief_model import BankedBeliefSource, LLMBeliefSource, bank_model_id, dataset_gold_beliefs
     from utils.models import resolve_uq_model, split_uq_model_label
@@ -151,11 +152,11 @@ def teacher_bank(dataset: str, teacher: str, kind: str = GOLD_BELIEFS):
     if kind == SILVER_BELIEFS:
         extractor = LLMBeliefSource(llm_client=None, max_beliefs=spec.max_beliefs, model_name=model_id,
                                     query_shape=spec.query_shape, kind=kind)
-        return BankedBeliefSource(extractor, belief_bank_path(dataset, ALL_SPLIT, kind))
+        return BankedBeliefSource(extractor, belief_bank_path(dataset, ALL_SPLIT, model_id, kind))
     if kind != GOLD_BELIEFS:
         raise ValueError(f"{dataset} has no {kind} beliefs")
-    return BankedBeliefSource(dataset_gold_beliefs(dataset, writer=model_id),
-                              belief_bank_path(dataset, ALL_SPLIT, GOLD_BELIEFS))
+    return BankedBeliefSource(dataset_gold_beliefs(dataset, model=model_id),
+                              belief_bank_path(dataset, ALL_SPLIT, model_id, GOLD_BELIEFS))
 
 
 def gold_annotated(dataset: str) -> Set[str]:

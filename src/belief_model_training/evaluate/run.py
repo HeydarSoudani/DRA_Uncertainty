@@ -3,9 +3,9 @@
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
 --uq-model {name}`` on the generated run of each agent (``shared.agent_models``,
 or the one given): the belief model
-over the saved trajectories (``uq/belief_model/{name}/``), then its
+over the saved trajectories (``uq/belief_model/{name}_{source}/``, source gold or silver), then its
 evaluation, added to the run's ``eval/metrics.md`` next to the other uq
-runs (``uq_method`` ``belief_model/{name}``: s_T AUROC, Brier and ECE
+runs (``uq_method`` ``belief_model/{name}_{source}``: s_T AUROC, Brier and ECE
 against y, the belief measures), with the agent's verbalized confidence
 as the baseline (``shared.inference.BASELINE_UQ_METHODS``; no LLM call,
 skipped once done).  *name* is any ``--uq-model`` of dra_inference: a

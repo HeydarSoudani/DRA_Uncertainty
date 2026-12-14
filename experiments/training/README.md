@@ -119,8 +119,8 @@ where the relevant passages of the gold pages come from (judged or chunk 1).
 | | `stats.json`, `dropped.jsonl` | one section per stage (`prepare`: the funnel of the checks, `corpus`, `web`; `relevance`, `gold_passages`, `split`); the dropped questions with their stage, filter and reasons |
 | `data/training_datasets` (shared by every training dataset, laid out like an inference dataset) | `queries/{dataset}.jsonl` | data_relevance: one row per query: the question and answer, its source, its split, its gold passages (see [Rows](#rows)) |
 | | `qrels/{dataset}.txt` | data_relevance: the gold documents of each query (TREC qrels, binary for every dataset) |
-| | `belief_bank/gold/{dataset}.jsonl` | the gold beliefs made from the annotation with the teacher's texts (stage teacher's uq runs, per query; stage filter for the rl and val episodes) |
-| | `belief_bank/silver/{dataset}.jsonl` | the extractor's silver beliefs (dra_inference; stage filter banks the teacher's for the queries of the sft and val episodes of `filter.sft_init_datasets`) |
+| | `belief_bank/gold/{model}/{dataset}.jsonl` | the gold beliefs made from the annotation with the teacher's texts (stage teacher's uq runs, per query; stage filter for the rl and val episodes) |
+| | `belief_bank/silver/{model}/{dataset}.jsonl` | the extractor's silver beliefs (dra_inference; stage filter banks the teacher's for the queries of the sft and val episodes of `filter.sft_init_datasets`) |
 
 | Dataset | Questions | Corpus | Splits |
 |---|---|---|---|
@@ -334,7 +334,7 @@ query becomes one row of `queries/{dataset}.jsonl` and its members (values and d
 (`wiki_partial`, `ecommerce`). The shared code is `training_datasets/trqa_val/`; its `files.annotation_line`
 also writes trqa_test's annotations (`src/indexing_corpus_dataset/trqa_test/build_trqa_test.py`), so the gold beliefs
 of training and inference are made from the same lines (`trqa_gold.MemberGoldBeliefs`; the member beliefs are
-given, the writer adds the query's qualifiers to the property and the aggregate, `fact_gold.member_beliefs`). The members are named by
+given, the belief model adds the query's qualifiers to the property and the aggregate, `fact_gold.member_beliefs`). The members are named by
 the page titles of their documents (HTML entities unescaped), so trqa_ecommerce_val needs the ecommerce corpus on disk.
 
 Left out of trqa_wiki12_val by data_prepare: the one query whose text is also a TRQA test query, and the 14 wiki2 ids that each name two
@@ -409,11 +409,11 @@ the job's GPUs, except with `$UQ_VLLM_API_BASE` set: the teacher is the server t
 on `api` the stage needs no GPU (the documents are read from the corpus by id).
 
 Each query's gold beliefs are made inside the uq stage, right before its updates, and banked in
-`data/training_datasets/belief_bank/gold/{dataset}.jsonl` (read from there by the next run): on infoseek_hard, frames, webshaper and openresearcher written from their facts (see [Rows](#rows)); on the TRQA datasets written from each query's members as
+`data/training_datasets/belief_bank/gold/{model}/{dataset}.jsonl` ({model}: the teacher's bank id; read from there by the next run): on infoseek_hard, frames, webshaper and openresearcher written from their facts (see [Rows](#rows)); on the TRQA datasets written from each query's members as
 facts (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py` `MemberGoldBeliefs`, as trqa_test's gold beliefs at inference). They are the gold beliefs of
 training (SFT replay, RL from gold beliefs). `--limit N` makes at most N belief lists. The gold beliefs of the `rl` split
 (no teacher run) and the teacher's silver init beliefs (the targets of the init samples) are made by stage filter.
-A query whose beliefs failed (a writer error) is asked again by the next run and left out of training until then; texts
+A query whose beliefs failed (a belief model call error) is asked again by the next run and left out of training until then; texts
 that failed for good (a hidden name stated or a broken layout) are banked as failed: the query is left out of training.
 
 ## Stage filter: What is trained on
@@ -446,7 +446,7 @@ it picks are replayed, and one whose replay differs is replaced by the next one 
 |---|---|
 | update | each update call (the final update too) whose saved reply answered its first attempt, and the teacher's reply |
 | score | the final score call, when its saved reply answered its first attempt, and the teacher's reply |
-| init | on `filter.sft_init_datasets` (infoseek_hard, webshaper, frames), each query of the split's episodes, outside the grid: the init prompt and the teacher's silver init beliefs (from the question alone, banked by stage filter in `belief_bank/silver/`), in the layout of the prompt's example; at most the prompt's cap of beliefs |
+| init | on `filter.sft_init_datasets` (infoseek_hard, webshaper, frames), each query of the split's episodes, outside the grid: the init prompt and the teacher's silver init beliefs (from the question alone, banked by stage filter in `belief_bank/silver/{model}/`), in the layout of the prompt's example; at most the prompt's cap of beliefs |
 
 **Rules** (`filtering/rules.py`). The goal is samples balanced in accuracy and confidence, with rules simple enough to
 state in one line each:

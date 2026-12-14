@@ -68,7 +68,7 @@ classes import nothing heavy: a method imports its models when it runs.
 
 from typing import Dict, List, Type
 
-from .base import TIE_BREAK_WEIGHT, DocsOf, Score, UQContext, UQMethod, UQOutput, UQScorer
+from .base import DocsOf, Score, UQContext, UQMethod, UQOutput, UQScorer
 from .methods.belief_model.method import BeliefModelUQ
 from .methods.crg.method import CrgUQ
 from .methods.dog.method import DogUQ
@@ -121,5 +121,5 @@ def parse_methods(value: str) -> List[str]:
     return names
 
 
-__all__ = ["DocsOf", "Score", "TIE_BREAK_WEIGHT", "UQContext", "UQMethod", "UQOutput", "UQScorer",
+__all__ = ["DocsOf", "Score", "UQContext", "UQMethod", "UQOutput", "UQScorer",
            "UQ_METHODS", "method_class", "method_of_run", "parse_methods"]

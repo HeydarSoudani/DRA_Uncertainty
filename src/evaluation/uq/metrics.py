@@ -1,4 +1,4 @@
-"""The ``uncertainty`` group: its metric names and its log lines."""
+"""The ``uncertainty`` group: its metric names and its log line."""
 
 from typing import List, Optional
 
@@ -94,12 +94,3 @@ def run_log_line(rows: List[Row]) -> Optional[str]:
                 f" Brier {val(rows, GROUP, brier_vs(COVERAGE))}"
                 f" (n {val(rows, GROUP, QUERIES_SCORED)})")
     return None
-
-
-def cost_log_line(rows: List[Row]) -> Optional[str]:
-    """``cost         tokens 23102 | calls 26.4 (n 188)``; None without a cost row."""
-    if not get(rows, COST_GROUP, TOKENS):
-        return None
-    return (f"cost         tokens {val(rows, COST_GROUP, TOKENS, 0)}"
-            f" | calls {val(rows, COST_GROUP, CALLS, 1)}"
-            f" (n {n(rows, COST_GROUP, TOKENS)})")

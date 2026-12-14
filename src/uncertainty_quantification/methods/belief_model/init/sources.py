@@ -268,8 +268,10 @@ class BankedBeliefSource(BeliefSource):
     the query, decides its beliefs) and, per query,
     ``inner.query_bank_fields``: the extractor (``LLMBeliefSource``:
     model, query shape, cap, prompt hash) or a gold producer
-    (``fact_gold.GoldFromFacts``: the writer, the query shape, the prompt
-    hash, the checks' version and a hash of the query's facts).
+    (``fact_gold.GoldFromFacts``: the belief model, the query shape, the
+    prompt hash, the checks' version and a hash of the query's facts).
+    Both name the belief model ``model``: a bank holds one belief model's
+    lines (``layout.belief_bank_path``).
 
     The bank (``layout.belief_bank_path``) is a JSONL file, one line per
     query and setting: the query id and text, ``inner.bank_fields`` (and
@@ -394,10 +396,6 @@ class BankedBeliefSource(BeliefSource):
         if banked is not None:
             return self._banked(banked)
         return beliefs, {**info, "bank": "added" if beliefs else "failed"}
-
-
-# Model name in the belief info of gold beliefs (``fact_gold.py``).
-GOLD_BELIEF_MODEL = "gold"
 
 
 class FallbackBeliefSource(BeliefSource):

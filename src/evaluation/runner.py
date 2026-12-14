@@ -40,8 +40,8 @@ from .shared.log import RULE, log_lines
 from .shared.result import NO_RUN, GroupResult, Row, Section
 from .trajectory import TrajectoryEvaluator
 from .uq import (CostEvaluator, DogCalibrationEvaluator, EvidenceUptakeEvaluator, IssueEvaluator,
-                 ReportUncertaintyEvaluator, RupaEvaluator, SufficientContextEvaluator, TracerEvaluator,
-                 UncertaintyEvaluator)
+                 ReportUncertaintyEvaluator, RupaEvaluator, ScoreGoldEvaluator, SufficientContextEvaluator,
+                 TracerEvaluator, UncertaintyEvaluator)
 
 logger = logging.getLogger(__name__)
 
@@ -64,11 +64,13 @@ EVALUATORS = (
     CostEvaluator,                # cost, every method recording tokens
     EvidenceUptakeEvaluator,      # belief (QA), belief_model
     IssueEvaluator,               # belief, belief_model
+    ScoreGoldEvaluator,           # belief (QA, reads ctx.accuracy), belief_model: rows only
 )
 
-#: The log block: the generation's lines, then each uq run's.
+#: The log block: the generation's lines, then each uq run's (its uncertainty
+#: line only: the cost and belief groups are in ``metrics.md`` only).
 GENERATION_LOG_LINES = (retrieval.metrics.log_line, generation.metrics.log_line, trajectory.metrics.log_line)
-RUN_LOG_LINES = (uq.metrics.run_log_line, uq.metrics.cost_log_line, uq.belief_model.metrics.run_log_line)
+RUN_LOG_LINES = (uq.metrics.run_log_line,)
 
 
 @dataclass

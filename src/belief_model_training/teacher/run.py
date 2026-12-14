@@ -5,10 +5,10 @@ Per agent (``shared.agent_models``, or the one given),
 --uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
 ``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft`` or ``val``
 split: the teacher belief model over the saved trajectories (the uq run
-``belief_model/{teacher}``, ``uq/belief_model/{teacher}/`` of the run;
+``belief_model/{teacher}_gold``, ``uq/belief_model/{teacher}_gold/`` of the run;
 *teacher*: its label ``{name}_{backend}``, ``TrainingConfig.teacher``), the
 SFT samples of stage filter, and its evaluation (s_T against y) in the
-run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}``), next
+run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}_gold``), next
 to the agent's verbalized confidence (``uq/verbalized_confidence/``, uq_method
 ``verbalized_confidence``; no LLM call), the baseline it is compared with
 (``shared.inference.BASELINE_UQ_METHODS``).  The
@@ -79,5 +79,5 @@ def run_teacher(cfg: TrainingConfig, dataset: str, split: str, agent_models: Lis
         run_dra_inference(cfg, stage="uq", dataset=dataset, subset=split, agent_model=agent_model,
                           uq_model=teacher, belief_source=GOLD_BELIEFS, limit=limit, query_ids=queries)
         print(f"[stage teacher] {dataset}/{split}/{agent_model}: teacher beliefs in "
-              f"{belief_uq_dir(run_dir, teacher).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE} "
+              f"{belief_uq_dir(run_dir, teacher, dataset, GOLD_BELIEFS).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE} "
               f"(next to {', '.join(BASELINE_UQ_METHODS)})")

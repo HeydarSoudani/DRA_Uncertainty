@@ -7,8 +7,9 @@ belief model (:data:`UQ_METHOD`), the method training trains, and the
 agent's verbalized confidence (:data:`BASELINE_UQ_METHODS`), a baseline
 with no LLM call, scored in the same ``eval/metrics.md`` for comparison.
 Training reads the belief model's files only, those of the uq run
-``belief_model/{label}`` (:func:`belief_uq_run`; *label*: the model on its
-backend, ``utils.models.uq_model_label``, e.g. ``qwen3.8_27b_vllm``).
+``belief_model/{label}_{source}`` (:func:`belief_uq_run`; *label*: the model
+on its backend, ``utils.models.uq_model_label``, e.g. ``qwen3.8_27b_vllm``;
+*source*: the effective belief source, gold or silver).
 """
 
 import subprocess
@@ -31,19 +32,20 @@ UQ_METHOD = "belief_model"
 BASELINE_UQ_METHODS = ("verbalized_confidence",)
 
 
-def belief_uq_run(model: str) -> str:
+def belief_uq_run(model: str, dataset: str, belief_source: str) -> str:
     """The uq run of the belief model on *model* (a uq model label,
-    ``{--uq-model}_{backend}``):
+    ``{--uq-model}_{backend}``) with *belief_source* beliefs on *dataset*
+    (``BeliefModelUQ.run_name``, e.g. ``belief_model/qwen3.8_27b_vllm_gold``):
     its folder under the run's ``uq/``, its key in ``run_config.json``'s
     ``uq_methods`` and its ``uq_method`` in ``eval/metrics.md``."""
     from uncertainty_quantification import method_class
-    return method_class(UQ_METHOD).run_name(model)
+    return method_class(UQ_METHOD).run_name(model, dataset, {"belief_source": belief_source})
 
 
-def belief_uq_dir(run_dir: Path, model: str) -> Path:
+def belief_uq_dir(run_dir: Path, model: str, dataset: str, belief_source: str) -> Path:
     """The folder of :func:`belief_uq_run` in *run_dir*."""
     from utils.run_files import uq_dir
-    return uq_dir(run_dir, belief_uq_run(model))
+    return uq_dir(run_dir, belief_uq_run(model, dataset, belief_source))
 
 
 def belief_schema_version() -> int:
@@ -64,14 +66,14 @@ def check_belief_source(run_dir: Optional[Path], dataset: str, model: str, belie
 
     if run_dir is None:
         return
-    saved = uq_config_of(read_run_config(run_dir), belief_uq_run(model)) or {}
+    saved = uq_config_of(read_run_config(run_dir), belief_uq_run(model, dataset, belief_source)) or {}
     old = saved.get("belief_source_effective")
     new = effective_belief_source(belief_source, dataset)
     if old is not None and old != new:
         raise SystemExit(
-            f"{belief_uq_dir(run_dir, model)}: made from {old} beliefs; a run with {new} beliefs "
+            f"{belief_uq_dir(run_dir, model, dataset, belief_source)}: made from {old} beliefs; a run with {new} beliefs "
             f"would remove those files (one belief source per model and run). Move or remove the folder "
-            f"and its entry {belief_uq_run(model)!r} in run_config.json uq_methods first.")
+            f"and its entry {belief_uq_run(model, dataset, belief_source)!r} in run_config.json uq_methods first.")
 
 
 def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: Optional[str], agent_model: str,

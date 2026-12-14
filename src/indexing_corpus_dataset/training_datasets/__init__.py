@@ -24,7 +24,7 @@ queries/D.jsonl (the question, answer, source, split and gold passages,
 ``annotation/rows.py``; no beliefs), its qrels in qrels/D.txt, the facts of each
 query in annotations/D.jsonl (statement with its value blanked, passages and
 value; TRQA: one per member, with the property and aggregation;
-``annotation/facts.py``) and its silver beliefs in belief_bank/silver/D.jsonl.  The splits ``sft``, ``rl`` and ``val``
+``annotation/facts.py``) and its silver beliefs in belief_bank/silver/{model}/D.jsonl.  The splits ``sft``, ``rl`` and ``val``
 (``pipeline/splits.py``) are views of those files, read by
 ``dataset_loaders``.  Every build file (the LLM memories, the dropped
 questions, stats.json) stays in data_raw/training_datasets_raw/D.

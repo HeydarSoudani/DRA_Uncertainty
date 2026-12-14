@@ -1,8 +1,9 @@
 """The belief model as an uncertainty quantification method
 (``--uq-method belief_model``): :class:`BeliefModelUQ` and its scorer.
 
-The files of the belief model, under ``uq/belief_model/{model}/`` (one
-folder per belief LLM, ``--uq-model``; ``utils.run_files.uq``): one line per
+The files of the belief model, under ``uq/belief_model/{model}_{source}/`` (one
+folder per belief LLM, ``--uq-model``, and belief source, gold or silver,
+:meth:`BeliefModelUQ.run_name`; ``utils.run_files.uq``): one line per
 query in ``queries.jsonl`` (its meta, the step certainties and the final
 record's scores), and per query ``queries/{query_id}.jsonl`` (its detail)
 and ``queries/{query_id}.md`` (the readable belief).
@@ -94,7 +95,7 @@ observations that entered in the step (with their verified spans).  The
 final line's ``certainty`` is s_T and its ``references`` gathers every
 belief's observations over the sample, and the candidates the update
 removed from it (``removed``, never shown).  The readable belief is in
-``uq/belief_model/{model}/queries/{query_id}.md`` (``uncertainty_quantification.methods.belief_model.views.log_view``).
+``uq/belief_model/{model}_{source}/queries/{query_id}.md`` (``uncertainty_quantification.methods.belief_model.views.log_view``).
 
 The changes of every earlier schema are in
 ``uncertainty_quantification/methods/belief_model/SCHEMA_CHANGELOG.md``.
@@ -133,14 +134,11 @@ class BeliefModelUQ(UQMethod):
     detail_fields = ("beliefs", "references", "agent_turn", "reply")
     #: The rule-based score is the mean status probability of the final
     #: beliefs; the LLM score (s_T, the headline) is the final scorer's, set
-    #: only when the scorer ran; the tie-broken LLM score orders the queries
-    #: sharing one of its 7 words by the rule-based score.
+    #: only when the scorer ran.
     scores = (
         Score("Belief rule-based", "belief_rule_based", "certainty_formula"),
         Score("Belief LLM score", "belief_llm_score", "certainty", headline=True,
               requires="final_score", label_field="certainty_label"),
-        Score("Belief LLM score (tie-broken)", "belief_llm_score_tie_broken", "certainty",
-              requires="final_score", tie_break="certainty_formula"),
     )
     #: A report's s_T: the certainty of its final belief (no final scorer).
     report_field = "certainty"
@@ -148,6 +146,16 @@ class BeliefModelUQ(UQMethod):
     def __init__(self, ctx: UQContext) -> None:
         super().__init__(ctx)
         self._source = None
+
+    @classmethod
+    def run_name(cls, uq_model_name: Optional[str], dataset: str, options: Dict[str, Any]) -> str:
+        """``belief_model/{model}_{source}``: the effective belief source
+        (``layout.effective_belief_source``, gold or silver) ends the name,
+        so the runs of both sources of one model stay side by side, e.g.
+        ``belief_model/qwen3.5_4b_vllm_silver``."""
+        from indexing_corpus_dataset.shared.layout import effective_belief_source
+        source = effective_belief_source(options["belief_source"], dataset)
+        return f"{super().run_name(uq_model_name, dataset, options)}_{source}"
 
     @classmethod
     def check_inputs(cls, dataset: str, split: str, data_path: Optional[str], uq_model: Optional[str],

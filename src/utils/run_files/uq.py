@@ -3,7 +3,8 @@ detail of a method that has one (``uq/{run}/queries/{qid}.jsonl``).
 
 One folder per uncertainty quantification run of the generation (a *run*:
 ``{method}/{model}`` for a method that calls an LLM, e.g.
-``belief_model/qwen3.5_9b_vllm``, or ``{method}`` for one that calls none, e.g.
+``p_true/qwen3.5_9b_vllm`` (the belief model adds its belief source,
+``belief_model/qwen3.5_9b_vllm_gold``), or ``{method}`` for one that calls none, e.g.
 ``verbalized_confidence``; ``uncertainty_quantification.UQMethod.run_name``).
 A method returns per query a ``meta`` record, zero or more ``step`` records
 and a ``final`` record (``UQOutput``); :func:`save_uq_query` saves them in
@@ -303,11 +304,12 @@ def read_uq_detail(run_dir: Union[str, Path], run: str, query_id: str,
     return steps, detail
 
 
-def load_uq_steps(run_dir: Union[str, Path], run: str,
-                  queries: Dict[str, UQQuery]) -> Dict[str, List[Dict[str, Any]]]:
-    """``{qid: steps}`` of *queries* (:func:`load_uq_queries`), read from
-    their detail files with their step scores (:func:`read_uq_detail`)."""
-    return {qid: read_uq_detail(run_dir, run, qid, q.step_scores)[0] for qid, q in queries.items()}
+def load_uq_details(run_dir: Union[str, Path], run: str,
+                    queries: Dict[str, UQQuery]) -> Dict[str, Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
+    """``{qid: (steps, detail)}`` of *queries* (:func:`load_uq_queries`),
+    read from their detail files: the steps with their step scores and the
+    final's detail fields (:func:`read_uq_detail`)."""
+    return {qid: read_uq_detail(run_dir, run, qid, q.step_scores) for qid, q in queries.items()}
 
 
 def read_uq_query(run_dir: Union[str, Path], run: str, query_id: str,

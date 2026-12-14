@@ -14,9 +14,10 @@ here, a method's own diagnostics in its directory.
     cv.py          what the calibrated scores share (``UQMethod.calibrated_scores``):
                    DoG's repeats, folds and class minimum, the rows paired
                    with their labels, the outer folds
-    metrics.py     the names and log lines of ``uncertainty`` and ``cost``
+    metrics.py     the names of ``uncertainty`` and ``cost``, the log line
+                   of ``uncertainty``
     belief_model/  the belief model's diagnostics: evidence uptake, update
-                   issues                                    group ``belief``
+                   issues, the belief score vs gold          group ``belief``
     dog/           DogCalibrationEvaluator: DoG's per-run nested-CV
                    calibration of its saved features; QA     group ``uncertainty``
     sufficient_context/  SufficientContextEvaluator: the per-run logistic
@@ -33,7 +34,7 @@ Every score here is read against the generation group's output (the answer
 verdicts or the Auto-ARGUE records), never judged again; no LLM call.
 """
 
-from .belief_model import EvidenceUptakeEvaluator, IssueEvaluator, evidence_uptake, issue_summary
+from .belief_model import EvidenceUptakeEvaluator, IssueEvaluator, ScoreGoldEvaluator, evidence_uptake, issue_summary, score_gold
 from .cost import CostEvaluator, uq_cost
 from .dog import DogCalibrationEvaluator, dog_calibration
 from .report import ReportUncertaintyEvaluator, report_scores
@@ -43,7 +44,7 @@ from .sufficient_context import SufficientContextEvaluator, sufficient_context_s
 from .tracer import TracerEvaluator, tracer_scores, tracer_u_scores
 
 __all__ = ["CostEvaluator", "DogCalibrationEvaluator", "EvidenceUptakeEvaluator", "IssueEvaluator",
-           "ReportUncertaintyEvaluator", "RupaEvaluator", "SufficientContextEvaluator", "TracerEvaluator", "UncertaintyEvaluator",
-           "dog_calibration", "evidence_uptake", "issue_summary", "report_scores", "rupa_scores",
+           "ReportUncertaintyEvaluator", "RupaEvaluator", "ScoreGoldEvaluator", "SufficientContextEvaluator", "TracerEvaluator", "UncertaintyEvaluator",
+           "dog_calibration", "evidence_uptake", "issue_summary", "report_scores", "rupa_scores", "score_gold",
            "sufficient_context_scores",
            "tracer_scores", "tracer_u_scores", "uq_cost", "uq_scores"]

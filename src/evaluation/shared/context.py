@@ -115,8 +115,10 @@ class EvalContext:
     uq_files: Dict[str, Any] = field(default_factory=dict)
     accuracy: Dict[str, Any] = field(default_factory=dict)
     report: Dict[str, Any] = field(default_factory=dict)
-    #: The step records read by :meth:`uq_steps` (per run: not copied by ``replace``).
+    #: The step records and final details read by :meth:`uq_steps` and
+    #: :meth:`uq_final_details` (per run: not copied by ``replace``).
     _uq_steps: Optional[Dict[str, List[Dict[str, Any]]]] = field(default=None, init=False, repr=False)
+    _uq_final_details: Optional[Dict[str, Dict[str, Any]]] = field(default=None, init=False, repr=False)
 
     @property
     def finals(self) -> Dict[str, Optional[Dict[str, Any]]]:
@@ -128,11 +130,24 @@ class EvalContext:
         """``{query_id: step score columns}`` of *uq_files* (None: none)."""
         return {q: f.step_scores for q, f in self.uq_files.items()}
 
-    def uq_steps(self) -> Dict[str, List[Dict[str, Any]]]:
-        """``{query_id: step records}`` of *uq_files*, read once from the
-        run's detail files with their step scores
-        (``utils.run_files.load_uq_steps``)."""
+    def _read_details(self) -> None:
+        """Read the run's detail files once (``utils.run_files.load_uq_details``)."""
         if self._uq_steps is None:
-            from utils.run_files import load_uq_steps
-            self._uq_steps = load_uq_steps(self.run_dir, self.run, self.uq_files)
+            from utils.run_files import load_uq_details
+            loaded = load_uq_details(self.run_dir, self.run, self.uq_files)
+            self._uq_steps = {q: steps for q, (steps, _) in loaded.items()}
+            self._uq_final_details = {q: detail for q, (_, detail) in loaded.items()}
+
+    def uq_steps(self) -> Dict[str, List[Dict[str, Any]]]:
+        """``{query_id: step records}`` of *uq_files*, read from the run's
+        detail files with their step scores."""
+        self._read_details()
         return self._uq_steps
+
+    def uq_final_details(self) -> Dict[str, Dict[str, Any]]:
+        """``{query_id: the final's detail fields}`` of *uq_files* (``{}``
+        when the detail file has no final record), read from the run's
+        detail files; for the belief model, b_T's ``beliefs`` and
+        ``references``."""
+        self._read_details()
+        return self._uq_final_details

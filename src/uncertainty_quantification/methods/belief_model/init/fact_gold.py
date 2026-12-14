@@ -3,7 +3,8 @@ belief model first needs them and banked (the producer of a
 ``BankedBeliefSource`` over the gold bank,
 ``layout.belief_bank_path(..., "gold")``):
 
-    GoldFromFacts     the writer, whatever the facts come from
+    GoldFromFacts     the beliefs written from facts, whatever the facts
+                      come from
     FactGoldBeliefs   a query of a training dataset with annotated facts
                       (infoseek_hard, frames: multi-hop; webshaper:
                       multi-clue)
@@ -11,25 +12,25 @@ belief model first needs them and banked (the producer of a
 and, in ``trqa_gold.py``, the multi-member queries whose facts are their
 members (trqa_test and the TRQA training datasets).
 
-A writer LLM (the run's ``belief_model``, native reasoning off) gets the
+The belief model (the run's ``belief_model``, native reasoning off) gets the
 belief init prompt of the query's shape with what it reads besides the
 query (``writer_input``; ``prompts.BELIEF_INIT_WITH_FACTS_SYSTEMS``, the
 shape's ``---*_with_facts---`` sections of ``belief_init/<shape>.txt``)
 and replies as the initializer does, in the query's words.  A multi-hop or
-multi-clue query's writer reads its facts (statement and value each,
+multi-clue query's belief model reads its facts (statement and value each,
 ``facts_block``; the gold passages only decide which facts are kept,
 ``useful_facts``): they only show which entities the query needs and in
 which order.
 
-A multi-member query's writer reads its given member beliefs in place of
+A multi-member query's belief model reads its given member beliefs in place of
 facts: code writes one "<member>: <property>" per member
 (``given_beliefs``: in the facts' order, under its name, with the
-dataset's property label), the writer copies them, adds the query's
+dataset's property label), the belief model copies them, adds the query's
 qualifiers (a year, a unit) to the property and adds the aggregate
-(``member_beliefs``).  The members are never the writer's choice: code
-keeps the members' names and order, takes the writer's property when it
+(``member_beliefs``).  The members are never the belief model's choice: code
+keeps the members' names and order, takes the belief model's property when it
 is one for every member and contains the dataset's label, else keeps the
-given beliefs (a warning), and takes the writer's last belief as the
+given beliefs (a warning), and takes the belief model's last belief as the
 aggregate.
 
 The list is kept when it states neither the answer nor any fact value
@@ -38,13 +39,13 @@ of the row (``entity_names``) that the query does not name (a member a
 multi-member belief names is never hidden, ``hidden_names``), has
 the shape's layout (multi-clue: the target "meets B1 to B<k>";
 multi-member: an aggregate after the member beliefs, ``member_beliefs``)
-and refers only to earlier beliefs; else it fails for good (the writer
+and refers only to earlier beliefs; else it fails for good (the belief model
 runs at temperature 0, so asking again gives the same list): banked as
 final (``FINAL``), the query gets silver beliefs
 (``FallbackBeliefSource``).  A reply that is not JSON fails for good too.
 
-The bank key holds the writer, the prompt hash, the version of the checks
-(``GOLD_CHECK_VERSION``) and, per query, a hash of what the writer reads
+The bank key holds the belief model, the prompt hash, the version of the checks
+(``GOLD_CHECK_VERSION``) and, per query, a hash of what the belief model reads
 and the checks use (``query_bank_fields``), so changed facts or checks ask
 again.  The queries and annotations files are read at the first query that
 needs them (a producer built only to read the bank reads neither); a
@@ -58,7 +59,7 @@ Results:
 - rejected (a check failed, or the reply is not JSON): no beliefs, banked
   as final with the row;
 - no facts, no row or another query text: no beliefs, not banked;
-- the writer call failed (the API): no beliefs, not banked (asked again
+- the belief model's call failed (the API): no beliefs, not banked (asked again
   next run).
 """
 
@@ -81,19 +82,19 @@ from utils.io import iter_jsonl
 from ..core.types import MULTI_CLUE, MULTI_HOP, MULTI_MEMBER, Belief
 from ..prompts import BELIEF_INIT_WITH_FACTS_SYSTEMS, belief_init_with_facts_user
 from .parsing import belief_kinds, clue_layout, forward_refs
-from .sources import BANK_ONLY, FINAL, GOLD_BELIEF_MODEL, BeliefSource
+from .sources import BANK_ONLY, FINAL, BeliefSource
 
 #: The shapes whose gold beliefs can be written from facts.
 FACT_SHAPES = (MULTI_HOP, MULTI_CLUE, MULTI_MEMBER)
 # The subject of a fact written "the [property] of [entity] is [___]"
 # (frames, webshaper): an entity name, not a nested description.
 _SUBJECT_RE = re.compile(r"\bof \[([^\[\]]+)\] is \[___\]")
-#: The version of the checks of a reply and of what the writer reads
+#: The version of the checks of a reply and of what the belief model reads
 #: (``check_reply``, ``hidden_names``, ``leaked_names``, ``member_beliefs``,
 #: ``facts_block``, ``writer_input``, ``given_beliefs``), in the bank key:
 #: bump it whenever one of them changes.
 GOLD_CHECK_VERSION = "4"
-# Max tokens of the writer's reply.
+# Max tokens of the belief model's reply.
 WRITER_MAX_TOKENS = 4096
 
 
@@ -115,7 +116,7 @@ def _value_items(value: Any) -> List[str]:
 
 
 def _value_text(value: Any) -> str:
-    """A fact value as the writer reads it: a list value's items joined
+    """A fact value as the belief model reads it: a list value's items joined
     by ", " ("" for none)."""
     return ", ".join(t.strip() for t in value_texts(value) if t.strip())
 
@@ -140,7 +141,7 @@ def hidden_names(query: str, answers: List[str], facts: List[dict], allowed: Tup
 
 
 def facts_block(facts: List[dict]) -> str:
-    """The facts as the writer reads them: ``F<k>: <statement> (value: ...)``."""
+    """The facts as the belief model reads them: ``F<k>: <statement> (value: ...)``."""
     return "\n".join(f"F{k}: {f['statement']} (value: {_value_text(f['value']) or 'not given'})"
                      for k, f in enumerate(facts, 1))
 
@@ -171,7 +172,7 @@ def _member_index(members: List[str]):
 
 
 def _writer_property(texts: List[str], given: List[str], members: List[str], split) -> Tuple[Optional[str], str]:
-    """``(property, "")``: the property of the writer's member beliefs
+    """``(property, "")``: the property of the belief model's member beliefs
     *texts* (``member_beliefs``), one per given belief in the order of
     *members*, the same for every member and containing the dataset's
     label (the property of the *given* beliefs); ``(None, why)`` else."""
@@ -193,12 +194,12 @@ def _writer_property(texts: List[str], given: List[str], members: List[str], spl
 def member_beliefs(texts: List[str], given: List[str], members: List[str]
                    ) -> Tuple[Optional[List[str]], List[str], List[str]]:
     """``(beliefs, [], warnings)``: a multi-member query's beliefs from the
-    writer's belief *texts* ("" for an item without a text): one
+    belief model's belief *texts* ("" for an item without a text): one
     "<member>: <property>" per member of *members* (in order, under its
-    name), the writer's property with the query's qualifiers when every
+    name), the belief model's property with the query's qualifiers when every
     member has it (``_writer_property``), else the *given* member beliefs
-    (``GoldFromFacts.given_beliefs``, a warning), then the writer's last
-    belief, the aggregate; the writer's beliefs between the members and
+    (``GoldFromFacts.given_beliefs``, a warning), then the belief model's last
+    belief, the aggregate; the belief model's beliefs between the members and
     the aggregate are left out (a warning).  ``(None, problems, [])``
     when there are no given beliefs or the last belief has no text or is
     a member's."""
@@ -245,8 +246,8 @@ def check_reply(data: Dict[str, Any], shape: str, hidden: List[str], others: Lis
                 members: Tuple[str, ...] = (), given: Tuple[str, ...] = ()
                 ) -> Tuple[Optional[List[str]], List[str], List[str]]:
     """``(texts, [], warnings)``: the belief texts of the reply of the
-    writer of a *shape* query (``FACT_SHAPES``; a multi-member query's:
-    one per member of *members*, then the writer's aggregate,
+    belief model of a *shape* query (``FACT_SHAPES``; a multi-member query's:
+    one per member of *members*, then the belief model's aggregate,
     ``member_beliefs`` with its *given* member beliefs, the warnings its
     own), or ``(None, problems, [])``.  A belief without a text fails
     the reply, except a multi-member query's member belief (code writes
@@ -279,19 +280,20 @@ def check_reply(data: Dict[str, Any], shape: str, hidden: List[str], others: Lis
 
 class GoldFromFacts(BeliefSource):
     """The gold beliefs of a *shape* query from its facts
-    (``query_facts``, by the subclass), with the texts of *writer* (an LLM
-    name, the run's ``belief_model``; in the bank key:
-    ``init.factory.bank_model_id``).  *llm_client*: a client of *writer*;
-    None: the bank is only read (a query not banked cannot be written)."""
+    (``query_facts``, by the subclass), with the texts of belief model
+    *model* (the run's ``belief_model``; its bank id,
+    ``init.factory.bank_model_id``, in the bank key and the info as
+    ``model``).  *llm_client*: a client of *model*; None: the bank is only
+    read (a query not banked cannot be written)."""
 
     #: Where the rows and facts come from, in the bank key.
     SOURCE = ""
 
-    def __init__(self, shape: str, writer: str, llm_client: Any = None) -> None:
+    def __init__(self, shape: str, model: str, llm_client: Any = None) -> None:
         if shape not in FACT_SHAPES:
             raise ValueError(f"gold beliefs from facts need a shape of {FACT_SHAPES}, not {shape}")
         self.shape = shape
-        self.writer_model = writer
+        self.model = model
         self._llm_client = llm_client
         self._writer: Optional[JsonWriter] = None
         self._writer_lock = threading.Lock()
@@ -302,11 +304,11 @@ class GoldFromFacts(BeliefSource):
 
     @property
     def bank_fields(self) -> Dict[str, Any]:
-        return {"model": GOLD_BELIEF_MODEL, "source": self.SOURCE, "writer": self.writer_model,
-                "query_shape": self.shape, "prompt": PROMPT_HASHES[self.shape], "checks": GOLD_CHECK_VERSION}
+        return {"model": self.model, "source": self.SOURCE, "query_shape": self.shape,
+                "prompt": PROMPT_HASHES[self.shape], "checks": GOLD_CHECK_VERSION}
 
     def query_bank_fields(self, query_id: Optional[str], query: str) -> Dict[str, Any]:
-        """The hash of what the writer reads and the checks use for the
+        """The hash of what the belief model reads and the checks use for the
         query (its facts block or given beliefs, hidden names and members);
         None without facts (nothing is banked)."""
         inputs = self._inputs(str(query_id), query)
@@ -321,14 +323,14 @@ class GoldFromFacts(BeliefSource):
         with self._writer_lock:
             if self._writer is None:
                 if self._llm_client is None:
-                    raise RuntimeError(f"gold beliefs of {self.writer_model}: no LLM client, the bank is read only "
+                    raise RuntimeError(f"gold beliefs of {self.model}: no LLM client, the bank is read only "
                                        "(build the source with build_belief_source to write missing ones)")
-                self._writer = JsonWriter(self.writer_model, WRITER_MAX_TOKENS, self._llm_client)
+                self._writer = JsonWriter(self.model, WRITER_MAX_TOKENS, self._llm_client)
             return self._writer
 
     def query_facts(self, query_id: str, query: str) -> Tuple[Optional[dict], List[dict], Optional[str]]:
         """``(row, facts, None)``: the query's row and the facts that give
-        the writer something (a value or a gold passage); ``(None, [],
+        the belief model something (a value or a gold passage); ``(None, [],
         why)`` when it has none."""
         raise NotImplementedError
 
@@ -342,13 +344,13 @@ class GoldFromFacts(BeliefSource):
         return ()
 
     def given_beliefs(self, row: dict) -> Tuple[str, ...]:
-        """The beliefs the writer is given (a multi-member query's member
+        """The beliefs the belief model is given (a multi-member query's member
         beliefs); none by default."""
         return ()
 
     @staticmethod
     def writer_input(facts: List[dict], given: Tuple[str, ...]) -> str:
-        """What the writer reads besides the query: the *given* beliefs,
+        """What the belief model reads besides the query: the *given* beliefs,
         "B<k>: <text>" each, else the facts (``facts_block``)."""
         if given:
             return "\n".join(f"B{k}: {text}" for k, text in enumerate(given, 1))
@@ -384,15 +386,14 @@ class GoldFromFacts(BeliefSource):
         return row, facts, members, hidden, others
 
     def get(self, query_id: Optional[str], query: str) -> Tuple[List[Belief], Dict[str, Any]]:
-        base: Dict[str, Any] = {"model": GOLD_BELIEF_MODEL, "query_shape": self.shape, "belief_source": GOLD_BELIEFS,
-                                "writer": self.writer_model}
+        base: Dict[str, Any] = {"model": self.model, "query_shape": self.shape, "belief_source": GOLD_BELIEFS}
         row, facts, members, hidden, others = self._inputs(str(query_id), query, take=True)
         if row is None:
             return [], {**base, "errors": [f"gold beliefs: {facts}"]}
         if self._llm_client is None:
-            # A read-only source (no writer): not a call failure
+            # A read-only source (no LLM client): not a call failure
             # (``sources.INIT_CALL_ERRORS``), not banked.
-            return [], {**base, "errors": [f"gold beliefs: not banked, no LLM client of {self.writer_model} to "
+            return [], {**base, "errors": [f"gold beliefs: not banked, no LLM client of {self.model} to "
                                            "write them"]}
         bank_only = {"row": {**row, "facts": facts}}
         given = self.given_beliefs(row)
@@ -419,7 +420,7 @@ class GoldFromFacts(BeliefSource):
 
 
 def useful_facts(facts: List[dict]) -> List[dict]:
-    """The *facts* that give the writer something: a value or a gold passage."""
+    """The *facts* that give the belief model something: a value or a gold passage."""
     return [f for f in facts if _value_text(f.get("value")) or f.get("doc_ids")]
 
 
@@ -449,9 +450,9 @@ class FactGoldBeliefs(GoldFromFacts):
 
     SOURCE = "training_dataset_facts"
 
-    def __init__(self, dataset: str, writer: str, llm_client: Any = None,
+    def __init__(self, dataset: str, model: str, llm_client: Any = None,
                  data_root: Optional[Path | str] = None) -> None:
-        super().__init__(DATASET_SPECS[dataset].query_shape, writer, llm_client)
+        super().__init__(DATASET_SPECS[dataset].query_shape, model, llm_client)
         self.path, self.annotations = gold_inputs(dataset, data_root=data_root)
         require_inputs(self.path, self.annotations)
         self._loaded: Optional[Tuple[Dict[str, dict], Dict[str, dict]]] = None

@@ -64,7 +64,7 @@ REPO_DATA_RAW_ROOT = REPO_ROOT / "data_raw"
 
 # The training datasets (``BUILT_DATASETS``), all in one folder like an
 # inference dataset's: ``TRAINING_DATASETS_ROOT/queries/{dataset}.jsonl``,
-# ``qrels/{dataset}.txt``, ``belief_bank/{gold,silver}/{dataset}.jsonl`` and
+# ``qrels/{dataset}.txt``, ``belief_bank/{gold,silver}/{model}/{dataset}.jsonl`` and
 # ``annotations/{dataset}.jsonl`` (their corpus: ``DATA_ROOT/wiki_web``'s for
 # ``layout.WIKI_WEB_DATASETS``, trqa_test's for the TRQA ones).  Each is
 # built in its own folder of ``TRAINING_RAW_ROOT/{dataset}``: the source as

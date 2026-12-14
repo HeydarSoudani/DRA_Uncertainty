@@ -8,7 +8,7 @@ data size):
   chain's update calls): mean, median, 90th percentile, max.
 
 The teacher's s_T against y (stage teacher) is in the run's ``eval/metrics.md``
-(``uq_method`` ``belief_model/{teacher}``), written by dra_inference's uq stage.
+(``uq_method`` ``belief_model/{teacher}_gold``), written by dra_inference's uq stage.
 
 Printed and written to ``{BELIEF_TRAINING_ROOT}/stats/{dataset}_{split}_{retriever}_{agent}_{backend}.json``
 (the run's retriever and agent backend, as the run directories).

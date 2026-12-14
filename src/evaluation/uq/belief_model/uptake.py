@@ -1,7 +1,7 @@
 """Evidence uptake: does the belief's certainty s_t rise when the agent finds
 a gold document, and stay put when it finds none?
 
-Reads one belief model's step records (``uq/belief_model/{model}/{qid}.jsonl``) and
+Reads one belief model's step records (``uq/belief_model/{model}_{source}/{qid}.jsonl``) and
 the run's qrels.  QA datasets only: the qrels of a report dataset are
 pooled, so an unjudged relevant document would count as a no-evidence
 document.

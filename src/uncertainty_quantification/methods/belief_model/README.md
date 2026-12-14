@@ -127,7 +127,7 @@ The changes of each earlier `schema_version` are in
 ### Step record
 
 One per iteration, saved by `utils.run_files.save_uq_query` as one `step`
-line of the query's detail file `uq/belief_model/{model}/queries/{query_id}.jsonl`
+line of the query's detail file `uq/belief_model/{model}_{source}/queries/{query_id}.jsonl`
 (its `certainty` in the summary line's `step_scores`, `queries.jsonl`); flat
 scalars first, nested detail last:
 

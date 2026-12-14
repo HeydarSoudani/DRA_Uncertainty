@@ -53,6 +53,8 @@ holds the data and output roots) so any module can import it without pulling
 heavy dependencies.
 """
 
+import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -437,22 +439,40 @@ def extraction_kind(dataset: str) -> str:
     return GOLD_BELIEFS if DATASET_SPECS[dataset].gold_beliefs == QUESTION_GOLD else SILVER_BELIEFS
 
 
-def belief_bank_path(dataset: str, split: str, kind: str | None = None) -> Path:
-    """Return the bank of the beliefs the extractor lists for a split
-    (*kind*: ``extraction_kind`` by default), e.g.
-    ``BELIEF_ROOT/ragtime/belief_bank/gold/beliefs_2025.jsonl`` or
-    ``BELIEF_ROOT/trqa_test/belief_bank/silver/beliefs_wiki2.jsonl``.
-    A training dataset has one bank for all its splits, in the folder of
-    the training datasets, e.g.
-    ``BELIEF_ROOT/training_datasets/belief_bank/gold/infoseek_hard.jsonl``
-    or ``BELIEF_ROOT/training_datasets/belief_bank/silver/trqa_wiki12_val.jsonl``.
+def belief_bank_model_dir(model: str) -> str:
+    """The folder of the belief model *model* (its bank id,
+    ``init.factory.bank_model_id``, e.g. ``qwen3.8_27b``) in a belief
+    bank: the id itself when it is a plain name, else the id with every
+    character other than a letter, digit, ``.``, ``_``, ``-``, ``+`` or
+    ``@`` replaced by ``_`` (at most 100 of them) and a hash of the whole
+    id, so two ids never share a folder (a trained model's
+    ``{model}@{checkpoint path}``)."""
+    if not model:
+        raise ValueError("a belief bank needs the belief model's id")
+    name = re.sub(r"[^A-Za-z0-9._+@-]+", "_", model).strip("_.")
+    if name == model:
+        return name
+    return f"{name[:100]}_{hashlib.sha1(model.encode('utf-8')).hexdigest()[:10]}"
+
+
+def belief_bank_path(dataset: str, split: str, model: str, kind: str | None = None) -> Path:
+    """Return the bank of the beliefs belief model *model* (its bank id,
+    ``init.factory.bank_model_id``) makes for a split, of *kind*
+    (``extraction_kind`` by default): one folder per kind and belief model
+    (``belief_bank_model_dir``), e.g.
+    ``BELIEF_ROOT/ragtime/belief_bank/gold/qwen3.8_27b/beliefs_2025.jsonl`` or
+    ``BELIEF_ROOT/trqa_test/belief_bank/silver/qwen3.5_4b/beliefs_wiki2.jsonl``.
+    A training dataset has one bank per belief model for all its splits,
+    in the folder of the training datasets, e.g.
+    ``BELIEF_ROOT/training_datasets/belief_bank/gold/qwen3.8_27b/infoseek_hard.jsonl``.
     The belief model reads and adds to them (``uncertainty_quantification.methods.belief_model.init.factory``)."""
     kind = kind or extraction_kind(dataset)
     if kind not in BELIEF_SOURCES:
         raise ValueError(f"unknown belief kind {kind!r}; expected one of {BELIEF_SOURCES}")
+    folder = belief_bank_model_dir(model)
     if dataset in BUILT_DATASETS:
-        return BELIEF_ROOT / TRAINING_DATASETS_ROOT.name / "belief_bank" / kind / f"{dataset}.jsonl"
-    return BELIEF_ROOT / dataset / "belief_bank" / kind / f"beliefs_{split}.jsonl"
+        return BELIEF_ROOT / TRAINING_DATASETS_ROOT.name / "belief_bank" / kind / folder / f"{dataset}.jsonl"
+    return BELIEF_ROOT / dataset / "belief_bank" / kind / folder / f"beliefs_{split}.jsonl"
 
 
 def is_split_view(dataset: str | None, split: str) -> bool:

@@ -61,12 +61,6 @@ class Score:
                      confidence on another scale (higher = more likely
                      correct, e.g. a log-probability), scored by AUROC and PRR
                      only (both read the ranking alone).
-        tie_break:   A final-line field in [0, 1] that orders the queries
-                     sharing one value of ``field`` (e.g. the belief model's
-                     rule-based score under its 7-word LLM score): the score
-                     is (1 - TIE_BREAK_WEIGHT) * value + TIE_BREAK_WEIGHT *
-                     tie_break, the value alone when the field is not set;
-                     None: no tie break.
     """
     label: str
     column: str
@@ -76,13 +70,6 @@ class Score:
     missing: Optional[float] = None
     label_field: Optional[str] = None
     probability: bool = True
-    tie_break: Optional[str] = None
-
-
-#: The weight of a score's ``tie_break`` field: small enough that it never
-#: reorders two values of the score further apart than it (the closest WEP
-#: probabilities differ by 0.05), so it only orders ties.
-TIE_BREAK_WEIGHT = 0.01
 
 
 @dataclass
@@ -219,10 +206,12 @@ class UQMethod(ABC):
         self.ctx = ctx
 
     @classmethod
-    def run_name(cls, uq_model_name: Optional[str]) -> str:
+    def run_name(cls, uq_model_name: Optional[str], dataset: str, options: Dict[str, Any]) -> str:
         """The run's name, its folder under ``uq/`` and its key in
         ``run_config.json``: ``{method}/{model}`` (*uq_model_name*: the
-        model's label, ``qwen3.8_27b_api``) or ``{method}``."""
+        model's label, ``qwen3.8_27b_api``) or ``{method}``.  *dataset* and
+        *options* (``UQContext.options``) let a method name its run by a
+        setting of its own (the belief model: its belief source)."""
         return f"{cls.name}/{uq_model_name}" if cls.uses_llm else cls.name
 
     @classmethod

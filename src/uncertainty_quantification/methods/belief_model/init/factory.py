@@ -26,6 +26,9 @@ Per query:
      bank ``layout.belief_bank_path(..., "gold")``; a query without them
      gets silver ones.
 
+   A bank holds one belief model's beliefs (its folder,
+   ``layout.belief_bank_model_dir``); each line names it (``model``).
+
 Functions:
 
 - ``check_max_beliefs``: the cap is for silver beliefs only.
@@ -158,7 +161,7 @@ def build_belief_source(
     kind = extraction_kind(dataset)
     llm = belief_llm(belief_model)
     model_id = bank_model_id(belief_model)
-    bank = belief_bank_path(dataset, split, kind)
+    bank = belief_bank_path(dataset, split, model_id, kind)
     source: BeliefSource = BankedBeliefSource(
         LLMBeliefSource(llm_client=llm, max_beliefs=max_beliefs, model_name=model_id,
                         query_shape=spec.query_shape, kind=kind),
@@ -168,7 +171,7 @@ def build_belief_source(
     if effective_belief_source(belief_source, dataset) != GOLD_BELIEFS or spec.gold_beliefs != ANNOTATION_GOLD:
         return source
 
-    gold_bank = belief_bank_path(dataset, split, GOLD_BELIEFS)
+    gold_bank = belief_bank_path(dataset, split, model_id, GOLD_BELIEFS)
     producer = dataset_gold_beliefs(dataset, model_id, llm, split, data_root)
     gold: BeliefSource = BankedBeliefSource(producer, gold_bank)
     made_from = f"the rows of {producer.path} with {producer.annotations}"
@@ -180,11 +183,12 @@ def build_belief_source(
     return FallbackBeliefSource(gold, source)
 
 
-def dataset_gold_beliefs(dataset: str, writer: str, llm_client: Any = None, split: Optional[str] = None,
+def dataset_gold_beliefs(dataset: str, model: str, llm_client: Any = None, split: Optional[str] = None,
                          data_root: Optional[Path | str] = None):
     """The gold belief producer of *dataset*, an annotation dataset (texts
-    by *writer*; *split*: trqa_test's subset; *data_root*: the folder of
-    its queries and annotations, None: ``layout.dataset_root``): from its
+    by belief model *model*, its bank id; *split*: trqa_test's subset;
+    *data_root*: the folder of its queries and annotations, None:
+    ``layout.dataset_root``): from its
     members (trqa_test and the TRQA training datasets, multi-member,
     ``trqa_gold.MemberGoldBeliefs``), else from its facts
     (``fact_gold.FactGoldBeliefs``)."""
@@ -192,8 +196,8 @@ def dataset_gold_beliefs(dataset: str, writer: str, llm_client: Any = None, spli
     from .trqa_gold import MemberGoldBeliefs
 
     if DATASET_SPECS[dataset].query_shape == MULTI_MEMBER:
-        return MemberGoldBeliefs(dataset, writer=writer, llm_client=llm_client, split=split, data_root=data_root)
-    return FactGoldBeliefs(dataset, writer=writer, llm_client=llm_client, data_root=data_root)
+        return MemberGoldBeliefs(dataset, model=model, llm_client=llm_client, split=split, data_root=data_root)
+    return FactGoldBeliefs(dataset, model=model, llm_client=llm_client, data_root=data_root)
 
 
 def gold_producer(dataset: str, belief_source: str) -> Optional[str]:

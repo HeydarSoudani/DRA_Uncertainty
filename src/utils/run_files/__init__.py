@@ -27,7 +27,7 @@ from .logprobs import save_logprobs
 from .retrieval import CITED_DIR, SEEN_DIR, SURFACED_DIR, save_retrieval
 from .trajectory import TRAJECTORY_DIR, read_trajectory, save_trajectory, scan_queries
 from .trajectory_logger import AGENT_META_KEYS
-from .uq import (DETAIL_DIR, QUERIES_FILE, UQ_DIR, UQQuery, compact_uq_queries, load_uq_queries, load_uq_steps,
+from .uq import (DETAIL_DIR, QUERIES_FILE, UQ_DIR, UQQuery, compact_uq_queries, load_uq_queries, load_uq_details,
                  read_uq_detail, read_uq_query, save_uq_query, uq_detail_file, uq_dir, uq_done_queries,
                  uq_queries_file, uq_runs)
 
@@ -106,7 +106,7 @@ def load_result_from_saved_files(run_dir: Union[str, Path], query_id: str) -> Di
 #: modules (``retrieval``, ``run_config``, ``trajectory``, ``uq``, ...).
 __all__ = [
     "QUERY_OUTPUT_DIRS", "setup_output_dirs", "save_query_outputs", "load_result_from_saved_files", "scan_queries",
-    "DETAIL_DIR", "QUERIES_FILE", "UQ_DIR", "UQQuery", "compact_uq_queries", "load_uq_queries", "load_uq_steps",
+    "DETAIL_DIR", "QUERIES_FILE", "UQ_DIR", "UQQuery", "compact_uq_queries", "load_uq_queries", "load_uq_details",
     "read_uq_detail", "read_uq_query", "save_uq_query", "uq_detail_file", "uq_dir", "uq_done_queries",
     "uq_queries_file", "uq_runs",
 ]

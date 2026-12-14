@@ -249,7 +249,7 @@ def method_work(plan: RunPlan, method, finished: Set[str]) -> MethodWork:
     the saved ones, and the queries of the run (*finished*: those with a
     finished trajectory) not saved."""
     run_dir = Path(plan.run_dir)
-    run = method.run_name(method.ctx.uq_model_name)
+    run = method.run_name(method.ctx.uq_model_name, method.ctx.dataset, method.ctx.options)
     section = method.settings()
     diffs = uq_config_diffs(run_dir, run, section)
     done = set() if diffs else uq_done_queries(run_dir, run)
@@ -272,9 +272,9 @@ def _record_settings(run_dir: Path, work: MethodWork) -> None:
     set_uq_config(run_dir, work.run, work.section)
 
 
-def uq_run_names(kwargs: dict) -> List[str]:
-    """The uq runs of ``kwargs["uq_methods"]`` (``UQMethod.run_name``, the
-    label of each method's route, ``uq_llm.method_route``)."""
+def uq_run_names(dataset: str, kwargs: dict) -> List[str]:
+    """The uq runs of ``kwargs["uq_methods"]`` on *dataset* (``UQMethod.run_name``,
+    the label of each method's route, ``uq_llm.method_route``)."""
     from uncertainty_quantification import method_class
     from uncertainty_quantification.shared.uq_llm import method_route
 
@@ -282,7 +282,7 @@ def uq_run_names(kwargs: dict) -> List[str]:
     for name in kwargs["uq_methods"]:
         cls = method_class(name)
         route = method_route(cls, kwargs["uq_model"], kwargs["uq_backend"])
-        names.append(cls.run_name(route.label if route else None))
+        names.append(cls.run_name(route.label if route else None, dataset, uq_options(kwargs)))
     return names
 
 

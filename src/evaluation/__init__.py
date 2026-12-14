@@ -14,7 +14,8 @@ group of the generation, and ``uq`` (mirroring
                   evaluator fits per run) against correctness, or s_T
                   against nugget coverage
     cost          per uq run, the tokens and LLM calls of its method
-    belief        evidence uptake, false uptake and update issues of a belief model
+    belief        evidence uptake, false uptake, update issues and the belief
+                  score vs gold (PRR with g_last / g_traj) of a belief model
 
 Beside them: ``shared`` (what every group uses) and ``runner`` (the
 evaluation of a run: which evaluators, in which order).  The overview, the

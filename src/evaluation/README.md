@@ -34,9 +34,11 @@ evaluation/
                        report.py         ReportUncertaintyEvaluator (uncertainty; reports, methods scoring reports)
                        cost.py           CostEvaluator              (cost; every uq run recording tokens: tokens, calls)
                        cv.py             what the calibrated scores share: DoG's repeats/folds/class minimum, label pairing
-                       metrics.py        names and log lines of uncertainty and cost
+                       metrics.py        names of uncertainty and cost, log line of uncertainty
                        belief_model/     uptake.py  EvidenceUptakeEvaluator (belief; QA, belief_model runs)
                                          issues.py  IssueEvaluator          (belief; belief_model runs)
+                                         score_gold.py  ScoreGoldEvaluator  (belief; QA, belief_model runs: each belief
+                                         score's PRR with g_last / g_traj as the graded quality)
                        dog/              calibration.py  DogCalibrationEvaluator (uncertainty; QA, dog runs: nested CV)
                        sufficient_context/  selective.py SufficientContextEvaluator (uncertainty; QA, sufficient_context
                                          runs: CV logistic on label + confidence, and on confidence alone)
@@ -49,8 +51,9 @@ evaluation/
 Every group directory (and `uq/`, `uq/<method>/`) has the same files:
 
 - `__init__.py` lists the group's modules and exports its evaluators.
-- `metrics.py` holds the group's `GROUP` name, its metric names, and its log line (`log_line` for the
-  generation's scope, `run_log_line` for a uq run's). No other file writes a metric name of the group as
+- `metrics.py` holds the group's `GROUP` name, its metric names, and its log line when it has one
+  (`log_line` for the generation's scope, `run_log_line` for a uq run's; the log block shows retrieval,
+  generation, trajectory and uncertainty only: cost and belief are in `metrics.md` only). No other file writes a metric name of the group as
   a literal. A `uq/<method>/` directory whose rows are all named by its method's declared scores (`dog/`,
   `tracer/`, `rupa/`) has none; `sufficient_context/metrics.py` names its baseline only.
 - One file per evaluator. Its module docstring defines what it measures: the definitions, the **Rows** it adds
@@ -95,7 +98,7 @@ A `GroupResult` carries:
 - `sections`: extra titled tables, such as the belief issue table.
 - `raw`: output that a later evaluator reads.
 
-The runner tags a uq run's rows with the run (`verbalized_confidence`, `belief_model/qwen3.8_27b_vllm`), prefixes its per-query columns
+The runner tags a uq run's rows with the run (`verbalized_confidence`, `belief_model/qwen3.8_27b_vllm_gold`), prefixes its per-query columns
 with `{run}/`, and adds ` ({run})` to its section titles. A uq evaluator reads the run's method
 (`ctx.method`, a `uncertainty_quantification.UQMethod` class): the uncertainty group scores the fields the method
 declares (`scores`, `report_field`) and the cost group its `tokens` meta key (`UQOutput`), so a new method needs
@@ -112,8 +115,9 @@ final lines and the answers' correctness, with `uq/cv.py`): it reads their label
    then trajectory. The evaluators with `provides` fill `ctx.accuracy` / `ctx.report`.
 2. **Each uq run** (`scope == UQ_RUN`) is scored with its files loaded once into `ctx.uq_files`
    (`utils.run_files.load_uq_queries`: the summary lines; a run saved with another schema than its method's
-   is not scored): uncertainty, cost, then the evaluators of its method (the belief model: belief uptake and
-   issues, which read the step records of the detail files, `EvalContext.uq_steps`).
+   is not scored): uncertainty, cost, then the evaluators of its method (the belief model: belief uptake,
+   issues and the score vs gold, which read the detail files: the step records, `EvalContext.uq_steps`, and
+   the final record's detail fields, `EvalContext.uq_final_details`).
 3. **Rows, columns and sections out of the scope are kept** from the existing `metrics.md` and
    `per_query.csv`. The generate stage scores only the generation; the uq stage adds only its own runs, and
    re-reads the answer verdicts from `eval/generation/` without making a judge call. The uq stage scores the
@@ -145,7 +149,7 @@ The measures and their definitions per dataset are described in `experiments/inf
    The module docstring lists its rows and per-query columns.
 3. Export it from the group's `__init__.py`, and add it to `runner.EVALUATORS` after any evaluator whose raw
    output it reads. Its position fixes its columns' place in `per_query.csv`.
-4. For a new group, also add it to `shared.files.GROUPS` and its log line to `runner.GENERATION_LOG_LINES` or
-   `runner.RUN_LOG_LINES`.
+4. For a new group, also add it to `shared.files.GROUPS`, and its log line, if it should show in the log block,
+   to `runner.GENERATION_LOG_LINES` or `runner.RUN_LOG_LINES`.
 
 Renaming a metric changes `metrics.md`: older runs keep the old name until they are evaluated again.

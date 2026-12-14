@@ -54,7 +54,7 @@ experiments/
 ├── training/                 train_belief_model.py (the eight training stages)
 └── configs/                  YAML defaults of every script
 scripts/                      Slurm wrappers (run_*.sh)
-data/                         belief banks ({dataset}/belief_bank, training_datasets/belief_bank), the training
+data/                         belief banks ({dataset}/belief_bank/{kind}/{model}, training_datasets/belief_bank), the training
                               datasets (training_datasets/), and a copy of trqa_test without its corpus and
                               indices (trqa_test/)
 data_raw/                     build files of the training datasets (training_datasets_raw/) and a copy of TRQA's
