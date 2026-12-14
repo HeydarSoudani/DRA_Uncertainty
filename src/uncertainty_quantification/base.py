@@ -61,6 +61,12 @@ class Score:
                      confidence on another scale (higher = more likely
                      correct, e.g. a log-probability), scored by AUROC and PRR
                      only (both read the ranking alone).
+        tie_break:   A final-line field in [0, 1] that orders the queries
+                     sharing one value of ``field`` (e.g. the belief model's
+                     rule-based score under its 7-word LLM score): the score
+                     is (1 - TIE_BREAK_WEIGHT) * value + TIE_BREAK_WEIGHT *
+                     tie_break, the value alone when the field is not set;
+                     None: no tie break.
     """
     label: str
     column: str
@@ -70,6 +76,13 @@ class Score:
     missing: Optional[float] = None
     label_field: Optional[str] = None
     probability: bool = True
+    tie_break: Optional[str] = None
+
+
+#: The weight of a score's ``tie_break`` field: small enough that it never
+#: reorders two values of the score further apart than it (the closest WEP
+#: probabilities differ by 0.05), so it only orders ties.
+TIE_BREAK_WEIGHT = 0.01
 
 
 @dataclass

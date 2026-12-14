@@ -133,11 +133,14 @@ class BeliefModelUQ(UQMethod):
     detail_fields = ("beliefs", "references", "agent_turn", "reply")
     #: The rule-based score is the mean status probability of the final
     #: beliefs; the LLM score (s_T, the headline) is the final scorer's, set
-    #: only when the scorer ran.
+    #: only when the scorer ran; the tie-broken LLM score orders the queries
+    #: sharing one of its 7 words by the rule-based score.
     scores = (
         Score("Belief rule-based", "belief_rule_based", "certainty_formula"),
         Score("Belief LLM score", "belief_llm_score", "certainty", headline=True,
               requires="final_score", label_field="certainty_label"),
+        Score("Belief LLM score (tie-broken)", "belief_llm_score_tie_broken", "certainty",
+              requires="final_score", tie_break="certainty_formula"),
     )
     #: A report's s_T: the certainty of its final belief (no final scorer).
     report_field = "certainty"

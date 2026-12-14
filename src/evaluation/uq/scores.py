@@ -18,7 +18,9 @@ any scale, higher = more likely correct; AUROC and PRR only):
 * ``missing``: the value of a query whose final line lacks the score (e.g.
   0.5 for an answer stating no verbalized confidence), counted in its own
   row; without it such a query is left out of that score;
-* ``label_field``: a final-line field copied next to the score's column.
+* ``label_field``: a final-line field copied next to the score's column;
+* ``tie_break``: a final-line field that orders the queries sharing one
+  value of the score (weight TIE_BREAK_WEIGHT).
 
 The scores a method's evaluator fits per run (``UQMethod.calibrated_scores``,
 ``uq/<method>/``) are measured here too, on the finals that evaluator builds.
@@ -45,6 +47,8 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from uncertainty_quantification import TIE_BREAK_WEIGHT
+
 from ..shared.context import UQ_RUN, EvalContext, EvalSetup
 from ..shared.measures import auroc, bootstrap_ci, brier, ece, prr
 from ..shared.result import GroupResult
@@ -55,10 +59,15 @@ logger = logging.getLogger(__name__)
 
 def _value(final: Dict[str, Any], score) -> Optional[float]:
     """The raw value of *score* in a *final* line: None without it, or when
-    its ``requires`` field is not set."""
+    its ``requires`` field is not set; with a ``tie_break`` field set, the
+    value moved by TIE_BREAK_WEIGHT toward it (``Score.tie_break``)."""
     if score.requires is not None and final.get(score.requires) is None:
         return None
-    return final.get(score.field)
+    value = final.get(score.field)
+    tie = final.get(score.tie_break) if score.tie_break else None
+    if value is None or tie is None:
+        return value
+    return round((1 - TIE_BREAK_WEIGHT) * value + TIE_BREAK_WEIGHT * tie, 6)
 
 
 def uq_scores(finals: Dict[str, Optional[Dict[str, Any]]], accuracy_per_query: List[Dict[str, Any]],
