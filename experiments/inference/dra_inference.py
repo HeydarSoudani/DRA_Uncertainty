@@ -285,7 +285,7 @@ def parse_args():
     )
 
     # ── Stage ───────────────────────────────────────────────────────────────
-    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories not saved by them yet (one folder per run, {method}/{model} or {method}: uq/{run}/queries.jsonl, one line per query appended as it ends; the belief model: uq/{run}/{qid}.jsonl and {qid}.md per query; the documents' text is read from the corpus by id; no agent and no retrieval, except the sampling methods self_consistency, reasoning_consistency, rrr_consistency and r2c, which run the run's agent again from saved prefixes with the run's retriever, loaded on a GPU when one is visible), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
+    parser.add_argument("--stage", type=str, default="all", choices=list(STAGES), help="What to run. 'generate': the agent on the queries without a finished trajectory (trajectory/, retrieval/, generation/), then the evaluation of the generation (retrieval, generation, trajectory). 'uq': the uncertainty methods of --uq-method over the finished trajectories not saved by them yet (one folder per run, {method}/{model} or {method}: uq/{run}/queries.jsonl, one line per query appended as it ends; a method with per-query detail, as the belief model: uq/{run}/queries/{qid}.jsonl (and the belief model's {qid}.md); the documents' text is read from the corpus by id; no agent and no retrieval, except the sampling methods self_consistency, reasoning_consistency, rrr_consistency and r2c, which run the run's agent again from saved prefixes with the run's retriever, loaded on a GPU when one is visible), then the evaluation of those runs, added to the run's evaluation files (the generation's rows and other runs' rows kept); other settings of a run than its saved ones replace that run's files only. 'eval': the evaluation only, from the saved files (every evaluator of the dataset, every uq run of the run directory; judge verdicts reused from eval/generation/, so an unchanged run makes no LLM call; the uq evaluation makes none). 'all': generate, then uq, then the evaluation of everything. Every stage writes eval/metrics.md and eval/per_query.csv, keeping the rows it does not score.")
     parser.add_argument("--config", type=str, default=_CONFIG_DEFAULT, help="Path to the YAML file holding the mostly-fixed pipeline variables. Any value in it can be overridden by passing the matching --flag on the CLI.")
     # ── Generation (the uq and eval stages need the same values to find the run directory) ──
     parser.add_argument("--dataset", type=str, default="browsecomp_plus", choices=list(DATASETS), help="Dataset; all use local indices.")
@@ -343,17 +343,20 @@ if __name__ == "__main__":
 #     │   │   │                 uq/{method}/{model}_{backend}/ (e.g. qwen3.8_27b_api)
 #     │   │   └── queries.jsonl the same, one line per query
 #     │   └── belief_model/{model}_{backend}_{source}/   the belief model (source: gold | silver,
-#     │       │                 the effective --belief-source): one file per query
-#     │       ├── {qid}.jsonl   meta line + one line per search iteration + final line;
+#     │       │                 the effective --belief-source)
+#     │       ├── queries.jsonl the summary, one line per query (meta, step scores, final);
 #     │       │                 written last: marks the query as done
-#     │       └── {qid}.md      the same belief, human-readable
+#     │       └── queries/      per query the detail (utils.run_files.uq):
+#     │           ├── {qid}.jsonl  one line per step record, then the final record's detail
+#     │           └── {qid}.md     the same belief, human-readable
 #     └── eval/                 the evaluation (evaluation.runner): generate scores the
 #         │                     generation's rows, uq its runs' rows, eval and all every row
-#         ├── metrics.md        one table: group | uq_method | metric | value | ci_low |
-#         │                     ci_high | n (retrieval, generation, uncertainty, belief,
-#         │                     trajectory); uq_method "-" on the rows of the generation,
-#         │                     the uq run (e.g. belief_model/qwen3.5_9b_api, verbalized_confidence) on its
-#         │                     uncertainty rows and the belief model's belief rows
+#         ├── metrics.md        the main table: group | uq_method | metric | value | ci_low |
+#         │                     ci_high | n (retrieval, generation, trajectory, uncertainty,
+#         │                     cost); then "## Belief model", the same table with component
+#         │                     (init, update, score) for group; uq_method "-" on the rows of
+#         │                     the generation, the uq run (e.g. belief_model/qwen3.5_9b_api_gold,
+#         │                     verbalized_confidence) on a uq run's rows; then the extra sections
 #         ├── per_query.csv     every per-query value of every group (a uq run's
 #         │                     columns prefixed "{run}/")
 #         └── generation/       accuracy.jsonl: per-query answer correctness (datasets with

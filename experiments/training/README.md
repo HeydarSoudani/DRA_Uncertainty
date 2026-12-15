@@ -336,6 +336,10 @@ also writes trqa_test's annotations (`src/indexing_corpus_dataset/trqa_test/buil
 of training and inference are made from the same lines (`trqa_gold.MemberGoldBeliefs`; the member beliefs are
 given, the belief model adds the query's qualifiers to the property and the aggregate, `fact_gold.member_beliefs`). The members are named by
 the page titles of their documents (HTML entities unescaped), so trqa_ecommerce_val needs the ecommerce corpus on disk.
+The aliases of trqa_wiki12_val's members (Wikipedia redirects, Wikidata names), read by the belief init's entity
+precision / recall (`evaluation/uq/belief_model/init.py`), are in trqa_test's `annotations/entity_aliases.json`,
+built from `trqa_raw` (test and validation) by `src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py`, so
+they need no build of the dataset; trqa_ecommerce_val is synthetic and has none.
 
 Left out of trqa_wiki12_val by data_prepare: the one query whose text is also a TRQA test query, and the 14 wiki2 ids that each name two
 different questions (28 queries). 1,145 queries remain (91 wiki1, 1,054 wiki2), all with qrels: 343 sft, 687 rl

@@ -2,7 +2,7 @@
 and s_T) rank the queries the way a graded gold built from the answer's
 correctness and the gold documents does?
 
-Reads one belief model's detail files (``uq/belief_model/{model}_{source}/``:
+Reads one belief model's detail files (``uq/belief_model/{model}_{backend}_{source}/queries/``:
 the step records and the final record's ``references``), the run's qrels and
 the answer verdicts.  QA datasets only, as for the evidence uptake: the
 qrels of a report dataset are pooled.
@@ -34,7 +34,7 @@ measured: judged (no judge error), with gold documents and a final record,
 and with the method's headline score; each score on those of them where it
 has a value (its own n; a score's ``missing`` value is not filled in).
 
-Rows (``belief`` group), per score and gold: ``{score} PRR@0.5 (g_last)`` and
+Rows (``belief score`` group), per score and gold: ``{score} PRR@0.5 (g_last)`` and
 ``{score} PRR@0.5 (g_traj)``, the prediction rejection ratio (PRR@0.5) with g as the
 answer's quality (``shared.measures.prr``: 1 for the ranking by g itself, 0
 for a random one), with a bootstrap CI over queries.  With g = correct it
@@ -47,12 +47,12 @@ from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 
-from ...retrieval.entities import Entities, group_recall
+from ...retrieval.entities import Entities, group_recall, relevant_docs
 from ...shared.context import UQ_RUN, EvalContext, EvalSetup
 from ...shared.measures import bootstrap_ci, prr
 from ...shared.result import GroupResult
 from ..scores import score_value
-from .metrics import GROUP, SCORE_GOLD_PRR
+from .metrics import SCORE_GOLD_PRR, SCORE_GROUP
 
 #: The two golds, in row order (the key of the query record and the row name).
 GOLDS = ("g_last", "g_traj")
@@ -107,7 +107,7 @@ def score_gold(finals: Dict[str, Optional[Dict[str, Any]]], details: Dict[str, D
     for rec in accuracy_per_query:
         qid = rec["query_id"]
         final = finals.get(qid)
-        relevant = {d for d, grade in (qrels.get(qid) or {}).items() if float(grade) > 0}
+        relevant = relevant_docs(qrels, qid)
         if rec.get("judge_error") or not final or not relevant:
             continue
         if score_value(final, headline) is None:
@@ -128,14 +128,14 @@ def score_gold(finals: Dict[str, Optional[Dict[str, Any]]], details: Dict[str, D
             if np.isnan(value):
                 continue
             low, high = bootstrap_ci(scored, lambda rs: _prr(rs, s.column, gold))
-            res.add(GROUP, SCORE_GOLD_PRR.format(score=s.label, gold=gold), value, low, high, len(scored))
+            res.add(SCORE_GROUP, SCORE_GOLD_PRR.format(score=s.label, gold=gold), value, low, high, len(scored))
     return res
 
 
 class ScoreGoldEvaluator:
     """:func:`score_gold` of each belief model run; QA datasets whose answers are scored."""
 
-    name = "belief score vs gold"
+    name = "belief score"
     scope = UQ_RUN
     methods = ("belief_model",)
     provides = None

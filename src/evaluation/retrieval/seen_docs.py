@@ -26,7 +26,7 @@ from utils.run_files.retrieval import doc_ids, seen_iterations
 from ..shared.context import GENERATION, EvalContext, EvalSetup
 from ..shared.measures import mean
 from ..shared.result import GroupResult
-from .entities import Entities, group_recall
+from .entities import Entities, group_recall, relevant_docs
 from .metrics import ENTITY_RECALL, GROUP, N_SEEN, PRECISION, RECALL
 
 
@@ -36,7 +36,7 @@ def seen_doc_scores(results: Dict[str, Dict[str, Any]], qrels: Dict[str, Dict[st
     row with *entities* only)."""
     out: Dict[str, Dict[str, Any]] = {}
     for qid, result in results.items():
-        relevant = {d for d, rel in (qrels.get(qid) or {}).items() if rel > 0}
+        relevant = relevant_docs(qrels, qid)
         if not relevant:
             continue
         seen = set(doc_ids(seen_iterations(result)))

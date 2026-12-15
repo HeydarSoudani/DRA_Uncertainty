@@ -2,7 +2,8 @@
 
 The run's files are written and read by ``utils.run_files``; the evaluation
 reads them back and writes its own under ``eval/``.  The groups of the
-run's ``metrics.md``, in order (``shared.files.GROUPS``): one package per
+run's ``metrics.md``, in order (``shared.files.GROUPS``, then the belief
+model table, ``shared.files.BELIEF_GROUPS``): one package per
 group of the generation, and ``uq`` (mirroring
 ``uncertainty_quantification``) for those scored per uq run:
 
@@ -14,8 +15,10 @@ group of the generation, and ``uq`` (mirroring
                   evaluator fits per run) against correctness, or s_T
                   against nugget coverage
     cost          per uq run, the tokens and LLM calls of its method
-    belief        evidence uptake, false uptake, update issues and the belief
-                  score vs gold (PRR@0.5 with g_last / g_traj) of a belief model
+    belief init   per belief model run, the silver init's entity precision,
+                  recall and F1 (TRQA; names matched with their aliases)
+    belief update evidence uptake, false uptake and update issues
+    belief score  the belief score vs gold (PRR@0.5 with g_last / g_traj)
 
 Beside them: ``shared`` (what every group uses) and ``runner`` (the
 evaluation of a run: which evaluators, in which order).  The overview, the

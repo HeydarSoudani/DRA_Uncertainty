@@ -11,7 +11,7 @@ uq run of the run directory (``uq/{run}/``: one uncertainty method, and its
 LLM for a method calling one), their rows tagged with the run.  A uq
 evaluator scores every method (``methods = None``: the uncertainty group,
 from the method's declared scores) or the methods it names (the belief
-group: ``belief_model``).  Each stage (``--stage``) scores its own scope:
+groups: ``belief_model``).  Each stage (``--stage``) scores its own scope:
 generate the generation, uq the runs of its methods, eval and all
 everything.  The groups,
 their files and how to add an evaluator: ``evaluation/README.md``.
@@ -32,14 +32,14 @@ from utils.progress import step_iter
 
 from . import generation, retrieval, trajectory, uq
 from .generation import AccuracyEvaluator, ArgueReportEvaluator, NumericMatchEvaluator
-from .retrieval import SeenDocEvaluator, load_entities
+from .retrieval import SeenDocEvaluator, load_entities, load_entity_aliases
 from .shared.context import GENERATION, EvalContext, EvalSetup
 from .shared.files import (EVAL_DIR, GENERATION_EVAL_DIR, METRICS_FILE, PER_QUERY_FILE, fmt, read_header,
                            read_metrics, read_per_query, read_sections, write_metrics, write_per_query)
 from .shared.log import RULE, log_lines
 from .shared.result import NO_RUN, GroupResult, Row, Section
 from .trajectory import TrajectoryEvaluator
-from .uq import (CostEvaluator, DogCalibrationEvaluator, EvidenceUptakeEvaluator, IssueEvaluator,
+from .uq import (CostEvaluator, DogCalibrationEvaluator, EvidenceUptakeEvaluator, InitEntityEvaluator, IssueEvaluator,
                  ReportUncertaintyEvaluator, RupaEvaluator, ScoreGoldEvaluator, SufficientContextEvaluator,
                  TracerEvaluator, UncertaintyEvaluator)
 
@@ -62,9 +62,10 @@ EVALUATORS = (
     TracerEvaluator,              # uncertainty (QA, reads ctx.accuracy), tracer_text: DoG grid; tracer: its own search; out of fold
     RupaEvaluator,                # uncertainty (QA, reads ctx.accuracy), rupa: RUPA's search, out of fold
     CostEvaluator,                # cost, every method recording tokens
-    EvidenceUptakeEvaluator,      # belief (QA), belief_model
-    IssueEvaluator,               # belief, belief_model
-    ScoreGoldEvaluator,           # belief (QA, reads ctx.accuracy), belief_model: rows only
+    InitEntityEvaluator,          # belief init (gold entities: TRQA), belief_model: silver inits
+    EvidenceUptakeEvaluator,      # belief update (QA), belief_model
+    IssueEvaluator,               # belief update, belief_model
+    ScoreGoldEvaluator,           # belief score (QA, reads ctx.accuracy), belief_model: rows only
 )
 
 #: The log block: the generation's lines, then each uq run's (its uncertainty
@@ -97,7 +98,7 @@ def build_evaluators(
 
     Args:
         qrels:      Qrels at the run's ``min_relevance_score`` (the seen-doc
-                    retrieval, the belief evidence uptake).
+                    retrieval, the belief evidence uptake and score).
         kwargs:     Pipeline configuration (read: ``judge_model``, ``corpus_path``).
         dataset:    Dataset name (``layout.DATASET_SPECS``).
         answers:    ``query_id -> ground-truth answer``; the dataset's
@@ -107,10 +108,12 @@ def build_evaluators(
                     read from (with *split*).
         split:      The split's name in *data_path* (the nuggets file).
     """
+    entities = load_entities(dataset, data_path, split)
     setup = EvalSetup(spec=DATASET_SPECS[dataset], qrels=qrels, answers=answers,
                       questions=questions, judge_model=kwargs.get("judge_model") or None,
                       corpus_path=kwargs.get("corpus_path"), data_path=data_path, split=split,
-                      entities=load_entities(dataset, data_path, split))
+                      entities=entities,
+                      entity_aliases=load_entity_aliases(dataset, data_path, split) if entities else None)
     out = Evaluators(setup=setup, dataset=dataset)
     for cls in EVALUATORS:
         evaluator = cls.from_setup(setup)
@@ -223,7 +226,8 @@ def evaluate_and_save(
     run_dir = Path(run_dir) if run_dir else None
     run_runs = uq_runs(run_dir) if run_dir is not None else []
     runs = run_runs if runs is None else [r for r in run_runs if r in runs]
-    ctx = EvalContext(results=results, run_dir=run_dir, qrels=ev.setup.qrels or {})
+    config = read_run_config(run_dir) if run_dir is not None else {}
+    ctx = EvalContext(results=results, run_dir=run_dir, qrels=ev.setup.qrels or {}, run_config=config)
     timings: Dict[str, float] = {}
     # Rows, sections and per-query values by scope: the generation (NO_RUN) or a uq run.
     rows: Dict[str, List[Row]] = {}
@@ -282,7 +286,6 @@ def evaluate_and_save(
     # Per uq run: its summary is read once, for every evaluator of its
     # method below; a run of another schema than its method's is not scored.
     not_scored: List[str] = []
-    config = read_run_config(run_dir) if run_dir is not None else {}
     for run in runs:
         method = _method_of(run)
         if method is None:

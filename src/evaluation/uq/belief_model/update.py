@@ -1,7 +1,7 @@
 """Evidence uptake: does the belief's certainty s_t rise when the agent finds
 a gold document, and stay put when it finds none?
 
-Reads one belief model's step records (``uq/belief_model/{model}_{source}/{qid}.jsonl``) and
+Reads one belief model's step records (``uq/belief_model/{model}_{backend}_{source}/queries/{qid}.jsonl``) and
 the run's qrels.  QA datasets only: the qrels of a report dataset are
 pooled, so an unjudged relevant document would count as a no-evidence
 document.
@@ -23,7 +23,7 @@ is already the top (``STATUS_PROBABILITY["certain"]``: s_t cannot rise) or
 when its update call failed (called, no reply parsed: the belief did not
 read the step); its documents still count as seen.
 
-Rows (``belief`` group):
+Rows (``belief update`` group):
     evidence uptake   per query, the share of its evidence steps where s_t
                       rises; the mean over the queries with one (bootstrap
                       CI over queries, n = those queries)
@@ -36,10 +36,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from uncertainty_quantification.methods.belief_model import UNKNOWN, status_probability
 
+from ...retrieval.entities import relevant_docs
 from ...shared.context import UQ_RUN, EvalContext, EvalSetup
 from ...shared.measures import bootstrap_ci, mean
 from ...shared.result import GroupResult
-from .metrics import EVIDENCE_UPTAKE, FALSE_UPTAKE, GROUP
+from .metrics import EVIDENCE_UPTAKE, FALSE_UPTAKE, UPDATE_GROUP
 
 #: s_0: the certainty of a belief with no evidence.
 START = status_probability(UNKNOWN)
@@ -78,22 +79,21 @@ def evidence_uptake(steps_of: Dict[str, List[Dict[str, Any]]],
     when no query has a scored step."""
     per_query: Dict[str, Dict[str, Optional[float]]] = {}
     for qid, steps in steps_of.items():
-        relevant = {d for d, grade in (qrels.get(qid) or {}).items() if float(grade) > 0}
-        evidence, no_evidence = _query_uptake(steps, relevant)
+        evidence, no_evidence = _query_uptake(steps, relevant_docs(qrels, qid))
         per_query[qid] = {"evidence_uptake": mean(evidence) if evidence else None,
                           "false_uptake": mean(no_evidence) if no_evidence else None}
     res = GroupResult(per_query=per_query)
     for metric, key in ((EVIDENCE_UPTAKE, "evidence_uptake"), (FALSE_UPTAKE, "false_uptake")):
         values = [r[key] for r in per_query.values() if r[key] is not None]
         if values:
-            res.add(GROUP, metric, mean(values), *bootstrap_ci(values, mean), len(values))
+            res.add(UPDATE_GROUP, metric, mean(values), *bootstrap_ci(values, mean), len(values))
     return res if res.rows else GroupResult()
 
 
 class EvidenceUptakeEvaluator:
     """:func:`evidence_uptake` of each belief model run; QA datasets."""
 
-    name = "belief"
+    name = "belief update"
     scope = UQ_RUN
     methods = ("belief_model",)
     provides = None

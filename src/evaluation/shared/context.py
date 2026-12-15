@@ -47,6 +47,9 @@ class EvalSetup:
         entities:    ``{query_id: {entity: {doc_id}}}``, the gold entities of
                      a multi-member dataset (``retrieval.entities``); None
                      on any other dataset.
+        entity_aliases: ``{entity: [alias]}``, the aliases of *entities*
+                     (``retrieval.entities.load_entity_aliases``); None
+                     without them (match by name only).
     """
     spec: Any
     qrels: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -57,6 +60,7 @@ class EvalSetup:
     data_path: Optional[Path] = None
     split: Optional[str] = None
     entities: Optional[Dict[str, Dict[str, Any]]] = None
+    entity_aliases: Optional[Dict[str, List[str]]] = None
 
     @property
     def task(self) -> str:
@@ -92,6 +96,8 @@ class EvalContext:
         results:      ``{query_id: result}`` read back from the run's files
                       (``runner.load_run_results``).
         run_dir:      The run directory; None: no file is read or written.
+        run_config:   The run's ``run_config.json`` (``{}`` without a run
+                      directory); a uq run's settings: ``uq_config_of``.
         qrels:        As in :class:`EvalSetup`.
         run:          The uq run being scored (scope ``UQ_RUN``), else None.
         method:       Its method (``uncertainty_quantification.UQMethod``
@@ -113,6 +119,7 @@ class EvalContext:
     """
     results: Dict[str, Dict[str, Any]]
     run_dir: Optional[Path] = None
+    run_config: Dict[str, Any] = field(default_factory=dict)
     qrels: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     run: Optional[str] = None
     method: Any = None

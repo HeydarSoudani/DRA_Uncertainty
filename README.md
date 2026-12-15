@@ -92,6 +92,10 @@ Inference and training both read the datasets and indices built here.
 # on disk gets queries and qrels only (no annotations; the ecommerce corpus is not available yet).
 python src/indexing_corpus_dataset/download/download_datasets.py trqa --subset wiki1
 python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py
+# The aliases of the gold entities of TRQA's wiki1 and wiki2 (test and validation, from trqa_raw: trqa_test and
+# trqa_wiki12_val), for the belief init's entity precision / recall: Wikipedia redirects and Wikidata names, read
+# from their APIs once (incremental) into trqa_test/annotations/entity_aliases.json.
+python src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py
 
 # neuclir  (subset: news | technical; 2024 news also writes report nuggets)
 python src/indexing_corpus_dataset/download/download_datasets.py neuclir --year 2024 --subset news

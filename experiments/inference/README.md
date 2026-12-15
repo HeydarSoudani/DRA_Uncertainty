@@ -604,7 +604,7 @@ aggregates.
   (dropped, corrected, flagged or note) and its training role (format gate, unclean). The step record's `issues` holds
   the errors, its `notes` what is no error. The trajectory md shows them one line per effect, and `metrics.md` gives
   the share of update calls with each effect, failing the format gate or unclean, and every code that occurs
-  (`evaluation/uq/belief_model/issues.py`).
+  (`evaluation/uq/belief_model/update_issues.py`).
 
 Derived per belief: its status (its WEP; an aggregate's the highest of its candidates), and its selected
 candidate(s): for a one-answer belief its most probable candidate at "possible" or above, for an aspect every fact; a
@@ -662,9 +662,11 @@ kept, the `metrics.md` header gives its schema, and the next uq stage runs it ag
 
 The measures, by group, in the order of the files and the log. The generation's measures (retrieval, generation,
 the agent's trajectory) have one row; the uq measures (each method's scores and cost; the belief model's belief
-group) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
+groups) have one row per uq run of the run directory (`uq/{run}/`), tagged in the `uq_method` column of
 `metrics.md` (e.g. `verbalized_confidence`, `belief_model/qwen3.8_27b_api`; "-" on the generation's rows), with their per-query
-columns of `per_query.csv` prefixed `{run}/` and their sections (update issues, belief score vs gold) titled `({run})`.
+columns of `per_query.csv` prefixed `{run}/` and their sections (update issues) titled `({run})`. `metrics.md` has two
+tables: the main one (retrieval to cost) and, under `## Belief model`, the belief model's rows, one group per
+component (`belief init`, `belief update`, `belief score`; the table's `component` column: init, update, score).
 
 | Group | Measures | Datasets |
 |---|---|---|
@@ -675,7 +677,9 @@ columns of `per_query.csv` prefixed `{run}/` and their sections (update issues, 
 | uncertainty | per uq run, its method's scores (`UQMethod.scores`): AUROC [CI], PRR@0.5 [CI] (prediction rejection ratio over rejection up to half the queries, as LM-Polygraph: 1 oracle, 0 random), Brier and ECE (not for a ranking-only score: `tracer`, `rupa`, `saup` and the white-box methods), `{score}: left out` (judged queries without the score, when any) and `{score}: missing (scored m)` for a score with a missing value; `verbalized_confidence`: Verbalized confidence; `belief_model`: Belief rule-based, Belief LLM score; `p_true`: P(True); `verb_1s`: Verb-1S; `hedging`: Hedging; `crg`: CRG; `dog`: DoG (prior); `sufficient_context`: SC label; `tracer`: TRACER (default); `tracer_text`: TRACER text-only (default); `rupa`: RUPA (default); `saup`: SAUP-P, SAUP-D, RMS (uniform); `sp`, `perplexity`, `mte`, `self_certainty`: SP, Perplexity, MTE, Self-certainty, each (last), (mean), (max); `self_consistency`: Self-consistency; `reasoning_consistency`: Reasoning consistency; `rrr_consistency`: RRR consistency; `r2c`: R2C. Then the scores the evaluation fits per run, out of fold (`UQMethod.calibrated_scores`, `uq/<method>/`): DoG (nested CV); SC + confidence (CV) and Confidence alone (CV); TRACER text-only (tuned, CV); RUPA (tuned, CV) | QA |
 | | queries scored; s_T Kendall tau-b [CI] and Brier vs nugget coverage (and weighted), per uq run of a method scoring reports (`belief_model`) | reports |
 | cost | tokens, calls (LLM calls): means per query, per uq run of a method calling an LLM | all |
-| belief | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; each belief score's PRR@0.5 (g_last) [CI] and PRR@0.5 (g_traj) [CI]; update issue table (below); `belief_model` runs | QA datasets (qrels) |
+| belief init | entity precision [CI], entity recall [CI], entity F1 [CI], no member belief, init failed; the first four again for one-hop and two-hop queries (wiki1); silver `belief_model` runs | TRQA (gold entities, with aliases) |
+| belief update | evidence uptake [CI], false uptake [CI]; update calls, format gate failed; update issue table (below); `belief_model` runs | QA datasets (qrels; calls and issues: all) |
+| belief score | each belief score's PRR@0.5 (g_last) [CI] and PRR@0.5 (g_traj) [CI]; `belief_model` runs | QA datasets (qrels) |
 
 CIs are 95% percentile bootstrap intervals over queries (1000 resamples, `evaluation.shared.measures`). Nothing else is
 computed: no @k tables, NDCG, MAP, GradedRecall, cited-doc or fusion metrics, soft match or length statistics (the
@@ -701,10 +705,35 @@ expected coverage); an empty report is left out. Left-out queries are logged.
 query (the `tokens` of its meta line: `total_tokens`, `num_calls`; the belief model counts its belief init, every
 update and the final score), means over the queries. Per query: `tokens`, `calls`.
 
-**Belief** (`src/evaluation/uq/belief_model/`); no LLM call. Uptake runs on QA datasets only: the qrels of a report dataset
-are pooled, so an unjudged relevant document would count as a no-evidence document.
+**Belief** (`src/evaluation/uq/belief_model/`), one module per component of the belief model; no LLM call. Uptake and
+the score run on QA datasets only: the qrels of a report dataset are pooled, so an unjudged relevant document would
+count as a no-evidence document.
 
-- `uptake.py`. A **step** t is one intermediate step (an agent turn and its belief update; the final update on the
+- `init.py` (`belief init`): does a silver init name the members of a multi-member query? Only a run whose belief
+  source is silver (`belief_source_effective`; a gold init is given its members, so a gold run is not scored even on
+  a query that fell back to silver), on a dataset with gold entities (TRQA: the fact annotations'
+  `entity`, `retrieval/entities.py`). An init that wrote no belief failed (e.g. a reply truncated twice): it is
+  not scored, and `init failed` = its share of the silver queries with gold entities. **Predicted entities** = the member of each member belief "<member>:
+  <property>" of the init's list (`member_subject`), the aggregate left out; **gold entities** = the annotation's,
+  as the dataset gives them (on a query that filters its set, only the members that pass the filter, so a complete
+  member list loses precision). Per query, as for list answers (QAMPARI): a gold entity's **names** are its name and
+  its aliases (Wikipedia redirects, Wikidata English label and aliases; one file for trqa_test and trqa_wiki12_val,
+  trqa_test's `annotations/entity_aliases.json`, built from `trqa_raw` by
+  `src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py`; matched by name only without the file), all normalized (accents dropped, casefolded, punctuation as spaces), each also without its parenthetical
+  ("Mike Dunleavy (politician)": "Mike Dunleavy"); a name two gold entities of the query share is left out but
+  for their own full names ("Scream (1996 film)" and "Scream (2022 film)" stay two golds, "Scream" names
+  neither). A predicted member matches by its name or its name without the parenthetical. Some redirects are not names of the entity (a related
+  event, a subtopic); an init rarely writes one as a member. **Matched** = a maximum one-to-one matching of the
+  predicted names to the gold entities (a gold entity is matched once: two spellings of one member are one hit and
+  one false positive). `entity precision` = matched / predicted (0 with no member belief), `entity recall` =
+  matched / gold, `entity F1` = their harmonic mean (0 when both are 0), each the mean over every query scored (CI,
+  n); `no member belief` = the share of the queries scored whose init wrote none (on TRQA wiki2 the silver init
+  mostly writes one statement, since the question does not name the members). When a run has **two-hop** queries
+  (wiki1 ids `{n}_{class}-{property}-{type}_...`, e.g. the heads of government of the U.S. states), the four rows
+  are repeated over the one-hop and the two-hop queries alone (`entity F1 (two-hop)`): the gold entities of a
+  two-hop query are the second set (the governors), while an init often lists the first (the states). Per query: `init_entity_precision`,
+  `init_entity_recall`, `init_entity_f1`.
+- `update.py` (`belief update`). A **step** t is one intermediate step (an agent turn and its belief update; the final update on the
   answer turn is left out); s_t is its `certainty` (the mean status probability of the beliefs), s_0 = 0.25 (every
   belief "unknown"). A document is **new** at the first step that shows it, and **gold** when it is in the query's
   qrels (at the run's relevance threshold). An **evidence step** is a step with at least one new gold document
@@ -714,10 +743,10 @@ are pooled, so an unjudged relevant document would count as a no-evidence docume
 - `evidence uptake`: per query, the share of its evidence steps where s_t rises, then the mean over the queries
   with one (CI over queries, n = those queries). `false uptake`: the same over the no-evidence steps. A good belief
   model has a high evidence uptake and a low false uptake. Per query: `evidence_uptake`, `false_uptake`.
-- `issues.py`: `update calls` (every call, the final update's included) and `update calls: format gate failed`
+- `update_issues.py` (`belief update`): `update calls` (every call, the final update's included) and `update calls: format gate failed`
   (the share whose reply did not parse or has a `gate` code); below the table, every issue code that occurs, with
   its effect, training role, count and the share of calls it occurs in.
-- `score_gold.py`: the belief score against a graded gold (no per-query column). Per query, with the gold
+- `score.py` (`belief score`): the belief score against a graded gold (no per-query column). Per query, with the gold
   documents = the query's qrels: **trajectory recall** = the gold documents shown to the belief model over the
   trajectory / all gold documents (the documents the agent saw, so it equals the query's Recall@N and is the same
   for every belief model); **last belief recall** = the gold documents the belief model attached to a belief (any
@@ -764,8 +793,9 @@ src/evaluation/
 ├── generation/      AccuracyEvaluator (LLM judge), NumericMatchEvaluator (TRQA), ArgueReportEvaluator (reports)
 ├── trajectory/      TrajectoryEvaluator (agent.py)
 └── uq/              every uq run: UncertaintyEvaluator (scores.py), ReportUncertaintyEvaluator (report.py),
-                     CostEvaluator (cost.py); belief_model/: EvidenceUptakeEvaluator (uptake.py),
-                     IssueEvaluator (issues.py), ScoreGoldEvaluator (score_gold.py), belief_model runs only
+                     CostEvaluator (cost.py); belief_model/, belief_model runs only: InitEntityEvaluator
+                     (init.py), EvidenceUptakeEvaluator (update.py), IssueEvaluator (update_issues.py),
+                     ScoreGoldEvaluator (score.py)
 ```
 
 ### Report evaluation (Auto-ARGUE)

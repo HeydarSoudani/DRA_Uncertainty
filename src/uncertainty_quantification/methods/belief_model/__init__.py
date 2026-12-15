@@ -24,7 +24,7 @@ Code outside the package imports from here, never from a module path.
 """
 
 from .core.issues import GATE_ISSUES, ISSUES, UNCLEAN_REPLY, issue_effect
-from .core.types import STATUS_PROBABILITY, UNKNOWN, Belief, status_probability
+from .core.types import STATUS_PROBABILITY, UNKNOWN, Belief, member_subject, status_probability
 from .init.factory import (
     bank_beliefs,
     bank_model_id,
@@ -44,7 +44,7 @@ from .belief_model import build_belief_model, call_failed
 # ``from . import``).
 __all__ = [
     # core
-    "STATUS_PROBABILITY", "UNKNOWN", "Belief", "status_probability",
+    "STATUS_PROBABILITY", "UNKNOWN", "Belief", "member_subject", "status_probability",
     "GATE_ISSUES", "ISSUES", "UNCLEAN_REPLY", "issue_effect",
     # beliefs
     "beliefs_call_failed", "BeliefSource", "LLMBeliefSource", "BankedBeliefSource", "belief_kinds",

@@ -28,7 +28,10 @@ test set, laid out as above with the subset as the split, plus
 ``annotations/annotations_{subset}.jsonl`` (``annotations_path``) and the
 corpus and indices; ``trqa_wiki12_val`` and ``trqa_ecommerce_val`` are
 training datasets built from the validation files, searching
-``trqa_test``'s corpus.
+``trqa_test``'s corpus.  The gold entities of the Wikipedia-based ones
+(``ENTITY_ALIAS_SPLITS``) have aliases, in one file of trqa_test's
+(``entity_aliases_path``, built from ``trqa_raw`` by
+``trqa_test/build_entity_aliases.py``).
 
 Record schemas:
     queries : {"id": str, "text": str, "answer"?: str}   (NeuCLIR/RAGTIME add topic
@@ -254,6 +257,8 @@ _CORPUS_OF = {"trqa_wiki12_val": ("trqa_test", "wiki2"), "trqa_ecommerce_val": (
 # release as downloaded (``trqa_raw_files``).
 TRQA_TEST = "trqa_test"
 TRQA_SUBSETS = ("wiki1", "wiki2", "ecommerce")
+#: TRQA's Wikipedia subsets (their members are Wikipedia pages).
+TRQA_WIKI_SUBSETS = ("wiki1", "wiki2")
 TRQA_RAW_FOLDER = "trqa_raw"
 
 # The datasets searching corpus_wiki_web, kept with its indices under
@@ -401,6 +406,39 @@ def annotations_path(dataset: str, data_path: Path | str | None = None, split: s
             raise ValueError("the annotations of trqa_test are per split (subset)")
         return root / f"annotations_{split}.jsonl"
     raise ValueError(f"fact annotations exist for the training datasets and {TRQA_TEST} only, not {dataset!r}")
+
+
+#: The multi-member datasets whose gold entities are Wikipedia pages, with
+#: their splits of TRQA's wiki subsets (None: every split): their entities
+#: have aliases, in one file shared by both (``entity_aliases_path``).  The
+#: ecommerce ones are synthetic, with no aliases.
+ENTITY_ALIAS_SPLITS = {"trqa_test": TRQA_WIKI_SUBSETS, "trqa_wiki12_val": None}
+#: The release splits whose members the alias file covers
+#: (``trqa_test/build_entity_aliases.py``).
+TRQA_RAW_SPLITS = ("test", "validation")
+ENTITY_ALIASES_FILE = "entity_aliases.json"
+
+
+def entity_aliases_path(dataset: str, data_path: Path | str | None = None) -> Path:
+    """The aliases of the gold entities of the TRQA Wikipedia datasets
+    (``ENTITY_ALIAS_SPLITS``), one file for all: trqa_test's
+    ``annotations/entity_aliases.json`` (*data_path*: trqa_test's folder,
+    None: its ``dataset_root``; trqa_wiki12_val, which searches trqa_test's
+    corpus, reads trqa_test's file whatever its own *data_path*).  One
+    object, Wikipedia page title -> ``{"wikidata", "aliases"}``
+    (``trqa_test/build_entity_aliases.py``)."""
+    if dataset not in ENTITY_ALIAS_SPLITS:
+        raise ValueError(f"entity aliases exist for {sorted(ENTITY_ALIAS_SPLITS)} only, not {dataset!r}")
+    root = data_path if dataset == TRQA_TEST and data_path is not None else dataset_root(TRQA_TEST)
+    return Path(root) / "annotations" / ENTITY_ALIASES_FILE
+
+
+def trqa_page_titles_path(root: Path | str | None = None) -> Path:
+    """TRQA's page titles (page id -> Wikipedia title, HTML-escaped), under
+    ``DATA_ROOT/trqa_raw`` (*root* None): ``qrels/page_titles.json``; a
+    passage id is ``{page id}-{chunk}``."""
+    root = Path(root) if root is not None else DATA_ROOT / TRQA_RAW_FOLDER
+    return root / "qrels" / "page_titles.json"
 
 
 def trqa_raw_files(subset: str, split: str, root: Path | str | None = None) -> dict[str, Path]:

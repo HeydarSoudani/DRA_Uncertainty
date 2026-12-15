@@ -9,8 +9,9 @@ The evaluation reads a run back from its saved files (`utils.run_files`) and wri
 The generation's evaluators (scope `GENERATION`, scored once per run) have one directory per **group** of
 `metrics.md`. Everything scored per uq run (scope `UQ_RUN`) is under `uq/`, which mirrors
 `src/uncertainty_quantification`: what every method is scored on at its top (groups `uncertainty` and `cost`), a
-method's own diagnostics in its directory (`uq/belief_model/`, group `belief`). A row's `group` and `uq_method`
-cells tell you which file produced it.
+method's own diagnostics in its directory (`uq/belief_model/`, groups `belief init`, `belief update`, `belief score`:
+one per component of the belief model, in their own table of `metrics.md`, `## Belief model`, whose `component`
+column is the group without `belief `). A row's `group` and `uq_method` cells tell you which file produced it.
 
 ```
 evaluation/
@@ -23,6 +24,7 @@ evaluation/
 │   ├── measures.py    auroc, prr, brier, ece, tau_b, mean, mean_or_none, bootstrap_ci
 │   └── judge.py       the LLM judge: free-text grader, YesNoJudge, verdict_key
 ├── retrieval/         seen_docs.py      SeenDocEvaluator
+│                      entities.py       relevant_docs, the gold entities of TRQA and their aliases (load_entities, load_entity_aliases, group_recall)
 ├── generation/        llm_judge.py      AccuracyEvaluator          (answer_eval "llm_judge")
 │                      numeric_match.py  NumericMatchEvaluator      (answer_eval "numeric_match", TRQA)
 │                      accuracy.py       the accuracy rows both produce
@@ -35,10 +37,13 @@ evaluation/
                        cost.py           CostEvaluator              (cost; every uq run recording tokens: tokens, calls)
                        cv.py             what the calibrated scores share: DoG's repeats/folds/class minimum, label pairing
                        metrics.py        names of uncertainty and cost, log line of uncertainty
-                       belief_model/     uptake.py  EvidenceUptakeEvaluator (belief; QA, belief_model runs)
-                                         issues.py  IssueEvaluator          (belief; belief_model runs)
-                                         score_gold.py  ScoreGoldEvaluator  (belief; QA, belief_model runs: each belief
-                                         score's PRR@0.5 with g_last / g_traj as the graded quality)
+                       belief_model/     init.py    InitEntityEvaluator     (belief init; TRQA, silver belief_model runs:
+                                         entity precision / recall / F1 of the init's members, with aliases;
+                                         init failed; one-hop / two-hop rows)
+                                         update.py  EvidenceUptakeEvaluator (belief update; QA, belief_model runs)
+                                         update_issues.py  IssueEvaluator   (belief update; belief_model runs)
+                                         score.py   ScoreGoldEvaluator      (belief score; QA, belief_model runs: each
+                                         belief score's PRR@0.5 with g_last / g_traj as the graded quality)
                        dog/              calibration.py  DogCalibrationEvaluator (uncertainty; QA, dog runs: nested CV)
                        sufficient_context/  selective.py SufficientContextEvaluator (uncertainty; QA, sufficient_context
                                          runs: CV logistic on label + confidence, and on confidence alone)
@@ -84,7 +89,7 @@ class XEvaluator:
 
 Each evaluator module also has a plain function with explicit inputs that does the work, so the evaluator can be
 used outside a run (for example in a notebook): `seen_doc_scores(results, qrels)`, `trajectory_stats(results)`,
-`uq_cost(files)`, `evidence_uptake(files, qrels)`, `issue_summary(files)`,
+`uq_cost(files)`, `init_entities(metas, entities, aliases)`, `evidence_uptake(files, qrels)`, `issue_summary(files)`,
 `uq_scores(finals, accuracy_per_query, scores, headline)`, `report_scores(finals, report_per_query, field)`,
 `dog_calibration(finals, accuracy_per_query, scores)`,
 `sufficient_context_scores(finals, accuracy_per_query, confidences, scores)`,
@@ -115,8 +120,8 @@ final lines and the answers' correctness, with `uq/cv.py`): it reads their label
    then trajectory. The evaluators with `provides` fill `ctx.accuracy` / `ctx.report`.
 2. **Each uq run** (`scope == UQ_RUN`) is scored with its files loaded once into `ctx.uq_files`
    (`utils.run_files.load_uq_queries`: the summary lines; a run saved with another schema than its method's
-   is not scored): uncertainty, cost, then the evaluators of its method (the belief model: belief uptake,
-   issues and the score vs gold, which read the detail files: the step records, `EvalContext.uq_steps`, and
+   is not scored): uncertainty, cost, then the evaluators of its method (the belief model: init entities,
+   evidence uptake, update issues and the score vs gold; the last three read the detail files: the step records, `EvalContext.uq_steps`, and
    the final record's detail fields, `EvalContext.uq_final_details`).
 3. **Rows, columns and sections out of the scope are kept** from the existing `metrics.md` and
    `per_query.csv`. The generate stage scores only the generation; the uq stage adds only its own runs, and
@@ -132,7 +137,7 @@ on the next evaluation.
 
 | File | Contents |
 |---|---|
-| `eval/metrics.md` | header, then one table `group \| uq_method \| metric \| value \| ci_low \| ci_high \| n` (groups in `shared.files.GROUPS` order; `uq_method` "-" for the generation), then the extra sections |
+| `eval/metrics.md` | header, then the main table `group \| uq_method \| metric \| value \| ci_low \| ci_high \| n` (groups in `shared.files.GROUPS` order; `uq_method` "-" for the generation), then `## Belief model`, the same table with `component` (init, update, score: groups `shared.files.BELIEF_GROUPS`) for `group`, then the extra sections |
 | `eval/per_query.csv` | one row per query, every per-query value of every group |
 | `eval/generation/accuracy.jsonl` | the answer verdicts (QA) |
 | `eval/generation/{judgments/, nuggets/, scores.tsv, ...}` | the Auto-ARGUE cache and scores (reports) |

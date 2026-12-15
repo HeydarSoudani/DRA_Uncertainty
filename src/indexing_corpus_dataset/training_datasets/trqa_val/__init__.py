@@ -11,5 +11,7 @@ the code here with their dataset name.  Both search trqa_test's corpus (``layout
     relevance.py  the rows, qrels and annotations of stage data_relevance
 """
 
+from indexing_corpus_dataset.shared.layout import TRQA_WIKI_SUBSETS
+
 # The TRQA subsets whose validation files make each dataset.
-VAL_SUBSETS = {"trqa_wiki12_val": ("wiki1", "wiki2"), "trqa_ecommerce_val": ("ecommerce",)}
+VAL_SUBSETS = {"trqa_wiki12_val": TRQA_WIKI_SUBSETS, "trqa_ecommerce_val": ("ecommerce",)}

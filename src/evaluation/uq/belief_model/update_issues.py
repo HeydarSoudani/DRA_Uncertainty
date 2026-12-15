@@ -5,7 +5,7 @@ An update call is a step record with a call made (``called``), the final
 update's included (the final record is the scorer's, never an update); it
 parsed when its ``observations`` are not null.
 
-Rows (``belief`` group):
+Rows (``belief update`` group):
     update calls                       how many update calls
     update calls: format gate failed   the share whose reply did not parse,
                                        or has a ``gate`` code (training's
@@ -24,7 +24,7 @@ from uncertainty_quantification.methods.belief_model import GATE_ISSUES, ISSUES,
 
 from ...shared.context import UQ_RUN, EvalContext, EvalSetup
 from ...shared.result import GroupResult
-from .metrics import GATE_FAILED, GROUP, ISSUES_SECTION, UPDATE_CALLS
+from .metrics import GATE_FAILED, ISSUES_SECTION, UPDATE_CALLS, UPDATE_GROUP
 
 #: Columns of the issue table.
 ISSUE_COLUMNS = ("code", "effect", "role", "count", "calls", "share of calls")
@@ -56,8 +56,8 @@ def issue_summary(steps_of: Dict[str, List[Dict[str, Any]]]) -> GroupResult:
     if not calls:
         return GroupResult()
     res = GroupResult()
-    res.add(GROUP, UPDATE_CALLS, calls, n=calls)
-    res.add(GROUP, GATE_FAILED, gate / calls, n=calls)
+    res.add(UPDATE_GROUP, UPDATE_CALLS, calls, n=calls)
+    res.add(UPDATE_GROUP, GATE_FAILED, gate / calls, n=calls)
     table = []
     for code, k in sorted(count.items(), key=lambda x: (-x[1], x[0])):
         table.append([code, issue_effect(code), _role(code), str(k), str(in_calls[code]),
@@ -70,7 +70,7 @@ def issue_summary(steps_of: Dict[str, List[Dict[str, Any]]]) -> GroupResult:
 class IssueEvaluator:
     """:func:`issue_summary` of each belief model run; every dataset."""
 
-    name = "belief issues"
+    name = "belief update issues"
     scope = UQ_RUN
     methods = ("belief_model",)
     provides = None
