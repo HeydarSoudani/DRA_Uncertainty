@@ -8,12 +8,10 @@ teacher's beliefs no uq run made (``runs.bank_teacher_beliefs``, the
 LLM calls of the teacher; banked ones are read, so a rerun makes only
 the missing ones):
 
-* the gold beliefs of the RL train episodes kept and of the val
-  episodes: the rl split has no teacher run, and the val one may have
-  run on part of its queries (``--limit``);
-* the teacher's silver init beliefs (from the question alone) of the
-  queries of the sft and val episodes of ``filter.sft_init_datasets``,
-  the targets of the init samples.
+the gold beliefs of the RL train episodes kept and of the val
+episodes: the rl split has no teacher run, and the val one may have run
+on part of its queries (``--limit``).  The gold beliefs are also the
+targets of the init samples.
 
 Every episode then takes its gold beliefs from the bank
 (``runs.attach_gold_beliefs``); one without them is left out
@@ -21,17 +19,17 @@ Every episode then takes its gold beliefs from the bank
 
 Writes under ``{BELIEF_TRAINING_ROOT}/filter/{teacher}/``, for every student:
 
-* ``sft_samples.jsonl``: the SFT samples of the train (sft) and val sets,
-  from the teacher's replies (``filtering.samples``, the teacher
-  ``shared.belief_teacher`` or --belief-teacher; its stage teacher must have run);
+* ``sft_samples.jsonl``: the SFT samples of the train (sft) and val sets:
+  the teacher's good update and score calls (``filtering.samples``, the
+  teacher ``shared.belief_teacher`` or --belief-teacher; its stage teacher
+  must have run) and one init sample per query (its gold beliefs);
 * ``rl_episodes.jsonl``: the RL episodes of the train (rl) and val sets,
   one row per episode ``{set, dataset, split, agent_model, qid, y}``;
 * ``stats.json``: the teacher, the pool (training datasets, agents,
   retriever), the training datasets not built yet (``not_built``: skipped,
   with a warning in ``sft.warnings`` and ``rl.warnings``), the ``filter``
-  settings, the counts of each set (kept, left out by reason), the SFT
-  train set's grid per dataset (per band and y side: available, wanted,
-  taken) and the warnings of each part.
+  settings, the counts of each set (kept, left out by reason; in total
+  and per dataset) and the warnings of each part.
 
 The rules are ``filtering.rules`` (its docstring states them all).  Each
 split's episodes are loaded once for both files.  Stage sft reads the
@@ -156,8 +154,7 @@ def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]
 
 class LazyTeacherServer:
     """The teacher's server (:func:`teacher_server`), started at the first
-    :meth:`ensure` inside the ``with`` block and stopped at its end, so the
-    gold and the silver beliefs share one server."""
+    :meth:`ensure` inside the ``with`` block and stopped at its end."""
 
     def __init__(self, cfg: TrainingConfig) -> None:
         self.cfg = cfg
@@ -191,7 +188,7 @@ def teacher_server(cfg: TrainingConfig) -> Iterator[None]:
 
 
 def run_filter(cfg: TrainingConfig) -> None:
-    from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS, SILVER_BELIEFS
+    from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
 
     sh = cfg.shared
     paths = RunPaths(teacher=cfg.teacher)
@@ -208,8 +205,7 @@ def run_filter(cfg: TrainingConfig) -> None:
     rl_train, rl_train_counts = select_rl_train(cfg, loaded[RL_SETS["train"]], rl_warnings)
     rl_loaded = {"train": rl_train, "val": loaded[RL_SETS["val"]]}
 
-    # One teacher server (if any belief is missing) for the gold and the
-    # silver beliefs.
+    # The teacher's server, started only if a gold belief is missing.
     with LazyTeacherServer(cfg) as server:
         # The gold beliefs no teacher run made: the rl train episodes kept and
         # the val ones (the teacher may have run on part of them, --limit).
@@ -231,16 +227,12 @@ def run_filter(cfg: TrainingConfig) -> None:
                                                                  tag=f"[stage filter] {split}:")
                 rl_counts.setdefault(set_name, Counter())["no_gold_beliefs"] += sum(dropped.values())
 
-        # The teacher's silver init beliefs (the targets of the init samples)
-        # of the queries of the SFT sets' episodes.
-        init_datasets = set(cfg.filter.sft_init_datasets)
-        bank_episode_beliefs(cfg, SILVER_BELIEFS, [ep for split in SETS.values() for ep in episodes[split]
-                                                   if ep.dataset in init_datasets], server)
-
-    sft_counts = build_samples(cfg, paths, episodes, datasets, not_built)
+    sft_counts = build_samples(cfg, paths, episodes, not_built)
     for set_name, split in SETS.items():
-        sft_counts[set_name] = dict(sorted({**sft_counts[set_name],
-                                            "episodes_no_gold_beliefs": sum(no_gold[split].values())}.items()))
+        counts = sft_counts[set_name]
+        counts["total"]["episodes_no_gold_beliefs"] = sum(no_gold[split].values())
+        for dataset, n in no_gold[split].items():
+            counts["by_dataset"].setdefault(dataset, {})["episodes_no_gold_beliefs"] = n
     rl_out = write_rl_episodes(paths, rl_sets, rl_counts, rl_warnings)
     stats = {"belief_teacher": cfg.teacher, **_pool(cfg),
              "not_built": [d for d in sh.training_datasets if d not in datasets],

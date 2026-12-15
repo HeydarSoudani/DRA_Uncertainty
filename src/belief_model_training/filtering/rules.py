@@ -1,43 +1,57 @@
 """The rules of stage filter: which SFT samples and RL episodes are trained on.
 
-The SFT train set (the sft split):
+The SFT samples keep only the teacher's good calls, judged with the belief
+model's component metrics (``evaluation.uq.belief_model``), so the student
+learns the teacher's good behavior only.  The same rules hold on the train
+(sft split) and the val sets; only the train set's score samples are
+balanced by y (rule 5).
 
 1. **Clean call.**  A call is a sample when its reply passed the format
    gate (``reward.step_passes``, ``reward.score_probability``) and, for an
    update call, has no issue of ``UNCLEAN_REPLY`` (an issue code fixed,
-   or would have to fix, in the reply: ``core/issues.py``).
-2. **Cell.**  Each episode falls into one cell of its dataset: y (the
-   agent's answer correct or not) x the band of the teacher's final WEP
-   (``BANDS``).  An episode whose teacher final score failed has no band
-   and gives no sample.
-3. **Balance (calibrated grid).**  Per dataset (both agents pooled),
-   each band takes episodes with the share of correct answers of
-   ``BAND_CORRECT_SHARE``, so a band is right as often as its WEP says and
-   the shares average to 0.5.  A band of N episodes asks for share x N
-   correct ones, rounded half up, the rest wrong; from N = 2 on, each side
-   asks for at least 1.  With a cap M (``filter.band_cap``), N = M.
-   Without a cap, N is as large as the scarcer cell allows at the band's
-   share, and a band with one empty cell takes the other cell whole.
-   Either way a cell with fewer episodes than it is asked for takes all it
-   has (``short`` in the grid, a warning in the stats; no other cell
-   shrinks).  The episodes are picked in a random order (``shared.seed``);
-   one that gives no sample (its replay differs from the teacher's file)
-   is replaced by the next one of its cell.  An episode taken gives all
-   its clean samples.
+   or would have to fix, in the reply: ``core/issues.py``).  A reply that
+   came from a parse retry was answered to the retry prompt, so it is no
+   sample (``retried``), but its belief is kept (no cut).
+2. **Good update** (the labels of the evidence uptake,
+   ``evaluation.uq.belief_model.step_labels``, against the gold documents
+   of the qrels at the run's ``min_relevance_score``): a search
+   iteration's update call is good when
+
+   * on an evidence step (a new gold document): s_t rises, or s_{t-1} is
+     already the top;
+   * on a no-evidence step (new documents, none gold): s_t does not rise;
+   * on a step without a new document: s_t stays as it was.
+
+   The final update (on the answer turn's reasoning, no document) has no
+   such check: rule 1 only.
+3. **Cut at the first bad update.**  The update calls are walked in order;
+   the first one that fails rule 1 (format gate or unclean) or rule 2 is
+   no sample, nor is any update call after it (``after_cut``), so every
+   update sample's prompt holds a belief made by good updates only,
+   from the gold beliefs on.
+4. **Good score (rule A).**  The final score call is a sample when the
+   band of its WEP (``BANDS``) agrees with y: high with a correct answer,
+   low with a wrong one; mid (possible) with either.  It also needs the
+   whole chain good (no cut, final update clean: ``chain_cut``), so its
+   b_T is a good belief.
+5. **Balance (train set, score samples).**  Per dataset (both agents
+   pooled), the larger y side of the score samples is cut at random to
+   the size of the smaller one (``shared.seed``); a dataset with one side
+   empty keeps none (a warning).  The update samples of an episode do not
+   depend on it.
+
+Init samples: one per query (``samples.init_samples``): the init prompt
+(the question only) and the query's gold beliefs as the reply.
 
 The RL train set (the rl split; no teacher, so no band): an episode with
 more search iterations with a document than ``filter.rl_max_chain_steps``
 is left out, then per dataset the larger y side is cut at random to the
 size of the smaller one (a dataset with one side empty is left out, with a
-warning).
-
-The val sets (SFT and RL) are not balanced: only the clean-call rule
-applies to the SFT val samples.
+warning).  The RL val set is not balanced.
 """
 
-import math
 import random
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Dict, List, Optional, Sequence, TypeVar
 
 T = TypeVar("T")
 
@@ -49,8 +63,6 @@ BANDS = {
     MID: ("possible",),                                  # 0.50
     HIGH: ("probable", "almost certain", "certain"),     # 0.70 to 0.97
 }
-#: The share of correct answers each band takes.
-BAND_CORRECT_SHARE = {LOW: 0.2, MID: 0.5, HIGH: 0.8}
 
 
 def _check_bands() -> None:
@@ -84,6 +96,36 @@ def band_of(wep: Optional[str]) -> Optional[str]:
     return None
 
 
+def update_drop_reason(label: Any) -> Optional[str]:
+    """Why an update call fails rule 2 (None: good), from its step's
+    label (``evaluation.uq.belief_model.StepLabel``)."""
+    from evaluation.uq.belief_model.update import EVIDENCE, FINAL, FLAT, NO_EVIDENCE, NO_NEW_DOC, ROSE
+
+    if label.kind == FINAL:
+        return None
+    if label.change is None:
+        return "no_certainty"
+    if label.kind == EVIDENCE and label.change != ROSE and not label.at_top:
+        return "evidence_no_rise"
+    if label.kind == NO_EVIDENCE and label.change == ROSE:
+        return "false_uptake"
+    if label.kind == NO_NEW_DOC and label.change != FLAT:
+        return "no_new_doc_change"
+    return None
+
+
+def score_drop_reason(wep: Optional[str], y: bool) -> Optional[str]:
+    """Why a final score fails rule 4's band check (None: good)."""
+    band = band_of(wep)
+    if band is None:
+        return "no_band"
+    if band == HIGH and not y:
+        return "high_wrong"
+    if band == LOW and y:
+        return "low_correct"
+    return None
+
+
 def shuffled(items: Sequence[T], seed: str) -> List[T]:
     """*items* in a random order (the same for the same *seed*)."""
     return random.Random(seed).sample(list(items), len(items))
@@ -94,72 +136,11 @@ def _pick(items: Sequence[T], n: int, seed: str) -> List[T]:
     return shuffled(items, seed)[:n]
 
 
-def split_band(share: float, size: int) -> Tuple[int, int]:
-    """(correct, wrong) of a band of *size* episodes: share x size correct,
-    rounded half up, the rest wrong; from size 2 on, each side at least 1."""
-    n_correct = math.floor(share * size + 0.5)
-    if size >= 2:
-        n_correct = min(max(n_correct, 1), size - 1)
-    return n_correct, size - n_correct
-
-
-def band_targets(share: float, correct: int, wrong: int, cap: Optional[int]) -> Tuple[int, int]:
-    """(correct, wrong) episodes one band wants (rule 3): with *cap*,
-    ``split_band(share, cap)``; without, the largest band the cells of
-    *correct* and *wrong* episodes fill at *share*, or the non-empty cell
-    whole when the other is empty."""
-    if cap is not None:
-        return split_band(share, cap)
-    if not correct or not wrong:
-        return correct, wrong
-    return split_band(share, int(min(correct / share, wrong / (1 - share))))
-
-
-def calibrated_grid(cells: Dict[Tuple[str, bool], List[T]], cap: Optional[int], seed: str,
-                    take: Callable[[List[T], int], List[Any]] = lambda items, n: items[:n]
-                    ) -> Tuple[List[Any], Dict[str, Any]]:
-    """Rule 3 on one dataset's *cells* (``{(band, y): [episode]}``): the
-    episodes taken and the grid (per band and y side: available, wanted,
-    taken, and ``short`` when it took fewer than wanted).  *take* gets a
-    cell's episodes in their random order and the number wanted, and
-    returns the ones taken (default: the first ones; stage filter replays
-    them and takes the next one for each that gives no sample)."""
-    taken: List[Any] = []
-    grid: Dict[str, Any] = {}
-    for band, share in BAND_CORRECT_SHARE.items():
-        correct, wrong = cells.get((band, True), []), cells.get((band, False), [])
-        want = dict(zip((True, False), band_targets(share, len(correct), len(wrong), cap)))
-        grid[band] = {}
-        for y, items in ((True, correct), (False, wrong)):
-            got = take(shuffled(items, f"{seed}/{band}/{int(y)}"), want[y]) if want[y] else []
-            taken += got
-            grid[band]["y1" if y else "y0"] = {"available": len(items), "wanted": want[y], "taken": len(got),
-                                               **({"short": True} if len(got) < want[y] else {})}
-    return taken, grid
-
-
-def grid_warnings(dataset: str, grid: Dict[str, Any]) -> List[str]:
-    """What one dataset's grid (``calibrated_grid``) misses: each band
-    with no episode, each band with one side empty, each short cell."""
-    out = []
-    for band, sides in grid.items():
-        if not isinstance(sides, dict) or "y1" not in sides:
-            continue
-        if not sides["y1"]["taken"] and not sides["y0"]["taken"]:
-            out.append(f"{dataset}: band {band} has no episode")
-            continue
-        for side, cell in sides.items():
-            if not cell["available"]:
-                out.append(f"{dataset}: band {band} has no {side} episode")
-            elif cell.get("short"):
-                out.append(f"{dataset}: band {band} {side} took {cell['taken']} of {cell['wanted']}")
-    return out
-
-
-def balance_y(episodes: List[T], y_of, seed: str) -> List[T]:
-    """The RL rule: the larger y side cut at random to the smaller's size."""
-    correct = [e for e in episodes if y_of(e)]
-    wrong = [e for e in episodes if not y_of(e)]
+def balance_y(items: List[T], y_of, seed: str) -> List[T]:
+    """The larger y side of *items* cut at random to the smaller's size
+    (rule 5 and the RL rule)."""
+    correct = [e for e in items if y_of(e)]
+    wrong = [e for e in items if not y_of(e)]
     n = min(len(correct), len(wrong))
     return _pick(correct, n, f"{seed}/1") + _pick(wrong, n, f"{seed}/0")
 

@@ -21,7 +21,7 @@
 
 # ── Shared ───────────────────────────────────────────────────────────────────
 shared:
-  training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
+  training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper, openresearcher]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
   agent_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
   retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
@@ -34,7 +34,7 @@ shared:
 
 # ── Stages data_prepare, data_relevance: training datasets (one call each) ──
 # infoseek_hard (InfoSeek-Hard), frames (FRAMES), webshaper (WebShaper) and
-# openresearcher (OpenResearcher; registered, not in shared.training_datasets)
+# openresearcher (OpenResearcher)
 # over one corpus file (corpus_wiki_web: InfoSeek's wiki-25-512, then the web gold pages of webshaper and openresearcher;
 # DATA_ROOT/wiki_web, with its index), trqa_wiki12_val (the TRQA wiki1 + wiki2
 # validation files) and trqa_ecommerce_val (the ecommerce ones), both over
@@ -122,25 +122,26 @@ uq_stage:
   eval_backend: vllm                  # vllm | api: where stage evaluate runs the evaluated belief model (dra_inference's hidden uq_backend; a trained model: vllm only)
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─
-# First it banks the teacher's beliefs no uq run made (LLM calls, banked ones read): the gold beliefs
-# of the rl / val episodes, the silver init beliefs of the sft / val episodes' queries.
-# The rules (src/belief_model_training/filtering/rules.py):
-#   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue;
-#   2. cell (SFT train set): y x band of the teacher's final WEP (low: almost no chance, unknown,
-#      unlikely; mid: possible; high: probable, almost certain, certain);
-#   3. balance (SFT train set, per dataset): a band of N episodes takes share x N correct (rounded half
-#      up; low 0.2, mid 0.5, high 0.8), the rest wrong, each side at least 1 from N = 2 on; N = band_cap
-#      of the dataset (no cap: as many as its scarcer cell allows; one cell empty: the other whole);
-#      a short cell gives all it has (a warning in stats.json); an episode whose replay differs is
-#      replaced by the next one of its cell;
+# First it banks the teacher's gold beliefs no uq run made (LLM calls, banked ones read): those of
+# the rl / val episodes.  The SFT samples are the teacher's good calls only (the student learns its
+# good behavior), judged with the belief model's component metrics (src/belief_model_training/filtering/rules.py):
+#   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue
+#      (a reply from a parse retry is no sample, its belief is kept);
+#   2. good update (evidence uptake labels against the qrels): an evidence step raises s_t (or it is
+#      already at the top), a no-evidence step does not raise it, a step without a new document leaves
+#      it as it was; the final update: rule 1 only;
+#   3. cut at the first bad update (rules 1, 2): no update sample after it, so every update prompt
+#      holds a belief made by good updates only, from the gold beliefs on;
+#   4. good score (rule A): the band of the teacher's final WEP agrees with y (high: correct, low:
+#      wrong, mid: either), on a chain without a cut;
+#   5. SFT train set, per dataset: the score samples balanced by y (the larger side cut at random).
+#   Init: one sample per query of the sft / val episodes: the question -> its gold beliefs.
 #   RL train set: rl_max_chain_steps, then per dataset the larger y side cut to the smaller's size
 #      (a dataset with one side empty is left out, with a warning).
-#   The val sets are not balanced.  Random picks use shared.seed.
+#   Random picks use shared.seed.  stats.json counts each rule per set, in total and per dataset.
 filter:
-  sft_init_datasets: [infoseek_hard, webshaper, frames]  # init samples: question -> the teacher's silver init (stage filter banks it for the sft / val episodes); not the TRQA datasets
-  band_cap: {}                        # {dataset: M}: episodes per band at most (not listed / null: no cap); set from the grid in filter/{teacher}/stats.json
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
-  workers: 8                          # threads replaying the teacher's beliefs and making the missing teacher beliefs (rl / val gold, silver init)
+  workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs (rl / val)
 
 # ── Stage sft: SFT (LoRA, merged into {student}/sft/final) ──────────────────
 sft:
@@ -149,11 +150,15 @@ sft:
   lora_dropout: 0.05
   lora_target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]  # attention, Gated DeltaNet, MLP
   learning_rate: 2.0e-5               # Agent-BRACE
-  num_epochs: 5                       # upper bound; the epoch with the lowest validation loss is merged
+  num_epochs: 5                       # upper bound; the epoch with the lowest mean validation loss is merged
   per_device_batch_size: 1            # 1 x 32 = Agent-BRACE's 4 x 8 effective batch
   gradient_accumulation_steps: 32
   warmup_ratio: 0.03
   logging_steps: 5
+  # One model for the three tasks (init, update, score); validation loss per task, the checkpoint
+  # with the lowest mean of them is merged.  {task: n}: each train sample of the task used n times
+  # per epoch (not listed: 1); set from the counts in filter/{teacher}/stats.json.
+  task_repeat: {}
 
 # ── Stage rl: RL (reward = gate x Brier of the final score; no transition reward) ─
 rl:

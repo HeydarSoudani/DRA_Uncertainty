@@ -37,11 +37,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS, extraction_kind
 
-from .config import GOLD_INIT
+from .config import GOLD_INIT, SFT_TASKS
 from .runs import DocumentStore, Episode
 
 #: Call kinds.
 INIT, UPDATE, SCORE = "init", "update", "score"
+assert (INIT, UPDATE, SCORE) == SFT_TASKS
 #: The model name the student's calls are recorded under.
 STUDENT = "student"
 

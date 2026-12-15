@@ -9,7 +9,9 @@ model, one group each, in the belief model table of ``metrics.md``
                       entities (TRQA)                       group ``belief init``
     update.py         EvidenceUptakeEvaluator: does s_t rise on gold documents
                       (evidence uptake) and on non-gold ones (false uptake);
-                      QA datasets                           group ``belief update``
+                      QA datasets                           group ``belief update``;
+                      step_labels: the label of each step (also the update
+                      rule of belief model training's stage filter)
     update_issues.py  IssueEvaluator: update calls, the share failing the
                       format gate, and the issue table      group ``belief update``
     score.py          ScoreGoldEvaluator: each belief score's PRR@0.5 with a
@@ -24,8 +26,8 @@ and read by ``utils.run_files.uq``.
 
 from .init import InitEntityEvaluator, init_entities
 from .score import ScoreGoldEvaluator, score_gold
-from .update import EvidenceUptakeEvaluator, evidence_uptake
+from .update import EvidenceUptakeEvaluator, StepLabel, evidence_uptake, step_labels
 from .update_issues import IssueEvaluator, issue_summary
 
 __all__ = ["EvidenceUptakeEvaluator", "InitEntityEvaluator", "IssueEvaluator", "ScoreGoldEvaluator",
-           "evidence_uptake", "init_entities", "issue_summary", "score_gold"]
+           "StepLabel", "evidence_uptake", "init_entities", "issue_summary", "score_gold", "step_labels"]

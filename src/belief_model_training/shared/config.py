@@ -39,6 +39,8 @@ RL_BELIEFS = (GOLD_INIT, OWN_INIT)
 #: utils.models.TRAINED_BELIEF_RUNS).
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
 SFT_RUN = "sft"
+#: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
+SFT_TASKS = ("init", "update", "score")
 assert {SFT_RUN, *RL_RUNS.values()} == set(TRAINED_RUN_NAMES)
 
 
@@ -47,7 +49,7 @@ class SharedConfig:
     # Training datasets (stages data_prepare and data_relevance build them;
     # their sft / rl / val splits feed the stages generate to rl).  Their episodes are pooled: one model
     # for every shape.
-    training_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper"])
+    training_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper", "openresearcher"])
     # Frozen agents whose trajectories are the episodes (stage generate runs them).
     agent_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
     retriever: str = "qwen3_emb_4b"
@@ -102,18 +104,8 @@ class UQStageConfig:
 @dataclass
 class FilterConfig:
     """Stage filter: what the training stages train on, the SFT samples
-    (sft, val) and the RL episodes (rl, val).  The rules are
-    ``filtering.rules``."""
-    # Datasets whose init calls are SFT samples (question -> the teacher's
-    # silver init beliefs, banked by stage teacher): infoseek_hard and
-    # frames (multi-hop), webshaper (multi-clue).  Not the TRQA datasets: their init
-    # lists the members of a set, which a multi-member question rarely names.
-    sft_init_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "webshaper", "frames"])
-    # SFT train set, per dataset: the most episodes one band of the
-    # teacher's final WEP takes (``{dataset: M}``; a dataset not listed, or
-    # null: no cap, the band as large as its scarcer cell allows).  Set
-    # from the grid of a first run (stats.json).
-    band_cap: Dict[str, Optional[int]] = field(default_factory=dict)
+    (sft, val: the teacher's good calls and the gold init of every query)
+    and the RL episodes (rl, val).  The rules are ``filtering.rules``."""
     # RL episodes with more search iterations (with a document) than this
     # are left out (null = none): set from the generate stage statistics.
     rl_max_chain_steps: Optional[int] = None
@@ -142,6 +134,10 @@ class SFTConfig:
     gradient_accumulation_steps: int = 32
     warmup_ratio: float = 0.03
     logging_steps: int = 5
+    # Times each train sample of a task (init, update, score) is used per
+    # epoch (``{task: n}``; a task not listed: 1), to weigh the three tasks
+    # of the one model; set from the counts of stage filter (stats.json).
+    task_repeat: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -271,19 +267,16 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
         raise ValueError(f"shared.belief_student: {sh.belief_student!r} is no student ({list(STUDENT_BELIEF_MODELS)})")
     if cfg.rl.beliefs not in RL_BELIEFS:
         raise ValueError(f"rl.beliefs: expected one of {list(RL_BELIEFS)}, got {cfg.rl.beliefs!r}")
-    unknown = sorted(set(cfg.filter.sft_init_datasets) - set(sh.training_datasets))
+    repeat = cfg.sft.task_repeat or {}
+    if not isinstance(repeat, dict):
+        raise ValueError(f"sft.task_repeat: expected a map {{task: n}}, got {repeat!r}")
+    unknown = sorted(set(repeat) - set(SFT_TASKS))
     if unknown:
-        raise ValueError(f"filter.sft_init_datasets: {unknown} are not in shared.training_datasets")
-    band_cap = cfg.filter.band_cap or {}
-    if not isinstance(band_cap, dict):
-        raise ValueError(f"filter.band_cap: expected a map {{dataset: cap}}, got {band_cap!r}")
-    unknown = sorted(set(band_cap) - set(sh.training_datasets))
-    if unknown:
-        raise ValueError(f"filter.band_cap: {unknown} are not in shared.training_datasets")
-    bad = {k: v for k, v in band_cap.items() if v is not None and (not isinstance(v, int) or v < 1)}
+        raise ValueError(f"sft.task_repeat: {unknown} are not tasks ({list(SFT_TASKS)})")
+    bad = {k: v for k, v in repeat.items() if not isinstance(v, int) or v < 1}
     if bad:
-        raise ValueError(f"filter.band_cap: a cap is null or an integer >= 1, got {bad}")
-    cfg.filter.band_cap = band_cap
+        raise ValueError(f"sft.task_repeat: a repeat is an integer >= 1, got {bad}")
+    cfg.sft.task_repeat = repeat
     if cfg.filter.workers < 1:
         raise ValueError("filter.workers must be >= 1")
     if cfg.rl.group_size < 2 or cfg.rl.scorer_samples < 1:

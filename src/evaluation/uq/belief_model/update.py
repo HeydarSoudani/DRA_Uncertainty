@@ -32,7 +32,7 @@ Rows (``belief update`` group):
 Per query: ``evidence_uptake``, ``false_uptake``.  No LLM call.
 """
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from uncertainty_quantification.methods.belief_model import UNKNOWN, status_probability
 
@@ -49,25 +49,63 @@ TOP = status_probability("certain")
 #: A change of s_t below this is no change (rounding of the saved certainty).
 EPS = 1e-9
 
+#: The kinds of a step (:func:`step_labels`).
+EVIDENCE, NO_EVIDENCE, NO_NEW_DOC, FINAL = "evidence", "no_evidence", "no_new_doc", "final"
+#: The changes of s_t from the step before.
+ROSE, FLAT, FELL = "rose", "flat", "fell"
+
+
+class StepLabel(NamedTuple):
+    """One step of a belief trajectory, as the uptake rows see it."""
+    kind: str                 # EVIDENCE, NO_EVIDENCE, NO_NEW_DOC or FINAL (the final update)
+    change: Optional[str]     # ROSE, FLAT or FELL from s_{t-1}; None when the step has no s_t
+    at_top: bool              # s_{t-1} is the top (s_t cannot rise)
+    failed: bool              # the update call was made and its reply did not parse
+
+    @property
+    def scored(self) -> bool:
+        """The step counts in the uptake rows."""
+        return self.kind in (EVIDENCE, NO_EVIDENCE) and self.change is not None and not self.failed \
+            and not self.at_top
+
+
+def step_labels(steps: List[Dict[str, Any]], relevant: Set[str]) -> List[StepLabel]:
+    """The label of each of the step records *steps* (in order, the final
+    update's included) against the gold documents *relevant* (see the
+    module docstring: new document, evidence step, no-evidence step).
+    Stage filter of belief model training judges the teacher's update
+    calls with these labels."""
+    out: List[StepLabel] = []
+    seen: Set[str] = set()
+    prev = START
+    for step in steps:
+        ids = [d["doc_id"] for d in step.get("docs") or [] if d.get("doc_id")]
+        new = {i for i in ids if i not in seen}
+        seen.update(ids)
+        if step.get("final_update"):
+            kind = FINAL
+        elif new:
+            kind = EVIDENCE if new & relevant else NO_EVIDENCE
+        else:
+            kind = NO_NEW_DOC
+        cur = step.get("certainty")
+        change = None
+        if cur is not None:
+            change = ROSE if cur - prev > EPS else FELL if prev - cur > EPS else FLAT
+        failed = bool(step.get("called")) and step.get("observations") is None
+        out.append(StepLabel(kind, change, not prev < TOP, failed))
+        if cur is not None:
+            prev = cur
+    return out
+
 
 def _query_uptake(steps: List[Dict[str, Any]], relevant: Set[str]) -> Tuple[List[bool], List[bool]]:
     """``(evidence, no_evidence)``: per scored step of each kind, whether s_t rose."""
     evidence: List[bool] = []
     no_evidence: List[bool] = []
-    seen: Set[str] = set()
-    prev = START
-    for step in steps:
-        if step.get("final_update"):
-            continue
-        ids = [d["doc_id"] for d in step.get("docs") or [] if d.get("doc_id")]
-        new = {i for i in ids if i not in seen}
-        seen.update(ids)
-        cur = step.get("certainty")
-        failed = bool(step.get("called")) and step.get("observations") is None
-        if new and cur is not None and not failed and prev < TOP:
-            (evidence if new & relevant else no_evidence).append(cur - prev > EPS)
-        if cur is not None:
-            prev = cur
+    for label in step_labels(steps, relevant):
+        if label.scored:
+            (evidence if label.kind == EVIDENCE else no_evidence).append(label.change == ROSE)
     return evidence, no_evidence
 
 

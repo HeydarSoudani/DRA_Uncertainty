@@ -9,10 +9,14 @@ and end-of-turn token only, averaged over the reply tokens of the batch
 (token-mean); the logits are computed at the reply positions only.
 Samples longer than ``shared.max_seq_len`` are dropped.
 
-Validation loss (the val set) after every epoch; a checkpoint every
-epoch, and the one with the lowest validation loss is merged into
-``{student}/sft/final`` (the served ``{student}_sft`` and the RL start).
-Without validation samples the last epoch is merged.
+One student for the three tasks (the calls init, update and score: each
+has its own prompt, so no task tag is added).  ``sft.task_repeat`` uses
+each train sample of a task that many times per epoch, to weigh the tasks.
+Validation loss after every epoch, one per task (the val samples of that
+task: ``eval_{task}_loss``) and their mean (``eval_mean_loss``, each task
+weighing the same); a checkpoint every epoch, and the one with the lowest
+mean is merged into ``{student}/sft/final`` (the served ``{student}_sft``
+and the RL start).  Without validation samples the last epoch is merged.
 
 Multi-GPU: ``torchrun --nproc_per_node N`` (data parallel; the effective
 batch is per_device_batch_size x gradient_accumulation_steps x N).
@@ -34,7 +38,7 @@ import torch.nn.functional as F
 from utils.models import student_weights
 from utils.io import read_jsonl
 
-from ..shared.config import RunPaths, TrainingConfig
+from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
 from ..filtering.run import read_filter_stats
 from ..shared.student import load_processor, load_student, quiet_libraries, tokenize_sample
 
@@ -78,11 +82,27 @@ def describe(samples: List[Dict[str, List[int]]], dropped: int, max_length: int)
             f"{sum(replies) / len(samples):.0f}, max {max(replies)}")
 
 
+#: The validation metric the checkpoint is chosen by: the mean of the tasks' losses.
+MEAN_LOSS = "eval_mean_loss"
+
+
 def _completion_trainer(base):
     """*base* (``transformers.Trainer``) with the loss computed from the
-    logits at the reply positions only."""
+    logits at the reply positions only, and the mean of the per-task
+    validation losses (:data:`MEAN_LOSS`)."""
 
     class CompletionTrainer(base):
+        def evaluate(self, eval_dataset=None, ignore_keys=None, metric_key_prefix="eval"):
+            metrics = super().evaluate(eval_dataset=eval_dataset, ignore_keys=ignore_keys,
+                                       metric_key_prefix=metric_key_prefix)
+            if eval_dataset is None and isinstance(self.eval_dataset, dict):
+                losses = [metrics[f"{metric_key_prefix}_{name}_loss"] for name in self.eval_dataset
+                          if f"{metric_key_prefix}_{name}_loss" in metrics]
+                if losses:
+                    metrics[MEAN_LOSS] = sum(losses) / len(losses)
+                    self.log({MEAN_LOSS: metrics[MEAN_LOSS]})
+            return metrics
+
         def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
             # The reply tokens of the whole accumulated batch (all devices)
@@ -134,12 +154,17 @@ def run_sft(cfg: TrainingConfig) -> None:
         tokenizer.pad_token = tokenizer.eos_token
 
     max_len = sh.max_seq_len
-    train, train_dropped = load_samples(processor, [r for r in rows if r["set"] == "train"], max_len)
-    val, val_dropped = load_samples(processor, [r for r in rows if r["set"] == "val"], max_len)
+    train_by_task, val_by_task = {}, {}
+    for task in SFT_TASKS:
+        train_by_task[task] = load_samples(processor, [r for r in rows if r["set"] == "train" and r["task"] == task],
+                                           max_len)
+        val_by_task[task] = load_samples(processor, [r for r in rows if r["set"] == "val" and r["task"] == task],
+                                         max_len)
+    train = [x for task in SFT_TASKS for x in train_by_task[task][0] * sc.task_repeat.get(task, 1)]
     if not train:
         raise SystemExit(f"[stage sft] no train sample in {paths.sft_samples}: run the stages generate and teacher "
                          "on the sft and val splits, then filter")
-    eval_sets = {"all": val} if val else None
+    eval_sets = {task: val_by_task[task][0] for task in SFT_TASKS if val_by_task[task][0]} or None
 
     quiet_libraries()
     model = load_student(weights)
@@ -159,8 +184,12 @@ def run_sft(cfg: TrainingConfig) -> None:
             f"  samples        {paths.sft_samples} (teacher {filter_stats.get('belief_teacher')})",
             f"  LoRA           r {sc.lora_r}, alpha {sc.lora_alpha}, dropout {sc.lora_dropout}; "
             f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
-            f"  train samples  {describe(train, train_dropped, max_len)}",
-            f"  val samples    {describe(val, val_dropped, max_len)}",
+            *[f"  train {task:<7}{describe(*train_by_task[task], max_len)}"
+              + (f"; used {sc.task_repeat[task]}x per epoch" if sc.task_repeat.get(task, 1) > 1 else "")
+              for task in SFT_TASKS],
+            *[f"  val {task:<9}{describe(*val_by_task[task], max_len)}" for task in SFT_TASKS],
+            f"  checkpoint     the lowest {MEAN_LOSS} (the mean of the tasks' validation losses)" if eval_sets
+            else "  checkpoint     the last epoch (no validation sample)",
             f"  batch          {sc.per_device_batch_size} per device x {sc.gradient_accumulation_steps} "
             f"accumulation x {state.num_processes} GPU(s) = {batch}",
             f"  steps          {steps} ({sc.num_epochs} epochs; validation and checkpoint every epoch)",
@@ -179,7 +208,7 @@ def run_sft(cfg: TrainingConfig) -> None:
         save_strategy="epoch",
         eval_strategy="epoch" if eval_sets else "no",
         load_best_model_at_end=bool(eval_sets),
-        metric_for_best_model="eval_all_loss" if eval_sets else None,
+        metric_for_best_model=MEAN_LOSS if eval_sets else None,
         greater_is_better=False,
         prediction_loss_only=True,
         save_total_limit=sc.num_epochs,
@@ -198,7 +227,7 @@ def run_sft(cfg: TrainingConfig) -> None:
     trainer.train()
     if eval_sets:
         print(f"[stage sft] best checkpoint {trainer.state.best_model_checkpoint} "
-              f"(validation loss {trainer.state.best_metric:.4f})")
+              f"({MEAN_LOSS} {trainer.state.best_metric:.4f})")
 
     if trainer.is_world_process_zero():
         trainer.model.save_pretrained(str(paths.sft_dir / "adapter"))

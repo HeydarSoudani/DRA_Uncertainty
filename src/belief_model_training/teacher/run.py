@@ -26,9 +26,9 @@ query's updates: the gold beliefs (made from the dataset's annotation
 with the teacher's texts, as trqa_test's at inference; the TRQA datasets:
 their members; infoseek_hard, frames, webshaper, openresearcher: their facts) are read
 from the dataset's gold bank, or made and added to it.  So ``limit``
-queries make at most ``limit`` belief lists.  The gold beliefs of the rl
-split (no teacher run) and the teacher's silver init beliefs (the targets
-of the init samples) are made by stage filter, for what it selects
+queries make at most ``limit`` belief lists; they are also the targets
+of the init samples.  The gold beliefs of the rl split (no teacher run)
+are made by stage filter, for what it selects
 (``runs.bank_teacher_beliefs``).
 """
 
