@@ -1,6 +1,6 @@
 """A uq run's confidence against the correctness of the agent's answer: does
 it rank correct answers above wrong ones (AUROC), does rejecting the least
-confident answers raise the accuracy of the rest (PRR), and is it calibrated
+confident answers raise the accuracy of the rest (PRR@0.5), and is it calibrated
 (Brier, ECE)?
 
 QA datasets, once per uq run, every method.  Per query: y is the correctness
@@ -9,7 +9,7 @@ a judge error leaves the query out).  The scores are those the run's method
 declares (``UQMethod.scores``, :class:`uncertainty_quantification.Score`),
 each read from the field it names in the query's final record
 (``utils.run_files.uq``), in [0, 1] (a score with ``probability`` False:
-any scale, higher = more likely correct; AUROC and PRR only):
+any scale, higher = more likely correct; AUROC and PRR@0.5 only):
 
 * ``headline``: the method's main score; the queries measured are the judged
   ones with it;
@@ -31,8 +31,8 @@ Rows (``uncertainty`` group), per score: ``{label}: missing (scored m)`` (a
 score with ``missing``: the queries scored m), ``{label}: left out`` (the
 judged queries the score is not measured on: no final line, no value, or
 no headline score; only when there is one, so a parse failure of the
-method shows), ``{label} AUROC`` and ``{label} PRR`` (prediction rejection
-ratio over the full rejection curve, ``shared.measures.prr``; each with a
+method shows), ``{label} AUROC`` and ``{label} PRR@0.5`` (prediction rejection
+ratio over rejection up to half the queries, ``shared.measures.prr``; each with a
 bootstrap CI over queries), ``{label}
 Brier`` and ``{label} ECE`` (10 equal-width bins; bootstrap CI over
 queries; not for a score with ``probability`` False).  Per query: each score's column (the raw value, blank when

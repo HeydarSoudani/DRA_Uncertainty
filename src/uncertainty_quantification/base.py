@@ -43,7 +43,7 @@ class Score:
     """One score a method's final line carries, as the evaluation reads it.
 
     Attributes:
-        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} PRR``, ``{label} Brier``, ``{label} ECE``).
+        label:       Its name in ``metrics.md`` (``{label} AUROC``, ``{label} PRR@0.5``, ``{label} Brier``, ``{label} ECE``).
         column:      Its per-query column (``per_query.csv``, prefixed with the run).
         field:       The final line's field holding it, in [0, 1] (see
                      ``probability``).
@@ -57,9 +57,9 @@ class Score:
         label_field: A final-line field copied to the per-query column
                      ``{column}_label`` (e.g. the WEP of the score); None: none.
         probability: The value is a probability of a correct answer, in
-                     [0, 1]: scored by AUROC, PRR, Brier and ECE; False: a
+                     [0, 1]: scored by AUROC, PRR@0.5, Brier and ECE; False: a
                      confidence on another scale (higher = more likely
-                     correct, e.g. a log-probability), scored by AUROC and PRR
+                     correct, e.g. a log-probability), scored by AUROC and PRR@0.5
                      only (both read the ranking alone).
     """
     label: str

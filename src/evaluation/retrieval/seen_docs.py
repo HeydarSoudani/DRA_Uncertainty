@@ -9,8 +9,14 @@ Rows (``retrieval`` group), means over those queries:
     Recall@N        relevant seen / relevant
     Precision@N     relevant seen / N (0 when nothing was seen)
     N (docs seen)   N
+    Entity Recall@N multi-member datasets (TRQA) only: gold entities with
+                    any of their relevant documents seen / gold entities
+                    (``entities.load_entities``; a member's documents are
+                    chunks of its page, one of them is enough), over the
+                    queries with gold entities
 
-Per query: ``n_seen``, ``recall_at_n``, ``precision_at_n``.  No LLM call.
+Per query: ``n_seen``, ``recall_at_n``, ``precision_at_n`` and, on a
+multi-member dataset, ``entity_recall_at_n``.  No LLM call.
 """
 
 from typing import Any, Dict, Optional
@@ -20,11 +26,14 @@ from utils.run_files.retrieval import doc_ids, seen_iterations
 from ..shared.context import GENERATION, EvalContext, EvalSetup
 from ..shared.measures import mean
 from ..shared.result import GroupResult
-from .metrics import GROUP, N_SEEN, PRECISION, RECALL
+from .entities import Entities, group_recall
+from .metrics import ENTITY_RECALL, GROUP, N_SEEN, PRECISION, RECALL
 
 
-def seen_doc_scores(results: Dict[str, Dict[str, Any]], qrels: Dict[str, Dict[str, Any]]) -> GroupResult:
-    """The rows and per-query values of the module docstring."""
+def seen_doc_scores(results: Dict[str, Dict[str, Any]], qrels: Dict[str, Dict[str, Any]],
+                    entities: Optional[Entities] = None) -> GroupResult:
+    """The rows and per-query values of the module docstring (the entity
+    row with *entities* only)."""
     out: Dict[str, Dict[str, Any]] = {}
     for qid, result in results.items():
         relevant = {d for d, rel in (qrels.get(qid) or {}).items() if rel > 0}
@@ -37,22 +46,33 @@ def seen_doc_scores(results: Dict[str, Dict[str, Any]], qrels: Dict[str, Dict[st
             "recall_at_n": hits / len(relevant),
             "precision_at_n": hits / len(seen) if seen else 0.0,
         }
+        if entities is not None and qid in entities:
+            value = group_recall(seen, relevant, entities[qid])
+            if value is not None:
+                out[qid]["entity_recall_at_n"] = value
     res = GroupResult(per_query=out)
     for metric, key in ((RECALL, "recall_at_n"), (PRECISION, "precision_at_n"), (N_SEEN, "n_seen")):
         res.add(GROUP, metric, mean([r[key] for r in out.values()]), n=len(out))
+    entity_values = [r["entity_recall_at_n"] for r in out.values() if "entity_recall_at_n" in r]
+    if entity_values:
+        res.add(GROUP, ENTITY_RECALL, mean(entity_values), n=len(entity_values))
     return res
 
 
 class SeenDocEvaluator:
-    """:func:`seen_doc_scores` of a run; every dataset."""
+    """:func:`seen_doc_scores` of a run; every dataset (the entity row with
+    the setup's ``entities``)."""
 
     name = "retrieval"
     scope = GENERATION
     provides = None
 
+    def __init__(self, entities: Optional[Entities] = None) -> None:
+        self.entities = entities
+
     @classmethod
     def from_setup(cls, setup: EvalSetup) -> Optional["SeenDocEvaluator"]:
-        return cls()
+        return cls(setup.entities)
 
     def evaluate(self, ctx: EvalContext) -> GroupResult:
-        return seen_doc_scores(ctx.results, ctx.qrels)
+        return seen_doc_scores(ctx.results, ctx.qrels, self.entities)

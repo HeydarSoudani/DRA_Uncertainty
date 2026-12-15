@@ -32,7 +32,7 @@ from utils.progress import step_iter
 
 from . import generation, retrieval, trajectory, uq
 from .generation import AccuracyEvaluator, ArgueReportEvaluator, NumericMatchEvaluator
-from .retrieval import SeenDocEvaluator
+from .retrieval import SeenDocEvaluator, load_entities
 from .shared.context import GENERATION, EvalContext, EvalSetup
 from .shared.files import (EVAL_DIR, GENERATION_EVAL_DIR, METRICS_FILE, PER_QUERY_FILE, fmt, read_header,
                            read_metrics, read_per_query, read_sections, write_metrics, write_per_query)
@@ -109,7 +109,8 @@ def build_evaluators(
     """
     setup = EvalSetup(spec=DATASET_SPECS[dataset], qrels=qrels, answers=answers,
                       questions=questions, judge_model=kwargs.get("judge_model") or None,
-                      corpus_path=kwargs.get("corpus_path"), data_path=data_path, split=split)
+                      corpus_path=kwargs.get("corpus_path"), data_path=data_path, split=split,
+                      entities=load_entities(dataset, data_path, split))
     out = Evaluators(setup=setup, dataset=dataset)
     for cls in EVALUATORS:
         evaluator = cls.from_setup(setup)

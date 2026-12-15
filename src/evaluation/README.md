@@ -38,7 +38,7 @@ evaluation/
                        belief_model/     uptake.py  EvidenceUptakeEvaluator (belief; QA, belief_model runs)
                                          issues.py  IssueEvaluator          (belief; belief_model runs)
                                          score_gold.py  ScoreGoldEvaluator  (belief; QA, belief_model runs: each belief
-                                         score's PRR with g_last / g_traj as the graded quality)
+                                         score's PRR@0.5 with g_last / g_traj as the graded quality)
                        dog/              calibration.py  DogCalibrationEvaluator (uncertainty; QA, dog runs: nested CV)
                        sufficient_context/  selective.py SufficientContextEvaluator (uncertainty; QA, sufficient_context
                                          runs: CV logistic on label + confidence, and on confidence alone)

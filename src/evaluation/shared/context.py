@@ -44,6 +44,9 @@ class EvalSetup:
         corpus_path: The corpus JSONL (the cited documents of a report).
         data_path:   The dataset directory (the nuggets of a report dataset).
         split:       The split's name in *data_path* (the nuggets file).
+        entities:    ``{query_id: {entity: {doc_id}}}``, the gold entities of
+                     a multi-member dataset (``retrieval.entities``); None
+                     on any other dataset.
     """
     spec: Any
     qrels: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -53,6 +56,7 @@ class EvalSetup:
     corpus_path: Optional[Path] = None
     data_path: Optional[Path] = None
     split: Optional[str] = None
+    entities: Optional[Dict[str, Dict[str, Any]]] = None
 
     @property
     def task(self) -> str:

@@ -26,10 +26,9 @@ saved and scored beside it.  The last step is the answer turn (its calls,
 or the forced answer).
 
 The confidence each score is evaluated on is -u (higher = more likely
-correct), by AUROC only (``Score.probability`` False): none of the four is
-a probability of a correct answer.  The paper ranks by u with PRR@0.5
-(App. B.2); AUROC here, the uq evaluation's ranking metric for every
-method.
+correct), by AUROC and PRR@0.5 only (``Score.probability`` False): none of
+the four is a probability of a correct answer.  The paper ranks by u with
+PRR@0.5 (App. B.2), the uq evaluation's PRR for every method.
 
 Where it departs from the paper, and why:
 * The tokens of a step: the paper does not say whether n_t counts the

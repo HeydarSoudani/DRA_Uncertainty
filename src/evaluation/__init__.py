@@ -15,7 +15,7 @@ group of the generation, and ``uq`` (mirroring
                   against nugget coverage
     cost          per uq run, the tokens and LLM calls of its method
     belief        evidence uptake, false uptake, update issues and the belief
-                  score vs gold (PRR with g_last / g_traj) of a belief model
+                  score vs gold (PRR@0.5 with g_last / g_traj) of a belief model
 
 Beside them: ``shared`` (what every group uses) and ``runner`` (the
 evaluation of a run: which evaluators, in which order).  The overview, the

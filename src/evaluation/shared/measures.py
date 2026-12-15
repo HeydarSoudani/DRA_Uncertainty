@@ -7,9 +7,9 @@ also used by ``belief_model_training.rl``).
     ece           expected calibration error of a probability against the
                   label (ECE_BINS equal-width bins)
     prr           prediction rejection ratio of a score for a quality in
-                  [0, 1]: a binary label or a graded one (full rejection
-                  curve, ties by expectation); NaN when the quality is
-                  constant
+                  [0, 1]: a binary label or a graded one, over rejection
+                  up to PRR_MAX_REJECTION (PRR@0.5; ties by expectation);
+                  NaN when the quality is constant
     tau_b         Kendall's tau-b; NaN with fewer than two items or one class
     mean          the mean, NaN when empty
     mean_or_none  the mean of the defined values (None and NaN left out),
@@ -28,6 +28,10 @@ from scipy.stats import kendalltau, rankdata
 
 #: Equal-width bins of :func:`ece` over [0, 1] (Guo et al. 2017).
 ECE_BINS = 10
+
+#: Largest share of the queries :func:`prr` rejects (PRR@0.5: Vashurin et al.
+#: 2025; LM-Polygraph's ``PredictionRejectionArea(max_rejection=0.5)``).
+PRR_MAX_REJECTION = 0.5
 
 #: Resamples of the bootstrap and its seed (fixed, so a rerun gives the same CI).
 BOOTSTRAP_RESAMPLES = 1000
@@ -71,27 +75,36 @@ def ece(y: np.ndarray, s: np.ndarray, bins: int = ECE_BINS) -> float:
     return float(total / len(y))
 
 
-def prr(y: np.ndarray, s: np.ndarray) -> float:
+def prr(y: np.ndarray, s: np.ndarray, max_rejection: float = PRR_MAX_REJECTION) -> float:
     """Prediction rejection ratio of score *s* (higher = more likely
     correct) for the quality *y* in [0, 1] of each answer: a binary label
     (correct or not) or a graded one (Malinin et al. 2017; LM-Polygraph,
     Fadeeva et al. 2023, which uses it with graded qualities such as ROUGE),
-    over the full rejection curve.
+    over rejection up to *max_rejection* of the queries (PRR@0.5 by default,
+    as Vashurin et al. 2025 and LM-Polygraph's
+    ``PredictionRejectionArea(max_rejection=0.5)``).
 
     The queries are rejected least confident first; q(k) is the mean quality
-    of the k kept, for k = n .. 1 (one step per query), and AUC the mean of
-    q(k) over k.  Random rejection keeps the mean quality p; the oracle
-    rejects the lowest quality first (for a binary label, the wrong answers:
-    q(k) = min(1, n p / k)).  PRR = (AUC - p) / (AUC_oracle - p): 1 for the
-    oracle ranking, 0 for a random one, below 0 for a worse one.  Tied scores
-    count by expectation over their orders (within a block of equal scores,
-    the quality kept grows linearly), as :func:`auroc` counts ties as halves,
-    so the result does not depend on the input order.  NaN when the quality
-    is constant (the oracle is then random) or when empty."""
+    of the k kept.  With r = floor(max_rejection * n) points, k runs over
+    n .. n - r + 1 (0 to r - 1 rejected, as LM-Polygraph), and AUC is the
+    mean of q(k) over them.  Random rejection keeps the mean quality p at
+    every k; the oracle rejects the lowest quality first (for a binary label,
+    the wrong answers: q(k) = min(1, n p / k)), its AUC taken over the same
+    k.  PRR = (AUC - p) / (AUC_oracle - p): 1 for the oracle ranking, 0 for
+    a random one, below 0 for a worse one.  Tied scores count by expectation
+    over their orders (within a block of equal scores, the quality kept
+    grows linearly), as :func:`auroc` counts ties as halves, so the result
+    does not depend on the input order (LM-Polygraph breaks ties by input
+    order).  p is the exact random baseline (LM-Polygraph averages random
+    shuffles), and *y* is not rescaled (the ratio does not change under an
+    affine rescaling of the quality, LM-Polygraph's min-max one included).
+    NaN when the quality is constant (the oracle is then random), when r < 2
+    (one point, where every ranking keeps p) or when empty."""
     y = np.asarray(y, dtype=float)
     s = np.asarray(s, dtype=float)
     n = len(y)
-    if n == 0 or np.all(y == y[0]):
+    r = int(max_rejection * n)
+    if n == 0 or r < 2 or np.all(y == y[0]):
         return math.nan
     # Tie blocks in descending score order: their sizes and quality sums.
     _, block, size = np.unique(-s, return_inverse=True, return_counts=True)
@@ -99,12 +112,12 @@ def prr(y: np.ndarray, s: np.ndarray) -> float:
     quality = np.bincount(block, weights=y, minlength=len(size))
     end = np.cumsum(size)                       # kept count at the end of each block
     quality_before = np.cumsum(quality) - quality
-    k = np.arange(1, n + 1)
+    k = np.arange(n - r + 1, n + 1)             # the kept counts on the curve
     b = np.searchsorted(end, k, side="left")    # the block the k-th kept query falls in
     kept_quality = quality_before[b] + (k - (end[b] - size[b])) * quality[b] / size[b]
     p = float(y.mean())
     auc = float(np.mean(kept_quality / k))
-    auc_oracle = float(np.mean(np.cumsum(np.sort(y)[::-1]) / k))
+    auc_oracle = float(np.mean(np.cumsum(np.sort(y)[::-1])[k - 1] / k))
     return (auc - p) / (auc_oracle - p)
 
 

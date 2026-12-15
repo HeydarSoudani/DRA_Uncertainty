@@ -18,7 +18,7 @@ temperature τ it does not give).  Its released code
 search by AUROC, the quantity the pairwise loss stands in for: a coarse
 grid, a fine search over α and k, then w; followed here.  U_i is in every
 step's risk; γ is left out (no user steps).  The confidence is ``-score``
-(a risk with no upper bound): AUROC and PRR only (``Score.probability`` False).
+(a risk with no upper bound): AUROC and PRR@0.5 only (``Score.probability`` False).
 
 Both: the configuration is chosen on the training part of each fold only
 and applied to the held-out queries: 2 repeats of stratified 10-fold
@@ -30,7 +30,7 @@ bound), so a held-out confidence is first mapped to its percentile among
 the same configuration's confidences on the fold's training part
 (``cv.train_percentiles``, an empirical CDF in [0, 1]); the pooled scores
 then share one scale for the pooled AUROC.  A percentile is a rank, not a
-probability: the score stays AUROC and PRR only.  ``tracer_text`` needs no mapping:
+probability: the score stays AUROC and PRR@0.5 only.  ``tracer_text`` needs no mapping:
 every configuration's confidence is already a probability in [0, 1], and
 its Brier and ECE read it as one.
 
@@ -45,7 +45,7 @@ than ``cv.MIN_PER_CLASS`` correct or wrong: no score (logged).
 
 Rows (``uncertainty`` group, ``uq_scores``), for the score of the method's
 ``calibrated_scores`` (``TRACER text-only (tuned, CV)``, ``TRACER (tuned,
-CV)``): ``{label} AUROC``, ``{label} PRR`` (and ``{label} Brier``, ``{label} ECE`` for
+CV)``): ``{label} AUROC``, ``{label} PRR@0.5`` (and ``{label} Brier``, ``{label} ECE`` for
 ``tracer_text``) and ``{label}: left out``; per query its column
 (``tracer_text_cv``, ``tracer_cv``).  No LLM call.
 """
