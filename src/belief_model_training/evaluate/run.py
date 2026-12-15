@@ -12,7 +12,9 @@ skipped once done).  *name* is any ``--uq-model`` of dra_inference: a
 trained one (``{student}_sft``, ``{student}_rl``, ``{student}_rl_own_init``,
 served from its checkpoint on local vLLM) or a prompted one (the
 baselines).  The runs must be generated (stage generate for the training
-datasets' val split; the test sets' own runs otherwise).  On a training
+datasets' val split; the test sets' own runs otherwise).  Several
+--subset splits run one after the other, in the given order, all
+checked before any runs.  On a training
 dataset without --subset the val split is evaluated; a training dataset
 not built yet is skipped with a warning.
 
@@ -41,15 +43,15 @@ from ..shared.runs import dataset_built, find_run, not_built_message
 EVAL_SPLIT = "val"
 
 
-def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset: Optional[str],
+def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subsets: Optional[List[str]],
                    agent_models: List[str], limit: Optional[int]) -> None:
     if dataset in BUILT_DATASETS:
         if not dataset_built(dataset):
             print(f"[stage evaluate] WARNING {not_built_message(dataset)}")
             return
-        if subset is None:
-            subset = EVAL_SPLIT
-            print(f"[stage evaluate] {dataset}: no --subset, evaluating the {subset} split")
+        if subsets is None:
+            subsets = [EVAL_SPLIT]
+            print(f"[stage evaluate] {dataset}: no --subset, evaluating the {EVAL_SPLIT} split")
     if belief_model not in UQ_MODEL_ROUTES:
         raise SystemExit(f"--belief-model {belief_model}: expected a --uq-model of dra_inference, "
                          f"one of {sorted(UQ_MODEL_ROUTES)}")
@@ -66,12 +68,18 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subset:
                              f"(--stage sft for sft, --stage rl for rl)")
     own_init = TRAINED_BELIEF_RUNS.get(belief_model, (None, None))[1] == RL_RUNS[OWN_INIT]
     belief_source = SILVER_BELIEFS if own_init else GOLD_BELIEFS
-    split = resolve_split_id(dataset, DATASET_SPECS[dataset].dataset_year, subset)
-    for agent_model in agent_models:
-        print(f"\n[stage evaluate] {label} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {agent_model}, "
-              f"{belief_source} beliefs")
-        check_belief_source(find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, agent_model,
-                                  cfg.shared.agent_backend),
-                            dataset, label, belief_source)
-        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=subset, agent_model=agent_model,
-                          uq_model=label, belief_source=belief_source, limit=limit)
+    splits = []
+    for subset in subsets or [None]:
+        try:
+            splits.append((subset, resolve_split_id(dataset, DATASET_SPECS[dataset].dataset_year, subset)))
+        except ValueError as exc:
+            raise SystemExit(f"--subset {subset}: {exc}")
+    for subset, split in splits:
+        for agent_model in agent_models:
+            print(f"\n[stage evaluate] {label} on {dataset}" + (f"/{subset}" if subset else "") + f", agent {agent_model}, "
+                  f"{belief_source} beliefs")
+            check_belief_source(find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, agent_model,
+                                      cfg.shared.agent_backend),
+                                dataset, label, belief_source)
+            run_dra_inference(cfg, stage="uq", dataset=dataset, subset=subset, agent_model=agent_model,
+                              uq_model=label, belief_source=belief_source, limit=limit)

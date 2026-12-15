@@ -18,20 +18,21 @@ covers how to run it, the uncertainty methods (the belief model in detail), how 
 
 ## Running
 
-On Slurm, edit `DATASET` / `SUBSET` / `RETRIEVER` / `AGENT_MODEL` / `STAGE` at the top of the wrapper and run it:
-outside a job it submits itself with the resources of `AGENT_BACKEND` (generate) or `UQ_METHOD` (uq: each method's
-backend, see [uq model backends](#uq-model-backends-vllm-and-api)) (inside a job, e.g. an interactive node, it
-runs in place on that job's resources):
+On Slurm, edit the settings at the top of the wrapper (`DATASET` / `SUBSET` / `RETRIEVER` / `AGENT_MODEL` / `STAGE` /
+`UQ_METHOD` / `GPUS` ...; plain values, the environment does not override them) and run it directly, from any folder
+(not through `sbatch`, which it refuses): outside a job it submits itself with the resources of `AGENT_BACKEND`
+(generate) or `UQ_METHOD` (uq: each method's backend, see [uq model backends](#uq-model-backends-vllm-and-api)) and
+runs from the repo root (inside a job, e.g. an interactive node, it runs in place on that job's resources):
 
 ```bash
-AGENT_BACKEND=vllm scripts/experiments/run_dra_inference_gpu.sh          # GPUS H100s (default 4): agent server + retriever
-AGENT_BACKEND=vllm GPUS=1 scripts/experiments/run_dra_inference_gpu.sh   # oss_20b fits one; glm and oss_120b want 2 or more
-AGENT_BACKEND=api scripts/experiments/run_dra_inference_gpu.sh           # 1 H100 (the retriever's) and its 16 CPUs
-STAGE=uq scripts/experiments/run_dra_inference_gpu.sh                    # no GPU (rome): UQ_METHOD=verbalized_confidence
-STAGE=uq UQ_METHOD=rupa,p_true,dog scripts/experiments/run_dra_inference_gpu.sh  # no GPU (rome): CPU and OpenRouter methods
-STAGE=uq UQ_METHOD=tracer scripts/experiments/run_dra_inference_gpu.sh   # 1 H100: tracer, tracer_text, saup or a sampling method
-STAGE=uq UQ_METHOD=belief_model,crg scripts/experiments/run_dra_inference_gpu.sh  # GPUS H100s (default 4): the uq model's vLLM server
-STAGE=eval scripts/experiments/run_dra_inference_gpu.sh                  # no GPU (rome)
+bash scripts/experiments/run_dra_inference_gpu.sh   # what it asks for, by the settings:
+#   STAGE=generate AGENT_BACKEND=vllm         GPUS H100s: agent server + retriever (oss_20b fits one; glm, oss_120b want 2+)
+#   STAGE=generate AGENT_BACKEND=api          1 H100 (the retriever's) and its 16 CPUs
+#   STAGE=uq UQ_METHOD=verbalized_confidence  no GPU (rome); also rupa, p_true, dog on api: CPU and OpenRouter methods
+#   STAGE=uq UQ_METHOD=tracer                 1 H100: tracer, tracer_text, saup or a sampling method
+#   STAGE=uq UQ_METHOD=belief_model,crg       GPUS H100s: the uq model's vLLM server
+#   STAGE=eval                                no GPU (rome)
+bash scripts/experiments/run_dra_inference_cpu.sh   # uq (every LLM on OpenRouter) and eval: CPUS CPUs, 7 GB each
 ```
 
 Underlying command:

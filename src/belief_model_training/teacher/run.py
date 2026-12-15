@@ -4,7 +4,7 @@ Per agent (``shared.agent_models``, or the one given),
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
 --uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
 ``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft`` or ``val``
-split: the teacher belief model over the saved trajectories (the uq run
+split (several: one after the other, in the given order, all checked before any runs): the teacher belief model over the saved trajectories (the uq run
 ``belief_model/{teacher}_gold``, ``uq/belief_model/{teacher}_gold/`` of the run;
 *teacher*: its label ``{name}_{backend}``, ``TrainingConfig.teacher``), the
 SFT samples of stage filter, and its evaluation (s_T against y) in the
@@ -43,21 +43,31 @@ from ..shared.runs import dataset_built, find_run, gold_annotated, not_built_mes
 TEACHER_SPLITS = ("sft", "val")
 
 
-def run_teacher(cfg: TrainingConfig, dataset: str, split: str, agent_models: List[str],
+def run_teacher(cfg: TrainingConfig, dataset: str, splits: List[str], agent_models: List[str],
                 limit: Optional[int]) -> None:
-    from indexing_corpus_dataset.shared.dataset_loaders import load_queries
-    from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, dataset_root
-    from utils.run_files import scan_queries
-    from evaluation.shared.files import METRICS_FILE
+    from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 
     if dataset not in BUILT_DATASETS:
         raise SystemExit(f"--dataset {dataset}: stage teacher runs on a training dataset ({sorted(BUILT_DATASETS)})")
-    if split not in TEACHER_SPLITS:
-        raise SystemExit(f"--subset {split}: the teacher runs on {list(TEACHER_SPLITS)} only "
-                         "(the rl split needs the trajectories only)")
+    for split in splits:
+        if split not in TEACHER_SPLITS:
+            raise SystemExit(f"--subset {split}: the teacher runs on {list(TEACHER_SPLITS)} only "
+                             "(the rl split needs the trajectories only)")
     if not dataset_built(dataset):
         print(f"[stage teacher] WARNING {not_built_message(dataset)}")
         return
+    for split in splits:
+        _teacher_split(cfg, dataset, split, agent_models, limit)
+
+
+def _teacher_split(cfg: TrainingConfig, dataset: str, split: str, agent_models: List[str],
+                   limit: Optional[int]) -> None:
+    """The teacher on one split, for each agent."""
+    from indexing_corpus_dataset.shared.dataset_loaders import load_queries
+    from indexing_corpus_dataset.shared.layout import DATASET_SPECS, GOLD_BELIEFS, dataset_root
+    from utils.run_files import scan_queries
+    from evaluation.shared.files import METRICS_FILE
+
     teacher = cfg.teacher
     every = load_queries(dataset_root(dataset), split, DATASET_SPECS[dataset].query_key, dataset=dataset)
     annotated = gold_annotated(dataset)

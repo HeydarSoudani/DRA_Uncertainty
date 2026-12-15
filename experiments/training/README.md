@@ -14,7 +14,7 @@ the PPO clip.
 | | |
 |---|---|
 | Student | `qwen3.5_4b`, Qwen3.5-4B (`shared.belief_student` or `--belief-student`, a local base `--uq-model` of dra_inference), one model for every call |
-| Teacher | `qwen3.8_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.teacher_backend` (YAML only: `vllm`, the default, FP8 weights on the job's GPUs as the student's, or `api`, OpenRouter); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.8_27b_vllm` |
+| Teacher | `qwen3.8_27b` (`shared.belief_teacher` or `--belief-teacher`, a `--uq-model` of dra_inference) on `shared.teacher_backend` or `--teacher-backend` (`vllm`, the default, FP8 weights on the job's GPUs as the student's, or `api`, OpenRouter); its runs and filter files are labelled `{teacher}_{backend}`, e.g. `qwen3.8_27b_vllm` |
 | Calls trained | belief init, update and final score, one model (SFT: the teacher's good update and score calls, the gold beliefs as init targets); belief init in the own-init RL run |
 | Prompts | the inference prompts, built by the inference belief model itself |
 | Training data | `infoseek_hard` and `frames` (multi_hop), `webshaper` and `openresearcher` (multi_clue), `trqa_wiki12_val` and `trqa_ecommerce_val` (multi_member), pooled; `trqa_ecommerce_val` needs the ecommerce corpus, added later, and is skipped (with a warning) until it is built |
@@ -37,24 +37,33 @@ training code.
 `experiments/configs/belief_training.yaml` (sections `shared`, `data`, `generate`, `uq_stage`, `filter`, `sft`,
 `rl`); to change a setting, edit the YAML or pass another file with `--config`. The flags `--belief-teacher`
 (`shared.belief_teacher`), `--belief-student` (`shared.belief_student`), `--init-model` (`rl.init_model`) and `--beliefs` (`rl.beliefs`)
-overwrite their YAML keys. The belief model's backends are YAML keys only, passed to dra_inference as its hidden
-`uq_backend`: `shared.teacher_backend` (stages teacher, filter, sft, rl: it labels the teacher's runs and filter files)
-and `uq_stage.eval_backend` (default `vllm`; stage evaluate). Launchers: `scripts/experiments/run_train_belief_model_gpu.sh` (generate, teacher, filter, sft, rl, evaluate) and `scripts/experiments/run_train_belief_model_cpu.sh` (data_prepare, data_relevance, and filter / teacher / evaluate on api), one job per stage, settings at the top or `--export=ALL,STAGE=...`.
+overwrite their YAML keys. The belief model's backends, passed to dra_inference as its hidden `uq_backend`:
+`--teacher-backend` (`shared.teacher_backend`; stages teacher, filter, sft, rl: it labels the teacher's runs and filter files)
+and `--eval-backend` (`uq_stage.eval_backend`, default `vllm`; stage evaluate); a flag left out keeps the YAML value.
+Launchers: `scripts/experiments/run_train_belief_model_gpu.sh` (data_relevance, generate, teacher, filter, sft, rl, evaluate)
+and `scripts/experiments/run_train_belief_model_cpu.sh` (data_prepare, and data_relevance / teacher / filter / evaluate on api),
+as the dra_inference ones: settings at the top (plain values, every flag), run directly from any folder (not through
+sbatch, which they refuse); the script submits itself with what the stage needs and runs from the repo root, job named
+after the run. GPU script: GPUS H100s for a stage whose model is on vllm (sft: one torchrun process per GPU; generate
+with glm, oss_120b or every agent: GPUS >= 2), rl always 1 (rollout engine and trainer share it), data_relevance a GPU
+only for the fact LLM (frames, webshaper, openresearcher), none (rome) when the stage's model is on api; sft, rl 24 h,
+others 8 h. CPU script: CPUS CPUs, 2 GB each. Each stage gets only the flags it takes (the scripts' FLAGS
+lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stages with `--quiet` always get it.
 
 | Stage | Does | Flags | Output |
 |---|---|---|---|
 | `data_prepare` | the questions of a training dataset worth its gold annotation: the source as loaded, then the checks (no LLM) | `--dataset` (required) | `data_raw/training_datasets_raw/{dataset}/` |
 | `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model`, `--fact-backend` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
-| `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
-| `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val), `--agent-model`, `--limit`, `--belief-teacher` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
-| `filter` | what is trained on: SFT samples (the teacher's good calls, the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--belief-teacher` | `filter/{teacher}_{backend}/` |
-| `sft` | LoRA SFT of the student on the filtered samples, merged | `--belief-student` | `{student}/sft/final` |
-| `rl` | GRPO over belief chains of the filtered episodes, from the student's `sft/final` | `--belief-student`, `--init-model`, `--beliefs` | `{student}/rl/final` or `{student}/rl_own_init/final` |
-| `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit` | the run's `eval/metrics.md` |
+| `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
+| `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
+| `filter` | what is trained on: SFT samples (the teacher's good calls, the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
+| `sft` | LoRA SFT of the student on the filtered samples, merged | `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/final` |
+| `rl` | GRPO over belief chains of the filtered episodes, from the student's `sft/final` | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/rl/final` or `{student}/rl_own_init/final` |
+| `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit`, `--eval-backend` | the run's `eval/metrics.md` |
 
 A stage refuses the flags it does not take (`--belief-model` on teacher stops: the teacher's is `--belief-teacher`). `--limit` means the next N prepared questions in `data_relevance` and the queries the
 dra_inference stage runs in `generate`, `teacher` and `evaluate`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset flag: they pool every
-training dataset and agent of `shared`, on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split.
+training dataset and agent of `shared`, on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split. `--subset` takes several splits, comma-separated like dra_inference's `--uq-method` (`--subset sft,val,rl`): the stage runs them in one job, one after the other in the given order, each with the same output as its own call; every split is checked before any runs.
 
 A training dataset of `shared.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`; today
 `trqa_ecommerce_val`, until its corpus is added) does not stop a stage: generate, teacher and evaluate skip it with a
@@ -75,11 +84,8 @@ python $T --stage data_prepare --dataset trqa_wiki12_val
 python $T --stage data_relevance --dataset trqa_wiki12_val
 python $T --stage data_prepare --dataset trqa_ecommerce_val     # once the ecommerce corpus is on disk
 python $T --stage data_relevance --dataset trqa_ecommerce_val
-python $T --stage generate --dataset infoseek_hard --subset sft     # each agent
-python $T --stage generate --dataset infoseek_hard --subset val
-python $T --stage generate --dataset infoseek_hard --subset rl
-python $T --stage teacher --dataset infoseek_hard --subset sft      # each agent; teacher beliefs
-python $T --stage teacher --dataset infoseek_hard --subset val
+python $T --stage generate --dataset infoseek_hard --subset sft,val,rl   # each split, each agent
+python $T --stage teacher --dataset infoseek_hard --subset sft,val        # each split, each agent; teacher beliefs
 python $T --stage filter
 torchrun --nproc_per_node 4 $T --stage sft
 python $T --stage rl                                          # rl.beliefs gold: run rl
@@ -376,7 +382,7 @@ The `split` section of `stats.json` counts the queries per split and source.
 
 ## Stage generate: Trajectories
 
-Stage generate runs dra_inference `--stage generate` on one split of a training dataset (`--subset sft | rl | val`) for
+Stage generate runs dra_inference `--stage generate` on each split of a training dataset given (`--subset sft | rl | val`, or a comma list, in order) for
 each agent of `shared.agent_models` (or `--agent-model`), as a child process with the inference config
 (`shared.inference_config`): the agent's trajectories, and the evaluation of its answers
 (`eval/generation/accuracy.jsonl`, the correctness y of training). Settings: `generate.workers` (`null` = auto), `quiet`.
@@ -399,7 +405,7 @@ and the queries left out (gold beliefs not counted: they are banked by stages te
 ## Stage teacher: Teacher beliefs
 
 Stage teacher runs dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` (`shared.belief_teacher` or `--belief-teacher`) on the
-`sft` or `val` split (`--subset`; `rl` needs no teacher) for each agent, over the generated trajectories: the
+`sft` or `val` split (`--subset`, or both as a comma list; `rl` needs no teacher) for each agent, over the generated trajectories: the
 teacher's beliefs in the run's `uq/belief_model/{teacher}_{backend}/` (the SFT samples of stage filter), then their evaluation in the run's `eval/metrics.md`
 (`uq_method` `belief_model/{teacher}_{backend}`: the teacher's s_T against y, the baseline of the trained model), next to the agent's
 verbalized confidence (`uq_method` `verbalized_confidence`, no LLM call; `shared/inference.py` `BASELINE_UQ_METHODS`). Training

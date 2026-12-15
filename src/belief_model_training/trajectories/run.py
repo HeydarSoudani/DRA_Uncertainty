@@ -1,11 +1,12 @@
 """Stage generate: the frozen agents' trajectories on a training dataset split.
 
-Per agent (``shared.agent_models``, or the one given),
+Per split (in the given order; all checked before any runs) and per
+agent (``shared.agent_models``, or the one given),
 ``dra_inference --stage generate`` on the split: the agent's trajectories
 and the judged correctness of its answers (``eval/generation/``), the y
 of training.  The stage resumes (the queries already done are skipped);
 ``limit`` caps the queries it runs.  Then the statistics of the runs
-(``trajectories.stats``).  The teacher's beliefs on these trajectories
+of the split (``trajectories.stats``).  The teacher's beliefs on these trajectories
 are stage teacher (``teacher``).  A training dataset not built yet is
 skipped with a warning.
 """
@@ -18,18 +19,20 @@ from ..shared.runs import dataset_built, not_built_message
 from .stats import run_stats
 
 
-def run_trajectories(cfg: TrainingConfig, dataset: str, split: str, agent_models: List[str],
+def run_trajectories(cfg: TrainingConfig, dataset: str, splits: List[str], agent_models: List[str],
                      limit: Optional[int]) -> None:
     from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, TRAINING_SPLITS
 
     if dataset not in BUILT_DATASETS:
         raise SystemExit(f"--dataset {dataset}: stage generate runs on a training dataset ({sorted(BUILT_DATASETS)})")
-    if split not in TRAINING_SPLITS:
-        raise SystemExit(f"--subset {split}: expected one of {list(TRAINING_SPLITS)}")
+    for split in splits:
+        if split not in TRAINING_SPLITS:
+            raise SystemExit(f"--subset {split}: expected one of {list(TRAINING_SPLITS)}")
     if not dataset_built(dataset):
         print(f"[stage generate] WARNING {not_built_message(dataset)}")
         return
-    for agent_model in agent_models:
-        print(f"\n[stage generate] {dataset}/{split}/{agent_model}: generate")
-        run_dra_inference(cfg, stage="generate", dataset=dataset, subset=split, agent_model=agent_model, limit=limit)
-    run_stats(cfg, [dataset], split, agent_models)
+    for split in splits:
+        for agent_model in agent_models:
+            print(f"\n[stage generate] {dataset}/{split}/{agent_model}: generate")
+            run_dra_inference(cfg, stage="generate", dataset=dataset, subset=split, agent_model=agent_model, limit=limit)
+        run_stats(cfg, [dataset], split, agent_models)
