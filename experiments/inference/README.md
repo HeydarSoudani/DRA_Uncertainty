@@ -330,7 +330,7 @@ only); `p_true` on `api` needs an OpenRouter host returning token logprobs (`LOG
 | `qwen3.8_27b` (default) | `Qwen/Qwen3.8-27B-FP8` | `qwen/qwen3.8-27b`, fp8 hosts only | fp8 |
 | `qwen3.6_27b` | `Qwen/Qwen3.6-27B-FP8` | `qwen/qwen3.6-27b`, fp8 hosts only | fp8 |
 | `qwen3.5_9b` | `Qwen/Qwen3.5-9B` | `qwen/qwen3.5-9b`, bf16 hosts only | bf16 |
-| `qwen3.5_4b`, `qwen3.5_4b_sft`, `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` | yes | none | bf16 |
+| `qwen3.5_4b`, `qwen3.5_4b_sft_{run}`, `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` | yes | none | bf16 |
 
 The same requests on both (`src/uncertainty_quantification/shared/uq_llm.py`, the one place every method builds its
 client): the prompt, temperature and `max_tokens` are the method's; reasoning is off (on vLLM through the chat

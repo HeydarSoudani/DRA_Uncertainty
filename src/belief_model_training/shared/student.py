@@ -29,12 +29,36 @@ def text_tokenizer(tokenizer):
     return getattr(tokenizer, "tokenizer", tokenizer)
 
 
+_REPLY_MARK = "REPLY_MARK_7f3a"
+
+
+def end_of_turn_id(tokenizer) -> int:
+    """The token that closes an assistant turn in the chat template (Qwen:
+    ``<|im_end|>``), the one the model ends a reply with at inference; a
+    tokenizer's ``eos_token`` may be another (``<|endoftext|>``)."""
+    tok = text_tokenizer(tokenizer)
+    cached = getattr(tok, "_belief_end_of_turn_id", None)
+    if cached is not None:
+        return cached
+    text = tokenizer.apply_chat_template(
+        [{"role": "user", "content": "question"}, {"role": "assistant", "content": _REPLY_MARK}],
+        tokenize=False, enable_thinking=False)
+    if _REPLY_MARK not in text:
+        raise ValueError("the chat template drops the assistant reply: no end-of-turn token found")
+    ids = tok(text.split(_REPLY_MARK, 1)[1], add_special_tokens=False)["input_ids"]
+    if not ids or ids[0] not in set(tok.all_special_ids):
+        raise ValueError(f"the chat template closes a reply with {text.split(_REPLY_MARK, 1)[1][:20]!r}, "
+                         "not a special token")
+    tok._belief_end_of_turn_id = ids[0]
+    return ids[0]
+
+
 def tokenize_sample(tokenizer, messages: List[Dict[str, str]], completion: str) -> Dict[str, List[int]]:
-    """Input ids of prompt + reply + end of turn, labels on the reply and
-    end of turn only."""
+    """Input ids of prompt + reply + end of turn (:func:`end_of_turn_id`),
+    labels on the reply and end of turn only."""
     tok = text_tokenizer(tokenizer)
     prompt_ids = tok(chat_prompt(tokenizer, messages), add_special_tokens=False)["input_ids"]
-    completion_ids = tok(completion, add_special_tokens=False)["input_ids"] + [tok.eos_token_id]
+    completion_ids = tok(completion, add_special_tokens=False)["input_ids"] + [end_of_turn_id(tokenizer)]
     return {"input_ids": prompt_ids + completion_ids, "labels": [-100] * len(prompt_ids) + completion_ids}
 
 

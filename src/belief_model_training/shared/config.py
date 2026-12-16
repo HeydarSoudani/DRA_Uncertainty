@@ -10,11 +10,12 @@ their keys (``load_config`` overrides: --belief-teacher, --belief-student,
 --init-model, --beliefs).
 
 Hyperparameters follow Agent-BRACE (arXiv 2605.11436): SFT LoRA r 64 /
-alpha 128, lr 2e-5, 5 epochs; RL lr 1e-5, PPO clip 0.2, dual-clip 3.0,
+alpha 128, batch 32, 5 epochs, lr 2e-5 (swept with 1e-4, the usual LoRA rate); RL lr 1e-5, PPO clip 0.2, dual-clip 3.0,
 no critic, group-normalized advantage, temperature 0.7.
 """
 
 import dataclasses
+import json
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,8 +26,8 @@ import yaml
 from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 from utils.paths import OUTPUT_ROOT, REPO_ROOT
 from utils.models import (
-    AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES,
-    UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, trained_belief_checkpoint, uq_model_label,
+    AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, SFT_DIR, SFT_SWEEP_DIR, TRAINED_FINAL_DIR,
+    STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, trained_belief_checkpoint, uq_model_label,
 )
 from utils.yaml_config import load_sectioned
 
@@ -38,10 +39,11 @@ RL_BELIEFS = (GOLD_INIT, OWN_INIT)
 #: BELIEF_TRAINING_ROOT/{student}, and its served name {student}_{run} in
 #: utils.models.TRAINED_BELIEF_RUNS).
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
-SFT_RUN = "sft"
+#: The file of the SFT sweep naming the run RL starts from (``--stage sft --select``).
+SFT_SELECTED_FILE = "selected.json"
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
-assert {SFT_RUN, *RL_RUNS.values()} == set(TRAINED_RUN_NAMES)
+assert set(RL_RUNS.values()) == set(TRAINED_RUN_NAMES)
 
 
 @dataclass
@@ -116,7 +118,8 @@ class FilterConfig:
 
 @dataclass
 class SFTConfig:
-    """Stage sft: SFT of the student on the filtered samples (LoRA, then merged)."""
+    """Stage sft: a sweep of SFT runs of the student on the filtered samples
+    (LoRA, then merged), one run per (learning rate, seed), one GPU each."""
     lora_r: int = 64
     lora_alpha: int = 128
     lora_dropout: float = 0.05
@@ -126,19 +129,34 @@ class SFTConfig:
         "q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj",
         "gate_proj", "up_proj", "down_proj",
     ])
-    learning_rate: float = 2e-5
+    # The sweep: one run per (learning rate, seed).  2e-5: Agent-BRACE; 1e-4:
+    # the usual LoRA rate (about 10x a full fine-tune's).  The seed sets the
+    # LoRA init, the dropout and the sample order.
+    learning_rates: List[float] = field(default_factory=lambda: [2e-5, 1e-4])
+    seeds: List[int] = field(default_factory=lambda: [0, 1])
     # Upper bound: the epoch with the lowest validation loss is merged.
     num_epochs: int = 5
-    # Effective batch 1 x 32 per GPU = Agent-BRACE's 4 x 8 (one sample per
-    # forward pass bounds the memory of long samples).
-    per_device_batch_size: int = 1
-    gradient_accumulation_steps: int = 32
+    # Samples per optimizer step (Agent-BRACE: 32), whatever the GPUs: a run
+    # trains on one GPU.
+    global_batch_size: int = 32
     warmup_ratio: float = 0.03
     logging_steps: int = 5
     # Times each train sample of a task (init, update, score) is used per
     # epoch (``{task: n}``; a task not listed: 1), to weigh the three tasks
-    # of the one model; set from the counts of stage filter (stats.json).
+    # of the one model; set from the reply tokens per task (the run's metrics.json).
     task_repeat: Dict[str, int] = field(default_factory=dict)
+    # How the samples of a step share a forward pass (the loss is the same):
+    # false: padded rows of samples of similar length (the faster here, see
+    # the YAML); packed (true): flattened into one row, each sample its own
+    # sequence (position ids restart, the attention and the DeltaNet state
+    # stop at its end), checked against one row per sample at the start of every run.
+    packing: bool = False
+    # Tokens of one forward pass (packed: the sum of the lengths; padded:
+    # rows x the longest); null = shared.max_seq_len.  A longer sample goes alone.
+    max_tokens_per_micro_batch: Optional[int] = None
+    # Recompute the activations in the backward pass (less memory, about a
+    # third more compute; off, Qwen3.5-4B runs out of memory above ~8k tokens per pass).
+    gradient_checkpointing: bool = True
 
 
 @dataclass
@@ -147,7 +165,7 @@ class RLConfig:
     # Starting beliefs: gold (run ``rl``) or own (the student's init call,
     # run ``rl_own_init``) (--beliefs).
     beliefs: str = GOLD_INIT
-    # Start checkpoint; null = the student's SFT model (``{student}/sft/final``) (--init-model).
+    # Start checkpoint; null = the selected SFT sweep run (``--stage sft --select``) (--init-model).
     init_model: Optional[str] = None
     num_iterations: int = 200
     # Episodes per iteration, chains per episode (the GRPO group), and
@@ -278,6 +296,17 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     if bad:
         raise ValueError(f"sft.task_repeat: a repeat is an integer >= 1, got {bad}")
     cfg.sft.task_repeat = repeat
+    sc = cfg.sft
+    if not sc.learning_rates or any(not isinstance(lr, (int, float)) or lr <= 0 for lr in sc.learning_rates):
+        raise ValueError(f"sft.learning_rates: a non-empty list of positive rates, got {sc.learning_rates!r}")
+    if not sc.seeds or any(not isinstance(s, int) for s in sc.seeds):
+        raise ValueError(f"sft.seeds: a non-empty list of integers, got {sc.seeds!r}")
+    sc.learning_rates = [float(lr) for lr in dict.fromkeys(sc.learning_rates)]
+    sc.seeds = list(dict.fromkeys(sc.seeds))
+    if sc.global_batch_size < 1 or sc.num_epochs < 1:
+        raise ValueError("sft.global_batch_size and sft.num_epochs must be >= 1")
+    if sc.max_tokens_per_micro_batch is not None and sc.max_tokens_per_micro_batch < 1:
+        raise ValueError("sft.max_tokens_per_micro_batch must be >= 1 (or null)")
     if cfg.filter.workers < 1:
         raise ValueError("filter.workers must be >= 1")
     if cfg.rl.group_size < 2 or cfg.rl.scorer_samples < 1:
@@ -290,7 +319,7 @@ class RunPaths:
     (``utils.models``): ``stats/`` (stage generate statistics),
     ``filter/{teacher}/`` (stage filter with that teacher: what the
     training stages train on, for every student), and per student
-    ``{student}/sft/`` (stage sft) and ``{student}/rl/`` or
+    ``{student}/sft/`` (stage sft: the sweep's runs, the one rl starts from) and ``{student}/rl/`` or
     ``{student}/rl_own_init/`` (stage rl); the ``final/`` of each run is what
     dra_inference serves (``utils.models.TRAINED_BELIEF_RUNS``)."""
 
@@ -325,11 +354,33 @@ class RunPaths:
 
     @property
     def sft_dir(self) -> Path:
-        return self.root / self._student() / SFT_RUN
+        """The SFT sweep of the student: ``runs/{name}/``, ``selected.json``, ``sweep.json``."""
+        return self.root / self._student() / SFT_DIR
+
+    def sft_run_dir(self, name: str) -> Path:
+        return self.sft_dir / SFT_SWEEP_DIR / name
 
     @property
-    def sft_final(self) -> Path:
-        return trained_belief_checkpoint(self._student(), SFT_RUN)
+    def sft_selected(self) -> Path:
+        return self.sft_dir / SFT_SELECTED_FILE
+
+    def sft_run_final(self, name: str) -> Path:
+        """The merged model of sweep run *name* (served as ``{student}_sft_{name}``)."""
+        return self.sft_run_dir(name) / TRAINED_FINAL_DIR
+
+    @property
+    def sft_selected_run(self) -> Optional[str]:
+        """The sweep run RL starts from (``--stage sft --select``), or None."""
+        try:
+            return json.loads(self.sft_selected.read_text())["run"]
+        except FileNotFoundError:
+            return None
+
+    @property
+    def sft_final(self) -> Optional[Path]:
+        """The merged model of the selected sweep run, the RL start (None: no run selected)."""
+        run = self.sft_selected_run
+        return self.sft_run_final(run) if run is not None else None
 
     def rl_dir(self, beliefs: str) -> Path:
         return self.root / self._student() / RL_RUNS[beliefs]

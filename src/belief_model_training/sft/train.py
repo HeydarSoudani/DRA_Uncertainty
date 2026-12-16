@@ -1,240 +1,212 @@
-"""Stage sft: SFT of the student on the teacher's replies (Agent-BRACE's belief
-SFT: completion-only loss, LoRA, then merged into full weights).
+"""Stage sft: a sweep of SFT runs of the student on the teacher's good calls
+(Agent-BRACE's belief SFT: completion-only loss, LoRA, merged into full
+weights), then the choice of one.
 
 The samples are stage filter's (``filter/{teacher}/sft_samples/sft.jsonl``,
-the train set, and ``sft_samples/val.jsonl``, the val set, when filtered;
-of the teacher ``shared.belief_teacher``, its stats in
-``filter/{teacher}/stats.json``).  The input is the chat-template prompt
-the inference belief model sends, then the reply and the end-of-turn token; the loss is on the reply
-and end-of-turn token only, averaged over the reply tokens of the batch
-(token-mean); the logits are computed at the reply positions only.
-Samples longer than ``shared.max_seq_len`` are dropped.
+the train set, and ``sft_samples/val.jsonl``, the val set; its stats in
+``filter/{teacher}/stats.json``).  The input is the chat-template prompt the
+inference belief model sends, then the reply and the end-of-turn token; the
+loss is on the reply and end-of-turn token only.  One student for the three
+tasks (init, update, score: each has its own prompt); ``sft.task_repeat``
+weighs them.
 
-One student for the three tasks (the calls init, update and score: each
-has its own prompt, so no task tag is added).  ``sft.task_repeat`` uses
-each train sample of a task that many times per epoch, to weigh the tasks.
-Validation loss after every epoch, one per task (the val samples of that
-task: ``eval_{task}_loss``) and their mean (``eval_mean_loss``, each task
-weighing the same); a checkpoint every epoch, and the one with the lowest
-mean is merged into ``{student}/sft/final`` (the served ``{student}_sft``
-and the RL start).  Without validation samples the last epoch is merged.
+The sweep is ``sft.learning_rates`` x ``sft.seeds`` (``sweep``), one run
+per GPU: the job starts one worker per GPU it has (as many as there are
+runs to train), each takes the next run no worker holds, until none is
+left.  Several jobs, of any number of GPUs, share the sweep: a run is
+trained once, a finished one skipped, a stopped one resumed from its last
+epoch, a failed one left to the next job (``sweep``).  A run's model does
+not depend on the GPUs of the job (one GPU, the same steps).  With one
+worker the logs go to the job's log; with several, each run's to its
+``train.log``.
 
-Multi-GPU: ``torchrun --nproc_per_node N`` (data parallel; the effective
-batch is per_device_batch_size x gradient_accumulation_steps x N).
+Each finished run is served as ``{student}_sft_{run}``: compare the runs
+with stage evaluate on the val split, then ``--select {run}`` (no
+training) makes one the start of stage rl.
 
-Outputs (``{student}/sft/``): ``config.json`` (the settings and the
-filter's stats), ``checkpoints/`` (LoRA; removed at the start of a run),
-``adapter/``, ``final/``.
+Outputs (``{student}/sft/``): ``runs/{run}/`` (``trainer``), ``samples.json``
+(the samples, dropped samples and reply tokens per set and task, written
+before the first run trains: what ``sft.task_repeat`` is set from),
+``sweep.json`` (one row per run), ``selected.json``.
 """
 
-import json
-
-import math
-import shutil
-from typing import Dict, List, Tuple
-
-import torch
-import torch.nn.functional as F
+import gc
+import multiprocessing
+import os
+import traceback
+from contextlib import contextmanager
+from typing import Any, Dict, List, Optional
 
 from utils.models import student_weights
-from utils.io import read_jsonl
 
-from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
 from ..filtering.run import read_filter_stats
-from ..shared.student import load_processor, load_student, quiet_libraries, tokenize_sample
+from ..shared.config import RunPaths, TrainingConfig
+from .sweep import (
+    DONE, FAILED, SAMPLES_FILE, RunSpec, check_fingerprint, data_digests, fingerprint, format_rows, mark_failed,
+    next_run, release, remove_leftovers, run_status, select_run, stage_attempt, sweep_grid, write_json,
+    write_summary,
+)
+
+TAG = "[stage sft]"
+RUN_LOG = "train.log"
 
 
-class _Collator:
-    def __init__(self, pad_id: int) -> None:
-        self.pad_id = pad_id
-
-    def __call__(self, batch: List[Dict[str, List[int]]]) -> Dict[str, torch.Tensor]:
-        n = max(len(b["input_ids"]) for b in batch)
-        ids = torch.full((len(batch), n), self.pad_id, dtype=torch.long)
-        labels = torch.full((len(batch), n), -100, dtype=torch.long)
-        mask = torch.zeros((len(batch), n), dtype=torch.long)
-        for i, b in enumerate(batch):
-            L = len(b["input_ids"])
-            ids[i, :L] = torch.tensor(b["input_ids"])
-            labels[i, :L] = torch.tensor(b["labels"])
-            mask[i, :L] = 1
-        return {"input_ids": ids, "labels": labels, "attention_mask": mask}
+def visible_gpus() -> List[str]:
+    """The GPUs of the job (``CUDA_VISIBLE_DEVICES``, else every one torch sees)."""
+    env = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if env is not None:
+        return [g.strip() for g in env.split(",") if g.strip() and g.strip() != "-1"]
+    import torch
+    return [str(i) for i in range(torch.cuda.device_count())]
 
 
-def load_samples(tokenizer, rows: List[Dict], max_length: int) -> Tuple[List[Dict[str, List[int]]], int]:
-    """The samples *rows*, tokenized, and the number longer than *max_length* (dropped)."""
-    out, dropped = [], 0
-    for r in rows:
-        sample = tokenize_sample(tokenizer, r["messages"], r["completion"])
-        if len(sample["input_ids"]) > max_length:
-            dropped += 1
-            continue
-        out.append(sample)
-    return out, dropped
+@contextmanager
+def _run_log(path: Optional[os.PathLike]):
+    """stdout and stderr (the process's, libraries' included) appended to *path* (None: unchanged)."""
+    if path is None:
+        yield
+        return
+    import sys
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        yield
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        for f in (fd, *saved):
+            os.close(f)
 
 
-def describe(samples: List[Dict[str, List[int]]], dropped: int, max_length: int) -> str:
-    if not samples:
-        return f"0 ({dropped} longer than {max_length} tokens dropped)"
-    lengths = [len(s["input_ids"]) for s in samples]
-    replies = [sum(t != -100 for t in s["labels"]) for s in samples]
-    return (f"{len(samples)} ({dropped} longer than {max_length} tokens dropped); tokens mean "
-            f"{sum(lengths) / len(samples):.0f}, max {max(lengths)}; reply tokens mean "
-            f"{sum(replies) / len(samples):.0f}, max {max(replies)}")
+def _free_gpu_memory() -> None:
+    """The memory of the last run back to the GPU (its model, optimizer and merged weights)."""
+    gc.collect()
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
-#: The validation metric the checkpoint is chosen by: the mean of the tasks' losses.
-MEAN_LOSS = "eval_mean_loss"
-
-
-def _completion_trainer(base):
-    """*base* (``transformers.Trainer``) with the loss computed from the
-    logits at the reply positions only, and the mean of the per-task
-    validation losses (:data:`MEAN_LOSS`)."""
-
-    class CompletionTrainer(base):
-        def evaluate(self, eval_dataset=None, ignore_keys=None, metric_key_prefix="eval"):
-            metrics = super().evaluate(eval_dataset=eval_dataset, ignore_keys=ignore_keys,
-                                       metric_key_prefix=metric_key_prefix)
-            if eval_dataset is None and isinstance(self.eval_dataset, dict):
-                losses = [metrics[f"{metric_key_prefix}_{name}_loss"] for name in self.eval_dataset
-                          if f"{metric_key_prefix}_{name}_loss" in metrics]
-                if losses:
-                    metrics[MEAN_LOSS] = sum(losses) / len(losses)
-                    self.log({MEAN_LOSS: metrics[MEAN_LOSS]})
-            return metrics
-
-        def __init__(self, *args, **kwargs) -> None:
-            super().__init__(*args, **kwargs)
-            # The reply tokens of the whole accumulated batch (all devices)
-            # are counted for a token-mean loss (num_items_in_batch).
-            self.model_accepts_loss_kwargs = True
-
-        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
-            # Position t predicts token t + 1: keep the positions whose next token is a reply token.
-            targets = inputs["labels"][:, 1:]
-            positions = targets.ne(-100).any(0).nonzero().squeeze(1)
-            outputs = model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"],
-                            logits_to_keep=positions, use_cache=False)
-            targets = targets[:, positions]
-            loss = F.cross_entropy(outputs.logits.flatten(0, 1).float(), targets.flatten(),
-                                   ignore_index=-100, reduction="sum")
-            if model.training and num_items_in_batch is not None:
-                loss = loss / num_items_in_batch
-                if self.args.average_tokens_across_devices:
-                    loss = loss * self.accelerator.num_processes  # num_items_in_batch counts all devices
-            else:
-                loss = loss / targets.ne(-100).sum().clamp(min=1)
-            return (loss, outputs) if return_outputs else loss
-
-    return CompletionTrainer
-
-
-def run_sft(cfg: TrainingConfig) -> None:
-    from accelerate import PartialState
-    from peft import LoraConfig, TaskType, get_peft_model
-    from transformers import Trainer, TrainingArguments
-
-    sc, sh = cfg.sft, cfg.shared
-    paths = RunPaths(sh.belief_student, cfg.teacher)
-    weights = student_weights(sh.belief_student)
-    state = PartialState()
-    checkpoints = paths.sft_dir / "checkpoints"
-    filter_stats = read_filter_stats(cfg, paths, "[stage sft]", ("sft",))
-    with state.main_process_first():
-        if state.is_main_process:
-            paths.sft_dir.mkdir(parents=True, exist_ok=True)
-            # A run starts over: the Trainer's rotation would count an earlier run's checkpoints.
-            shutil.rmtree(checkpoints, ignore_errors=True)
-            (paths.sft_dir / "config.json").write_text(
-                json.dumps({"config": cfg.to_dict(), "filter": filter_stats}, indent=2, default=str) + "\n")
-    rows = [r for split in ("sft", "val") if paths.sft_samples(split).exists()
-            for r in read_jsonl(paths.sft_samples(split))]
-    processor = load_processor(weights)
-    tokenizer = getattr(processor, "tokenizer", processor)
-    if tokenizer.pad_token_id is None:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    max_len = sh.max_seq_len
-    train_by_task, val_by_task = {}, {}
-    for task in SFT_TASKS:
-        train_by_task[task] = load_samples(processor, [r for r in rows if r["set"] == "train" and r["task"] == task],
-                                           max_len)
-        val_by_task[task] = load_samples(processor, [r for r in rows if r["set"] == "val" and r["task"] == task],
-                                         max_len)
-    train = [x for task in SFT_TASKS for x in train_by_task[task][0] * sc.task_repeat.get(task, 1)]
-    if not train:
-        raise SystemExit(f"[stage sft] no train sample in {paths.sft_samples('sft')}: run the stages generate and teacher "
-                         "on the sft and val splits, then filter")
-    eval_sets = {task: val_by_task[task][0] for task in SFT_TASKS if val_by_task[task][0]} or None
+def _worker(cfg: TrainingConfig, specs: List[RunSpec], digests: Dict[str, Any], filter_stats: Dict[str, Any],
+            gpu: Optional[str], own_logs: bool, attempt: str) -> None:
+    """Trains the runs of *specs* no other worker holds, one after the other,
+    on this process's GPU; a failed run is marked failed (in *attempt*) and stops the worker."""
+    from ..shared.student import load_processor, quiet_libraries
+    from .trainer import describe_counts, load_sample_sets, train_run
 
     quiet_libraries()
-    model = load_student(weights)
-    model.enable_input_require_grads()
-    model = get_peft_model(model, LoraConfig(
-        r=sc.lora_r, lora_alpha=sc.lora_alpha, lora_dropout=sc.lora_dropout, bias="none",
-        task_type=TaskType.CAUSAL_LM, target_modules=list(sc.lora_target_modules),
-    ))
+    paths = RunPaths(cfg.shared.belief_student, cfg.teacher)
+    where = f"GPU {gpu}" if gpu is not None else "this GPU"
+    processor = sets = None
+    while (spec := next_run(paths, specs, attempt)) is not None:
+        run_dir = paths.sft_run_dir(spec.name)
+        log = run_dir / RUN_LOG if own_logs else None
+        print(f"{TAG} {where}: run {spec.name}" + (f" (log {log})" if log else ""), flush=True)
+        try:
+            with _run_log(log):
+                try:
+                    if processor is None:
+                        processor = load_processor(student_weights(cfg.shared.belief_student))
+                        sets = load_sample_sets(processor, paths, cfg.shared.max_seq_len)
+                        # Before any training: the counts sft.task_repeat is set from.
+                        write_json(paths.sft_dir / SAMPLES_FILE, {"max_seq_len": cfg.shared.max_seq_len,
+                                                                  "samples_sha256": digests, **sets.counts()})
+                        print(describe_counts(sets, paths.sft_dir / SAMPLES_FILE), flush=True)
+                    train_run(cfg, spec, paths, processor, sets, fingerprint(cfg, spec, digests), filter_stats)
+                except BaseException as exc:
+                    traceback.print_exc()
+                    mark_failed(run_dir, attempt, f"{type(exc).__name__}: {exc}")
+                    raise
+        finally:
+            release(run_dir)
+            _free_gpu_memory()
+        print(f"{TAG} {where}: run {spec.name} done", flush=True)
 
-    batch = sc.per_device_batch_size * sc.gradient_accumulation_steps * state.num_processes
-    steps = math.ceil(len(train) / batch) * sc.num_epochs
-    if state.is_main_process:
-        trainable, total = model.get_nb_trainable_parameters()
-        print("\n".join([
-            "[stage sft] SFT",
-            f"  student        {sh.belief_student} ({weights})",
-            f"  samples        {paths.sft_samples('sft').parent} (teacher {filter_stats.get('belief_teacher')})",
-            f"  LoRA           r {sc.lora_r}, alpha {sc.lora_alpha}, dropout {sc.lora_dropout}; "
-            f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
-            *[f"  train {task:<7}{describe(*train_by_task[task], max_len)}"
-              + (f"; used {sc.task_repeat[task]}x per epoch" if sc.task_repeat.get(task, 1) > 1 else "")
-              for task in SFT_TASKS],
-            *[f"  val {task:<9}{describe(*val_by_task[task], max_len)}" for task in SFT_TASKS],
-            f"  checkpoint     the lowest {MEAN_LOSS} (the mean of the tasks' validation losses)" if eval_sets
-            else "  checkpoint     the last epoch (no validation sample)",
-            f"  batch          {sc.per_device_batch_size} per device x {sc.gradient_accumulation_steps} "
-            f"accumulation x {state.num_processes} GPU(s) = {batch}",
-            f"  steps          {steps} ({sc.num_epochs} epochs; validation and checkpoint every epoch)",
-            f"  optimizer      lr {sc.learning_rate:g}, warmup {sc.warmup_ratio:g} of the steps, seed {sh.seed}",
-        ]), flush=True)
 
-    args = TrainingArguments(
-        output_dir=str(checkpoints),
-        num_train_epochs=sc.num_epochs,
-        per_device_train_batch_size=sc.per_device_batch_size,
-        per_device_eval_batch_size=sc.per_device_batch_size,
-        gradient_accumulation_steps=sc.gradient_accumulation_steps,
-        learning_rate=sc.learning_rate,
-        warmup_steps=sc.warmup_ratio,  # a value below 1 is a share of the steps
-        logging_steps=sc.logging_steps,
-        save_strategy="epoch",
-        eval_strategy="epoch" if eval_sets else "no",
-        load_best_model_at_end=bool(eval_sets),
-        metric_for_best_model=MEAN_LOSS if eval_sets else None,
-        greater_is_better=False,
-        prediction_loss_only=True,
-        save_total_limit=sc.num_epochs,
-        bf16=True,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        remove_unused_columns=False,
-        ddp_find_unused_parameters=False,
-        report_to="none",
-        seed=sh.seed,
-    )
-    trainer = _completion_trainer(Trainer)(
-        model=model, args=args, train_dataset=train, eval_dataset=eval_sets,
-        data_collator=_Collator(tokenizer.pad_token_id), processing_class=tokenizer,
-    )
-    trainer.train()
-    if eval_sets:
-        print(f"[stage sft] best checkpoint {trainer.state.best_model_checkpoint} "
-              f"({MEAN_LOSS} {trainer.state.best_metric:.4f})")
+def _spawn_worker(cfg, specs, digests, filter_stats, gpu, attempt) -> None:
+    """A worker process's body: exit code 1 on a failure (its traceback is in the run's log)."""
+    try:
+        _worker(cfg, specs, digests, filter_stats, gpu, own_logs=True, attempt=attempt)
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            print(f"{TAG} GPU {gpu}: {exc.code}", flush=True)
+            raise SystemExit(1)
+    except BaseException as exc:  # noqa: BLE001 (reported, the other workers go on)
+        print(f"{TAG} GPU {gpu}: failed ({type(exc).__name__}: {exc}); see the run's {RUN_LOG}", flush=True)
+        raise SystemExit(1)
 
-    if trainer.is_world_process_zero():
-        trainer.model.save_pretrained(str(paths.sft_dir / "adapter"))
-        merged = trainer.model.merge_and_unload()
-        shutil.rmtree(paths.sft_final, ignore_errors=True)
-        merged.save_pretrained(str(paths.sft_final))
-        processor.save_pretrained(str(paths.sft_final))
-        print(f"[stage sft] merged model saved to {paths.sft_final} (served as {sh.belief_student}_sft)")
+
+def run_sft(cfg: TrainingConfig, select: Optional[str] = None) -> None:
+    paths = RunPaths(cfg.shared.belief_student, cfg.teacher)
+    specs = sweep_grid(cfg)
+    if select is not None:
+        select_run(cfg, paths, select)
+        write_summary(cfg, paths, specs)
+        return
+
+    filter_stats = read_filter_stats(cfg, paths, TAG, ("sft",))
+    train_file = paths.sft_samples("sft")
+    if not train_file.exists() or not train_file.read_text().strip():
+        raise SystemExit(f"{TAG} no train sample in {train_file}: run the stages generate and teacher on the "
+                         "sft and val splits, then filter")
+    digests = data_digests(paths)
+    for spec in specs:  # a run of other settings or samples stops the stage before any training
+        check_fingerprint(paths.sft_run_dir(spec.name), fingerprint(cfg, spec, digests))
+    status = {s.name: run_status(paths.sft_run_dir(s.name)) for s in specs}
+    pending = [s for s in specs if status[s.name] != DONE]
+    for spec in specs:
+        if status[spec.name] == DONE:
+            remove_leftovers(paths.sft_run_dir(spec.name))
+    retried = [s.name for s in pending if status[s.name] == FAILED]
+    gpus = visible_gpus()
+    attempt = stage_attempt()
+    print(f"{TAG} sweep of {len(specs)} runs (learning rates {cfg.sft.learning_rates}, seeds {cfg.sft.seeds}): "
+          f"{len(specs) - len(pending)} done, {len(pending)} to train"
+          + (f" ({', '.join(retried)} failed before: trained again)" if retried else "")
+          + f"; {len(gpus)} GPU(s) {','.join(gpus)}", flush=True)
+    if pending and not gpus:
+        raise SystemExit(f"{TAG} no GPU: stage sft trains on GPUs")
+
+    workers = min(len(gpus), len(pending))
+    failed = []
+    if workers == 1:
+        _worker(cfg, specs, digests, filter_stats, None, own_logs=False, attempt=attempt)
+    elif workers > 1:
+        ctx = multiprocessing.get_context("spawn")
+        procs = []
+        saved = os.environ.get("CUDA_VISIBLE_DEVICES")
+        try:
+            for gpu in gpus[:workers]:
+                os.environ["CUDA_VISIBLE_DEVICES"] = gpu  # a spawned process starts with the parent's environment
+                proc = ctx.Process(target=_spawn_worker, args=(cfg, specs, digests, filter_stats, gpu, attempt),
+                                   name=f"sft-gpu{gpu}")
+                proc.start()
+                procs.append((gpu, proc))
+        finally:
+            if saved is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = saved
+        for gpu, proc in procs:
+            proc.join()
+            if proc.exitcode != 0:
+                failed.append(gpu)
+
+    rows = write_summary(cfg, paths, specs)
+    print(f"{TAG} sweep ({paths.sft_dir / 'sweep.json'}):\n{format_rows(rows)}", flush=True)
+    if failed:
+        raise SystemExit(f"{TAG} the worker(s) on GPU {', '.join(failed)} failed: see the runs' {RUN_LOG}")
+    failed_runs = [r["run"] for r in rows if r["status"] == FAILED]
+    if failed_runs:
+        raise SystemExit(f"{TAG} failed runs: {', '.join(failed_runs)} (their error in sweep.json, the traceback "
+                         f"in the log); the next --stage sft trains them again")
+    done = [r["run"] for r in rows if r["status"] == DONE]
+    if len(done) == len(rows):
+        print(f"{TAG} every run is done: compare them with --stage evaluate --belief-model "
+              f"{cfg.shared.belief_student}_sft_{{run}} on the val split, then --stage sft --select {{run}} "
+              "(the rl start)")

@@ -210,8 +210,12 @@ def run_rl(cfg: TrainingConfig) -> None:
     run_dir = paths.rl_dir(rc.beliefs)
     final_dir = paths.rl_final(rc.beliefs)
     init = Path(rc.init_model) if rc.init_model else paths.sft_final
+    if init is None:
+        raise SystemExit(f"[stage rl] no start model: no SFT run selected ({paths.sft_selected}); run --stage sft, "
+                         "then --stage sft --select {run} (the sweep run to start from), or pass --init-model")
     if not init.exists():
-        raise SystemExit(f"[stage rl] start model {init} not found: run --stage sft first, or pass --init-model")
+        raise SystemExit(f"[stage rl] start model {init} not found: run --stage sft, then --stage sft --select "
+                         "{run} (the sweep run to start from), or pass --init-model")
 
     filter_stats = read_filter_stats(cfg, paths, "[stage rl]", ("rl",))
     episodes = load_selected_episodes(cfg, paths, "train", tag="[stage rl] rl")
@@ -230,7 +234,9 @@ def run_rl(cfg: TrainingConfig) -> None:
     for f in (metrics_file, val_file):
         f.unlink(missing_ok=True)
     (run_dir / "config.json").write_text(
-        json.dumps({"config": cfg.to_dict(), "filter": filter_stats}, indent=2, default=str) + "\n")
+        json.dumps({"config": cfg.to_dict(), "init_model": str(init),
+                    "sft_selected_run": None if rc.init_model else paths.sft_selected_run,
+                    "filter": filter_stats}, indent=2, default=str) + "\n")
 
     quiet_libraries()
     store = DocumentStore()

@@ -1,0 +1,379 @@
+"""One SFT run of the sweep: LoRA on one GPU, then merged.
+
+The loop is plain PyTorch with the settings of HF Trainer's defaults
+(AdamW, betas 0.9 / 0.999, no weight decay, linear decay after a linear
+warmup, gradient norm clipped at 1.0, bf16 autocast): an optimizer step is
+``sft.global_batch_size`` samples split into token-budget micro-batches
+(``batching``), the loss the token mean over the step's reply tokens.
+
+After every epoch: the validation loss per task (token mean over the task's
+val samples; their mean ``val_mean_loss``, each task weighing the same),
+the adapter of the best epoch so far (``best_adapter/``), and a checkpoint
+(adapter, optimizer, scheduler, random states; only the latest kept) that
+a later job resumes from.  At the end the best epoch's adapter (without
+validation samples: the last epoch's) is merged into ``final/`` and kept as
+``adapter/``; the run is then done, and its checkpoints removed.  A loss
+that is not finite stops the run (marked failed).
+
+Files of a run (``{student}/sft/runs/{name}/``): ``config.json`` (the
+fingerprint, the settings, the filter's stats), ``metrics.json`` (status,
+train loss per logged step, validation per epoch, best epoch, sample and
+reply-token counts per task, tokens per second, peak memory, wall time),
+``adapter/``, ``final/``; ``train.log`` when several runs share the job.
+"""
+
+import math
+import random
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import torch
+
+from utils.io import read_jsonl
+from utils.models import student_weights
+
+from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
+from ..shared.student import load_student, text_tokenizer, tokenize_sample
+from . import batching
+from .sweep import (
+    ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec, remove_leftovers,
+    write_json,
+)
+
+_STATE_FILE = "trainer_state.pt"
+#: HF Trainer's defaults.
+MAX_GRAD_NORM, WEIGHT_DECAY = 1.0, 0.0
+
+
+# ── Samples ─────────────────────────────────────────────────────────────────
+
+@dataclass
+class SampleSets:
+    """The tokenized samples of the stage: per task, the train and val ones
+    and the number dropped as longer than ``shared.max_seq_len``."""
+    train: Dict[str, List[Dict[str, List[int]]]] = field(default_factory=dict)
+    val: Dict[str, List[Dict[str, List[int]]]] = field(default_factory=dict)
+    dropped: Dict[str, Dict[str, int]] = field(default_factory=dict)
+
+    def train_list(self, task_repeat: Dict[str, int]) -> List[Dict[str, List[int]]]:
+        return [s for task in SFT_TASKS for s in self.train.get(task, []) * task_repeat.get(task, 1)]
+
+    def counts(self) -> Dict[str, Any]:
+        """Samples, dropped samples and reply tokens per set and task."""
+        return {name: {task: {"samples": len(samples.get(task, [])), "dropped": self.dropped[name].get(task, 0),
+                              "reply_tokens": sum(batching.reply_tokens(s) for s in samples.get(task, [])),
+                              "tokens": sum(len(s["input_ids"]) for s in samples.get(task, []))}
+                       for task in SFT_TASKS}
+                for name, samples in (("train", self.train), ("val", self.val))}
+
+
+def load_sample_sets(processor, paths: RunPaths, max_length: int) -> SampleSets:
+    """The filter's samples (``sft_samples/{sft,val}.jsonl``), tokenized as the inference server prompts."""
+    rows = [r for split in ("sft", "val") if paths.sft_samples(split).exists()
+            for r in read_jsonl(paths.sft_samples(split))]
+    sets = SampleSets(dropped={"train": {}, "val": {}})
+    for row in rows:
+        name = row["set"]
+        sample = tokenize_sample(processor, row["messages"], row["completion"])
+        if len(sample["input_ids"]) > max_length:
+            sets.dropped[name][row["task"]] = sets.dropped[name].get(row["task"], 0) + 1
+            continue
+        getattr(sets, name).setdefault(row["task"], []).append(sample)
+    return sets
+
+
+def describe_counts(sets: SampleSets, path: Path) -> str:
+    """The train reply tokens per task and their share of the loss (``sft.task_repeat`` 1), written to *path*."""
+    counts = sets.counts()["train"]
+    total = sum(c["reply_tokens"] for c in counts.values()) or 1
+    return "[stage sft] train samples (" + str(path) + "): " + "; ".join(
+        f"{task} {c['samples']} samples, {c['reply_tokens']} reply tokens ({100 * c['reply_tokens'] / total:.0f}% "
+        f"of the loss at repeat 1)" for task, c in counts.items())
+
+
+def describe(sets: SampleSets, max_length: int, task_repeat: Dict[str, int]) -> List[str]:
+    lines = []
+    for name, samples in (("train", sets.train), ("val", sets.val)):
+        for task in SFT_TASKS:
+            group = samples.get(task, [])
+            dropped = sets.dropped[name].get(task, 0)
+            if not group:
+                lines.append(f"  {name} {task:<7} 0 ({dropped} longer than {max_length} tokens dropped)")
+                continue
+            lengths = [len(s["input_ids"]) for s in group]
+            replies = [batching.reply_tokens(s) for s in group]
+            repeat = task_repeat.get(task, 1) if name == "train" else 1
+            lines.append(f"  {name} {task:<7} {len(group)} ({dropped} dropped); tokens mean "
+                         f"{sum(lengths) / len(group):.0f}, max {max(lengths)}; reply tokens mean "
+                         f"{sum(replies) / len(group):.0f}, total {sum(replies)}"
+                         + (f"; used {repeat}x per epoch" if repeat > 1 else ""))
+    return lines
+
+
+# ── Checkpoints ─────────────────────────────────────────────────────────────
+
+def _save_adapter(model, target: Path) -> None:
+    """The LoRA weights of *model* to *target* (replaced whole, never half written)."""
+    tmp = target.with_name(target.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    model.save_pretrained(str(tmp))
+    shutil.rmtree(target, ignore_errors=True)
+    tmp.rename(target)
+
+
+def _load_adapter(model, source: Path) -> None:
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    set_peft_model_state_dict(model, load_file(str(source / "adapter_model.safetensors")))
+
+
+def _copy_adapter(source: Path, target: Path) -> None:
+    """The adapter files of checkpoint *source* to *target* (replaced whole)."""
+    tmp = target.with_name(target.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(source, tmp, ignore=shutil.ignore_patterns(_STATE_FILE, f".{_STATE_FILE}.tmp"))
+    shutil.rmtree(target, ignore_errors=True)
+    tmp.rename(target)
+
+
+def _latest_checkpoint(run_dir: Path) -> Optional[Path]:
+    done = [p for p in (run_dir / CHECKPOINTS).glob("epoch_*") if (p / _STATE_FILE).exists()]
+    return max(done, key=lambda p: int(p.name.split("_")[1])) if done else None
+
+
+def _save_checkpoint(run_dir: Path, epoch: int, model, optimizer, scheduler, metrics: Dict[str, Any]) -> None:
+    root = run_dir / CHECKPOINTS
+    target = root / f"epoch_{epoch}"
+    _save_adapter(model, target)
+    torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
+                "torch_rng": torch.get_rng_state(),
+                "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                "python_rng": random.getstate(), "metrics": metrics}, target / f".{_STATE_FILE}.tmp")
+    (target / f".{_STATE_FILE}.tmp").rename(target / _STATE_FILE)
+    for old in root.glob("epoch_*"):
+        if old != target:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def _resume(checkpoint: Path, model, optimizer, scheduler) -> Dict[str, Any]:
+    _load_adapter(model, checkpoint)
+    state = torch.load(checkpoint / _STATE_FILE, weights_only=False)
+    optimizer.load_state_dict(state["optimizer"])
+    scheduler.load_state_dict(state["scheduler"])
+    torch.set_rng_state(state["torch_rng"])
+    if state["cuda_rng"] is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda_rng"])
+    random.setstate(state["python_rng"])
+    return state["metrics"]
+
+
+# ── Loop ────────────────────────────────────────────────────────────────────
+
+def _device() -> torch.device:
+    """The run's GPU (the CPU only in tests)."""
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _autocast(device: torch.device):
+    return torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda")
+
+
+@torch.no_grad()
+def evaluate(model, val: Dict[str, List[Dict[str, List[int]]]], budget: int, packing: bool,
+             pad_id: int) -> Dict[str, float]:
+    """The token-mean reply loss of each task's val samples."""
+    device = next(model.parameters()).device
+    model.eval()
+    losses = {}
+    try:
+        for task, samples in val.items():
+            lengths = [len(s["input_ids"]) for s in samples]
+            total = 0.0
+            for group in batching.micro_batches(lengths, range(len(samples)), budget, packing):
+                batch = batching.to_device(batching.collate([samples[i] for i in group], packing, pad_id), device)
+                with _autocast(device):
+                    total += batching.loss_sums(model, batch).sum().item()
+            losses[task] = total / max(1, sum(batching.reply_tokens(s) for s in samples))
+    finally:
+        model.train()
+    return losses
+
+
+def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, sets: SampleSets,
+              fp: Dict[str, Any], filter_stats: Dict[str, Any]) -> None:
+    """Trains run *spec* to its ``final/`` (resumed from its latest checkpoint when there is one)."""
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import get_linear_schedule_with_warmup
+
+    sc, sh = cfg.sft, cfg.shared
+    tag = f"[sft {spec.name}]"
+    run_dir = paths.sft_run_dir(spec.name)
+    tokenizer = text_tokenizer(processor)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+    budget = sc.max_tokens_per_micro_batch or sh.max_seq_len
+    train = sets.train_list(sc.task_repeat)
+    if not train:
+        raise SystemExit(f"{tag} no train sample in {paths.sft_samples('sft')}: run the stages generate and "
+                         "teacher on the sft and val splits, then filter")
+    val = {task: samples for task, samples in sets.val.items() if samples}
+    lengths = [len(s["input_ids"]) for s in train]
+    replies = [batching.reply_tokens(s) for s in train]
+    steps_per_epoch = math.ceil(len(train) / sc.global_batch_size)
+    total_steps = steps_per_epoch * sc.num_epochs
+    warmup_steps = math.ceil(total_steps * sc.warmup_ratio)
+
+    write_json(run_dir / RUN_CONFIG_FILE, {"run": spec.name, "fingerprint": fp, "config": cfg.to_dict(),
+                                           "filter": filter_stats})
+    torch.manual_seed(spec.seed)
+    random.seed(spec.seed)
+    weights = student_weights(sh.belief_student)
+    model = load_student(weights)
+    if sc.gradient_checkpointing:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        model.enable_input_require_grads()
+    model = get_peft_model(model, LoraConfig(
+        r=sc.lora_r, lora_alpha=sc.lora_alpha, lora_dropout=sc.lora_dropout, bias="none",
+        task_type=TaskType.CAUSAL_LM, target_modules=list(sc.lora_target_modules),
+    ))
+    device = _device()
+    model.to(device)
+    model.train()
+    if sc.packing:
+        patched = batching.enable_packing(model)
+        if not patched and any("GatedDeltaNet" in type(m).__name__ for m in model.modules()):
+            raise SystemExit(f"{tag} packing: no causal_conv1d_fn found to run per sample in the Gated DeltaNet "
+                             "layers (another transformers version?), so packed samples would see each other: "
+                             "set sft.packing false")
+    params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(params, lr=spec.learning_rate, weight_decay=WEIGHT_DECAY,
+                                  fused=device.type == "cuda")
+    scheduler = get_linear_schedule_with_warmup(optimizer, warmup_steps, total_steps)
+
+    checkpoint = _latest_checkpoint(run_dir)
+    if checkpoint is not None:
+        metrics = _resume(checkpoint, model, optimizer, scheduler)
+        if metrics["best_epoch"] == len(metrics["epochs"]):
+            # The job may have stopped between the checkpoint and the copy of its adapter.
+            _copy_adapter(checkpoint, run_dir / BEST_ADAPTER)
+        print(f"{tag} resumed after epoch {len(metrics['epochs'])} ({checkpoint})", flush=True)
+    else:
+        shutil.rmtree(run_dir / BEST_ADAPTER, ignore_errors=True)
+        metrics = {"run": spec.name, "learning_rate": spec.learning_rate, "seed": spec.seed, "status": RUNNING,
+                   "samples": sets.counts(), "steps_per_epoch": steps_per_epoch, "total_steps": total_steps,
+                   "warmup_steps": warmup_steps, "log": [], "epochs": [], "best_epoch": None,
+                   "wall_time_s": 0.0}
+    metrics["packing"] = sc.packing
+    write_json(run_dir / METRICS_FILE, metrics)  # running (a failed status of an earlier job replaced)
+
+    trainable, total = model.get_nb_trainable_parameters()
+    print("\n".join([
+        f"{tag} SFT of {sh.belief_student} ({weights}) on the samples of {paths.sft_samples('sft').parent}",
+        f"  LoRA           r {sc.lora_r}, alpha {sc.lora_alpha}, dropout {sc.lora_dropout}; "
+        f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
+        *describe(sets, sh.max_seq_len, sc.task_repeat),
+        f"  step           {sc.global_batch_size} samples, micro-batches of at most {budget} tokens "
+        f"({'packed' if sc.packing else 'padded'}), gradient checkpointing {'on' if sc.gradient_checkpointing else 'off'}",
+        f"  steps          {total_steps} ({steps_per_epoch} per epoch, {sc.num_epochs} epochs), warmup {warmup_steps}",
+        f"  optimizer      AdamW lr {spec.learning_rate:g}, linear decay, seed {spec.seed}",
+        "  checkpoint     the lowest val_mean_loss (the mean of the tasks' validation losses)" if val
+        else "  checkpoint     the last epoch (no validation sample)",
+    ]), flush=True)
+
+    if sc.packing:
+        probe = [s for group in val.values() for s in group][:64] or train[:64]
+        try:
+            diff = batching.check_packing(model, probe, pad_id, budget)
+        except Exception as exc:  # noqa: BLE001 (a kernel without packed sequences)
+            raise SystemExit(f"{tag} packed samples fail on this model ({type(exc).__name__}: {exc}): "
+                             "set sft.packing false") from exc
+        metrics["packing_check_max_diff"] = diff
+        print(f"{tag} packing check: largest per-sample loss difference {diff:.5f} nats "
+              f"(tolerance {batching.PACKING_TOLERANCE})", flush=True)
+        if diff > batching.PACKING_TOLERANCE:
+            raise SystemExit(f"{tag} packed samples see each other (loss difference {diff:.4f} > "
+                             f"{batching.PACKING_TOLERANCE}): set sft.packing false")
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    best = min((e["val_mean_loss"] for e in metrics["epochs"] if e["val_mean_loss"] is not None), default=math.inf)
+    for epoch in range(len(metrics["epochs"]), sc.num_epochs):
+        start, tokens, epoch_loss, epoch_replies = time.time(), 0, 0.0, 0
+        for i, step in enumerate(batching.step_batches(len(train), sc.global_batch_size, spec.seed, epoch)):
+            n_reply = sum(replies[j] for j in step)
+            step_loss = 0.0
+            for group in batching.micro_batches(lengths, step, budget, sc.packing):
+                batch = batching.to_device(batching.collate([train[j] for j in group], sc.packing, pad_id), device)
+                with _autocast(device):
+                    loss = batching.loss_sums(model, batch).sum()
+                (loss / n_reply).backward()
+                step_loss += loss.item()
+                tokens += sum(lengths[j] for j in group)
+            grad_norm = float(torch.nn.utils.clip_grad_norm_(params, MAX_GRAD_NORM))
+            if not (math.isfinite(step_loss) and math.isfinite(grad_norm)):
+                raise RuntimeError(f"non-finite loss {step_loss / n_reply} or gradient norm {grad_norm} at step "
+                                   f"{epoch * steps_per_epoch + i + 1} (lr {scheduler.get_last_lr()[0]:.2e}; a learning rate too "
+                                   "high is the usual cause)")
+            optimizer.step()
+            scheduler.step()
+            optimizer.zero_grad(set_to_none=True)
+            epoch_loss += step_loss
+            epoch_replies += n_reply
+            global_step = epoch * steps_per_epoch + i + 1
+            if global_step % sc.logging_steps == 0 or i == steps_per_epoch - 1:
+                entry = {"step": global_step, "epoch": epoch + 1, "loss": step_loss / n_reply,
+                         "lr": scheduler.get_last_lr()[0], "grad_norm": grad_norm,
+                         "tokens_per_s": tokens / (time.time() - start)}
+                metrics["log"].append(entry)
+                print(f"{tag} epoch {epoch + 1}/{sc.num_epochs} step {global_step}/{total_steps} "
+                      f"loss {entry['loss']:.4f} lr {entry['lr']:.2e} grad {grad_norm:.3f} "
+                      f"tok/s {entry['tokens_per_s']:.0f}", flush=True)
+        train_time = time.time() - start
+        val_loss = evaluate(model, val, budget, sc.packing, pad_id) if val else {}
+        val_mean = sum(val_loss.values()) / len(val_loss) if val_loss else None
+        if val_mean is not None and not math.isfinite(val_mean):
+            raise RuntimeError(f"non-finite validation loss {val_loss} after epoch {epoch + 1}")
+        metrics["epochs"].append({
+            "epoch": epoch + 1, "train_loss": epoch_loss / max(1, epoch_replies), "val_loss": val_loss,
+            "val_mean_loss": val_mean, "train_time_s": train_time, "tokens_per_s": tokens / train_time,
+            "peak_memory_gb": torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else None,
+        })
+        metrics["wall_time_s"] += time.time() - start
+        improved = val_mean is None or val_mean < best
+        if improved:
+            best = val_mean if val_mean is not None else best
+            metrics["best_epoch"] = epoch + 1
+        print(f"{tag} epoch {epoch + 1}: train loss {metrics['epochs'][-1]['train_loss']:.4f}"
+              + (f", val {', '.join(f'{t} {v:.4f}' for t, v in val_loss.items())}, mean {val_mean:.4f}"
+                 if val_loss else "") + f", best epoch {metrics['best_epoch']}", flush=True)
+        # The checkpoint first: a job stopped before the copy of the best adapter resumes from it.
+        _save_checkpoint(run_dir, epoch + 1, model, optimizer, scheduler, metrics)
+        if improved:
+            _copy_adapter(run_dir / CHECKPOINTS / f"epoch_{epoch + 1}", run_dir / BEST_ADAPTER)
+        write_json(run_dir / METRICS_FILE, metrics)
+
+    # The best epoch's adapter, merged into the student's weights.  Each step
+    # can be redone: a job stopped before the run is marked done resumes from
+    # the last checkpoint (every epoch done) and merges again.
+    best_adapter = run_dir / BEST_ADAPTER
+    if not (best_adapter / "adapter_model.safetensors").exists():
+        raise RuntimeError(f"no best adapter at {best_adapter} (best epoch {metrics['best_epoch']}): remove "
+                           f"{run_dir} to train the run again")
+    _load_adapter(model, best_adapter)
+    merged = model.merge_and_unload()
+    final = paths.sft_run_final(spec.name)
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    merged.save_pretrained(str(tmp))
+    processor.save_pretrained(str(tmp))
+    shutil.rmtree(final, ignore_errors=True)
+    tmp.rename(final)
+    _copy_adapter(best_adapter, run_dir / ADAPTER)
+    metrics["status"] = DONE
+    write_json(run_dir / METRICS_FILE, metrics)
+    remove_leftovers(run_dir)
+    print(f"{tag} done: epoch {metrics['best_epoch']} merged into {final} "
+          f"(served as {sh.belief_student}_sft_{spec.name})", flush=True)

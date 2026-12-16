@@ -57,21 +57,46 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
 # requests on both (uncertainty_quantification.shared.uq_llm).
 #
 # The trained belief models (experiments/training/train_belief_model.py) are
-# served like their student: each is the selected checkpoint of one training
-# run, ``{BELIEF_TRAINING_ROOT}/{student}/{run}/final``, loaded by its path and
-# named ``{student}_{run}`` (TRAINED_BELIEF_RUNS: short name -> (student, run)).
+# served like their student, each from the merged checkpoint of one training
+# run, loaded by its path (TRAINED_BELIEF_RUNS: short name -> (student, run
+# folder under ``{BELIEF_TRAINING_ROOT}/{student}``)):
+# ``{student}_rl``, ``{student}_rl_own_init`` (``{run}/final``) and every
+# finished run of the SFT sweep, ``{student}_sft_{name}``
+# (``sft/runs/{name}/final``).  The sweep run chosen with ``--stage sft
+# --select`` is only the RL start: it is evaluated under its own name.
 # A student is a local base belief model below (``--belief-student`` of the training).
 BELIEF_TRAINING_ROOT = OUTPUT_ROOT / "belief_training"
 STUDENT_BELIEF_MODELS: Tuple[str, ...] = ("qwen3.5_4b",)
-TRAINED_RUN_NAMES: Tuple[str, ...] = ("sft", "rl", "rl_own_init")
+#: The RL runs, served as ``{student}_{run}``.
+TRAINED_RUN_NAMES: Tuple[str, ...] = ("rl", "rl_own_init")
+#: The SFT sweep: its folder under ``BELIEF_TRAINING_ROOT/{student}``, its runs' folder in it.
+SFT_DIR, SFT_SWEEP_DIR = "sft", "runs"
+#: The merged model of a training run, in its folder.
+TRAINED_FINAL_DIR = "final"
+
+
+def _sft_sweep_runs() -> Dict[str, Tuple[str, str]]:
+    """The finished SFT sweep runs on disk (``final/`` written), as ``{student}_sft_{name}``."""
+    runs: Dict[str, Tuple[str, str]] = {}
+    for student in STUDENT_BELIEF_MODELS:
+        sweep = BELIEF_TRAINING_ROOT / student / SFT_DIR / SFT_SWEEP_DIR
+        if sweep.is_dir():
+            for run in sorted(sweep.iterdir()):
+                if (run / TRAINED_FINAL_DIR / "config.json").exists():
+                    runs[f"{student}_{SFT_DIR}_{run.name}"] = (student, f"{SFT_DIR}/{SFT_SWEEP_DIR}/{run.name}")
+    return runs
+
+
 TRAINED_BELIEF_RUNS: Dict[str, Tuple[str, str]] = {
-    f"{student}_{run}": (student, run) for student in STUDENT_BELIEF_MODELS for run in TRAINED_RUN_NAMES
+    **{f"{student}_{run}": (student, run) for student in STUDENT_BELIEF_MODELS for run in TRAINED_RUN_NAMES},
+    **_sft_sweep_runs(),
 }
 
 
 def trained_belief_checkpoint(student: str, run: str) -> Path:
-    """The served checkpoint of the training run *run* (``sft``, ``rl``, ...) of *student*."""
-    return BELIEF_TRAINING_ROOT / student / run / "final"
+    """The served checkpoint of the training run *run* (``rl``,
+    ``rl_own_init``, or a sweep run ``sft/runs/{name}``) of *student*."""
+    return BELIEF_TRAINING_ROOT / student / run / TRAINED_FINAL_DIR
 
 
 #: Where the uq model runs (``resolve_uq_model``): each method's own

@@ -9,8 +9,9 @@ runs (``uq_method`` ``belief_model/{name}_{source}``: s_T AUROC, Brier and ECE
 against y, the belief measures), with the agent's verbalized confidence
 as the baseline (``shared.inference.BASELINE_UQ_METHODS``; no LLM call,
 skipped once done).  *name* is any ``--uq-model`` of dra_inference: a
-trained one (``{student}_sft``, ``{student}_rl``, ``{student}_rl_own_init``,
-served from its checkpoint on local vLLM) or a prompted one (the
+trained one (``{student}_sft_{run}``: a finished SFT sweep run;
+``{student}_rl``, ``{student}_rl_own_init``; served from its checkpoint on
+local vLLM) or a prompted one (the
 baselines).  The runs must be generated (stage generate for the training
 datasets' val split; the test sets' own runs otherwise).  Several
 --subset splits run one after the other, in the given order, all
@@ -65,7 +66,7 @@ def run_evaluation(cfg: TrainingConfig, belief_model: str, dataset: str, subsets
         checkpoint = trained_belief_checkpoint(*TRAINED_BELIEF_RUNS[belief_model])
         if not (checkpoint / "config.json").exists():
             raise SystemExit(f"--belief-model {belief_model}: no checkpoint at {checkpoint}; train it first "
-                             f"(--stage sft for sft, --stage rl for rl)")
+                             "(--stage sft for the sft runs, --stage rl for rl)")
     own_init = TRAINED_BELIEF_RUNS.get(belief_model, (None, None))[1] == RL_RUNS[OWN_INIT]
     belief_source = SILVER_BELIEFS if own_init else GOLD_BELIEFS
     splits = []

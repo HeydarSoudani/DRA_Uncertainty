@@ -15,9 +15,9 @@
 # Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: OUTPUT_ROOT/belief_training):
 # stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
-# {student}/sft/ (stage sft), {student}/rl/ and {student}/rl_own_init/ (stage
-# rl); each run's final/ is served by dra_inference as {student}_sft,
-# {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
+# {student}/sft/ (stage sft: runs/{run}/, sweep.json, selected.json), {student}/rl/ and {student}/rl_own_init/ (stage
+# rl); each run's final/ is served by dra_inference as {student}_sft_{run} (each
+# finished sweep run), {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
 # ============================================================================
 
 # ── Shared ───────────────────────────────────────────────────────────────────
@@ -150,27 +150,43 @@ filter:
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
   workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs (rl / val)
 
-# ── Stage sft: SFT (LoRA, merged into {student}/sft/final) ──────────────────
+# ── Stage sft: SFT sweep (LoRA, each run merged into {student}/sft/runs/{run}/final) ─
+# One run per learning rate x seed (named lr{lr}_s{seed}, e.g. lr0.0001_s0), one GPU each: the job
+# starts one worker per GPU (GPUS of the launcher, 1 to 4), each takes the next run no worker holds;
+# several jobs share the sweep, a finished run is skipped, a stopped one resumes from its last epoch,
+# a run of other settings or samples stops the stage (remove its folder).  Each finished run is
+# served as {student}_sft_{run}; compare them with stage evaluate on val, then --stage sft --select
+# {run} makes one the rl start.  A failed run is marked failed and trained again by the next job.  Optimizer: AdamW, no weight decay, linear decay
+# after the warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults).
 sft:
   lora_r: 64
   lora_alpha: 128
   lora_dropout: 0.05
   lora_target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]  # attention, Gated DeltaNet, MLP
-  learning_rate: 2.0e-5               # Agent-BRACE
+  learning_rates: [2.0e-5, 1.0e-4]    # 2e-5 Agent-BRACE; 1e-4 the usual LoRA rate (about 10x a full fine-tune's)
+  seeds: [0, 1]                       # LoRA init, dropout and sample order
   num_epochs: 5                       # upper bound; the epoch with the lowest mean validation loss is merged
-  per_device_batch_size: 1            # 1 x 32 = Agent-BRACE's 4 x 8 effective batch
-  gradient_accumulation_steps: 32
+  global_batch_size: 32               # samples per optimizer step (Agent-BRACE), whatever the GPUs (a run uses one)
   warmup_ratio: 0.03
   logging_steps: 5
-  # One model for the three tasks (init, update, score); validation loss per task, the checkpoint
+  # One model for the three tasks (init, update, score); validation loss per task (token mean), the epoch
   # with the lowest mean of them is merged.  {task: n}: each train sample of the task used n times
-  # per epoch (not listed: 1); set from the counts in filter/{teacher}/stats.json.
+  # per epoch (not listed: 1); set from the reply tokens per task ({student}/sft/samples.json, written before training):
+  # the loss is a token mean, so a task weighs by its reply tokens.
   task_repeat: {}
+  # How the samples of a step share a forward pass (the loss is the same either way):
+  # false: padded rows of similar length; true: packed into one row (each sample its own sequence;
+  # checked against one row per sample at the start of every run, which stops on a difference).
+  # 1 x H100, Qwen3.5-4B (2026-12-16): padded ~4.9k tok/s, 29 GB; packed ~2.1k tok/s (the packed
+  # attention mask rules out the flash kernel, and causal_conv1d is not installed).
+  packing: false
+  max_tokens_per_micro_batch: null    # tokens per forward pass; null = shared.max_seq_len
+  gradient_checkpointing: true        # off: ~40% faster but out of memory above ~8k tokens per pass
 
 # ── Stage rl: RL (reward = gate x Brier of the final score; no transition reward) ─
 rl:
   beliefs: gold                       # gold (run rl) | own (the student's init call, run rl_own_init)
-  init_model: null                    # null = {student}/sft/final
+  init_model: null                    # null = the selected sft run (--stage sft --select)
   num_iterations: 200
   episodes_per_batch: 8               # episodes per iteration
   group_size: 8                       # chains per episode (GRPO group, same fixed trajectory)
