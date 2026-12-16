@@ -55,19 +55,19 @@ lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stage
 | `data_prepare` | the questions of a training dataset worth its gold annotation: the source as loaded, then the checks (no LLM) | `--dataset` (required) | `data_raw/training_datasets_raw/{dataset}/` |
 | `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model`, `--fact-backend` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
-| `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft or val split for each agent | `--dataset`, `--subset` (required; sft, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
-| `filter` | what is trained on: SFT samples (the teacher's good calls, the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
+| `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft, rl or val split for each agent | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
+| `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes with the teacher's labels (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
 | `sft` | LoRA SFT of the student on the filtered samples, merged | `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/final` |
 | `rl` | GRPO over belief chains of the filtered episodes, from the student's `sft/final` | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/rl/final` or `{student}/rl_own_init/final` |
 | `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit`, `--eval-backend` | the run's `eval/metrics.md` |
 
 A stage refuses the flags it does not take (`--belief-model` on teacher stops: the teacher's is `--belief-teacher`). `--limit` means the next N prepared questions in `data_relevance` and the queries the
-dra_inference stage runs in `generate`, `teacher` and `evaluate`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset flag: they pool every
-training dataset and agent of `shared`, on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split. `--subset` takes several splits, comma-separated like dra_inference's `--uq-method` (`--subset sft,val,rl`): the stage runs them in one job, one after the other in the given order, each with the same output as its own call; every split is checked before any runs.
+dra_inference stage runs in `generate`, `teacher` and `evaluate`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset flag: they train on
+the datasets stage filter pooled (every agent of `shared`), on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split. `--subset` takes several splits, comma-separated like dra_inference's `--uq-method` (`--subset sft,val,rl`): the stage runs them in one job, one after the other in the given order, each with the same output as its own call; every split is checked before any runs.
 
 A training dataset of `shared.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`; today
 `trqa_ecommerce_val`, until its corpus is added) does not stop a stage: generate, teacher and evaluate skip it with a
-warning, filter leaves it out and records it (`not_built` and a warning in `sft.warnings` and `rl.warnings` of
+warning, filter without `--dataset` leaves it out and records it (`not_built` and a warning per split of
 `stats.json`), and sft and rl print the warning (and stop when it has been built since stage filter ran: run filter
 again). data_prepare and data_relevance on it fail as long as its source or corpus is missing.
 
@@ -85,8 +85,8 @@ python $T --stage data_relevance --dataset trqa_wiki12_val
 python $T --stage data_prepare --dataset trqa_ecommerce_val     # once the ecommerce corpus is on disk
 python $T --stage data_relevance --dataset trqa_ecommerce_val
 python $T --stage generate --dataset infoseek_hard --subset sft,val,rl   # each split, each agent
-python $T --stage teacher --dataset infoseek_hard --subset sft,val        # each split, each agent; teacher beliefs
-python $T --stage filter
+python $T --stage teacher --dataset infoseek_hard --subset sft,val,rl     # each split, each agent; teacher beliefs (rl: labels only)
+python $T --stage filter                                      # every built training dataset, every split, pooled
 torchrun --nproc_per_node 4 $T --stage sft
 python $T --stage rl                                          # rl.beliefs gold: run rl
 python $T --stage rl --beliefs own                            # run rl_own_init
@@ -405,8 +405,8 @@ and the queries left out (gold beliefs not counted: they are banked by stages te
 ## Stage teacher: Teacher beliefs
 
 Stage teacher runs dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` (`shared.belief_teacher` or `--belief-teacher`) on the
-`sft` or `val` split (`--subset`, or both as a comma list; `rl` needs no teacher) for each agent, over the generated trajectories: the
-teacher's beliefs in the run's `uq/belief_model/{teacher}_{backend}/` (the SFT samples of stage filter), then their evaluation in the run's `eval/metrics.md`
+`sft`, `rl` or `val` split (`--subset`, or a comma list; on `rl` optional: the labels of the RL rows) for each agent, over the generated trajectories: the
+teacher's beliefs in the run's `uq/belief_model/{teacher}_{backend}/` (the SFT samples and RL labels of stage filter), then their evaluation in the run's `eval/metrics.md`
 (`uq_method` `belief_model/{teacher}_{backend}`: the teacher's s_T against y, the baseline of the trained model), next to the agent's
 verbalized confidence (`uq_method` `verbalized_confidence`, no LLM call; `shared/inference.py` `BASELINE_UQ_METHODS`). Training
 trains the belief model (`UQ_METHOD`) and reads its files only. The uq stage gets `--belief-source gold`: the teacher starts
@@ -422,25 +422,34 @@ Each query's gold beliefs are made inside the uq stage, right before its updates
 `data/training_datasets/belief_bank/gold/{model}/{dataset}.jsonl` ({model}: the teacher's bank id; read from there by the next run): on infoseek_hard, frames, webshaper and openresearcher written from their facts (see [Rows](#rows)); on the TRQA datasets written from each query's members as
 facts (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py` `MemberGoldBeliefs`, as trqa_test's gold beliefs at inference). They are the gold beliefs of
 training (SFT replay, the init samples' targets, RL from gold beliefs). `--limit N` makes at most N belief lists. The
-gold beliefs of the `rl` split (no teacher run) are made by stage filter.
+gold beliefs of the `rl` and `val` episodes no teacher run reached are made by stage filter.
 A query whose beliefs failed (a belief model call error) is asked again by the next run and left out of training until then; texts
 that failed for good (a hidden name stated or a broken layout) are banked as failed: the query is left out of training.
 
 ## Stage filter: What is trained on
 
 Stage filter decides what the training stages train on, on CPU, and writes it under `filter/{teacher}_{backend}/` (one folder
-per teacher and backend) for every student: `sft_samples.jsonl` (SFT samples), `rl_episodes.jsonl` (one row per RL episode: set,
-dataset, split, agent_model, qid, y) and `stats.json` (the teacher, the pool: `shared.training_datasets`, `agent_models`
-and `retriever`, the datasets not built yet (`not_built`), the `filter` settings, the counts of each set, kept and
-left out by reason, the SFT ones in total and per dataset, and the warnings: `sft.warnings`, `rl.warnings`). Each split's episodes are read once, without
-beliefs. The RL train set is selected first (it needs no beliefs); then the stage makes, on `filter.workers` threads, the
-teacher's beliefs no uq run made (`runs.bank_teacher_beliefs`; banked ones are read, so a rerun makes only the missing
-ones): the gold beliefs of the RL train episodes kept and of the val episodes. Every episode then takes its gold beliefs from the bank; one
-without them is left out (`no_gold_beliefs`, `episodes_no_gold_beliefs` in the counts; the RL train set is not refilled). Stage sft and stage rl read the files of their teacher's folder, stop when the pool or the teacher of
-`stats.json` is not the config's, and record `stats.json` in their run's `config.json`; stage rl loads only the
-trajectories of the episodes in `rl_episodes.jsonl`, and leaves out (and reports) an episode no longer in its run or
-judged again since (another y). Each call rewrites the three files; run it again after more trajectories or teacher
-beliefs.
+per teacher and backend) for every student. Input: `--dataset` (a comma list; default `shared.training_datasets`, a
+dataset not built skipped with a warning; a listed one not built stops the stage) and `--subset` (`sft`, `rl`, `val`,
+a comma list; default all three). **The datasets of one call are pooled**: every balance runs over all of them, so pass
+together the datasets trained on together. One file per split, so a call on some splits keeps the others:
+
+| File | Content |
+|---|---|
+| `sft_samples/sft.jsonl`, `sft_samples/val.jsonl` | the SFT samples of the train and val sets, one per line: `{set, task, bucket, dataset, split, agent_model, qid, step, y, messages, completion}` (a score sample also `wep`, `band`, `supported`) |
+| `rl_episodes/rl.jsonl`, `rl_episodes/val.jsonl` | the RL episodes of the train and val sets, one per line: `{set, dataset, split, agent_model, qid, y, teacher, ...}`: `teacher` is the replay's outcome (`ok`, or why there are no labels, e.g. `no_teacher_run`), then the teacher's labels of the episode (`teacher_wep`, `teacher_band`, `supported`, `teacher_score_good`, `behavior_cut_at`, `update_good` per bucket, `update_drops` per reason; null without them) |
+| `stats.json` | the teacher, the pool (`agent_models`, `retriever`, `agent_backend`) and per split (`splits.{split}`) its `datasets`, the ones skipped (`not_built`), the `filter` settings, the counts (`sft`, `rl`) and the warnings |
+
+A call on another pool or teacher starts the folder over. Each split's episodes are
+read once, without beliefs. The RL train set is selected first (it needs no beliefs); then the stage makes, on
+`filter.workers` threads, the teacher's beliefs no uq run made (`runs.bank_teacher_beliefs`; banked ones are read, so a
+rerun makes only the missing ones): the gold beliefs of the RL train episodes kept and of the val episodes. Every
+episode then takes its gold beliefs from the bank; one without them is left out (`episodes_no_gold_beliefs` in the
+counts; the RL train set is balanced by y again, not refilled). Stage sft and stage rl read the files of
+their teacher's folder, stop when the pool or the teacher of `stats.json` is not the config's or their split (sft:
+`sft`, rl: `rl`) was not filtered or was filtered on other datasets than the val split, and record `stats.json` in their run's `config.json`; stage rl loads only the
+trajectories of the episodes in `rl_episodes/`, and leaves out (and reports) an episode no longer in its run or judged
+again since (another y). Run it again after more trajectories or teacher beliefs.
 
 **SFT samples** (`filtering/samples.py`): the teacher's good calls only, so the student learns the teacher's good
 behavior and not its mistakes (some baselines beat the teacher). The teacher (`shared.belief_teacher` or
@@ -449,58 +458,64 @@ replayed through the belief model on `filter.workers` threads: every call gets t
 prompt is rebuilt by the belief model itself. The replay is checked against the saved file (the same calls, the same belief after every step, the
 same s_T); an episode that differs gives no sample. The replayed steps are labelled with the evidence uptake's labels
 (`evaluation.uq.belief_model.step_labels`, the metric of the `belief update` group) against the dataset's qrels at the
-run's `min_relevance_score`; the rules below keep the good calls.
+run's `min_relevance_score`; the rules below keep the good calls, each with its `bucket` (the situation it shows).
 
 | Task | Sample |
 |---|---|
-| update | each good update call (the final update too) up to the first bad one, and the teacher's reply |
-| score | the final score call when its WEP agrees with y on a chain without a bad update, and the teacher's reply |
+| update | each good update call (the final update too) up to the first behavior failure, and the teacher's reply |
+| score | the final score call when its WEP fits y and the support of the final belief (whether or not the chain was cut), and the teacher's reply |
 | init | each query of the split's episodes (once, whatever its agents): the init prompt on the question (as at inference) and the query's gold beliefs (the beliefs every chain starts from), in the layout of the prompt's example; at most the prompt's cap of beliefs (`init_over_cap`) |
 
-**Rules** (`filtering/rules.py`), the same on the train and val sets (rule 5 on the train set only):
+**Rules** (`filtering/rules.py`), the same on the train and val sets, balance included (so the validation loss measures
+the mix trained on):
 
 1. **Clean call.** A call is a sample when its reply passed the format gate (update: parsed, no issue of
    `GATE_ISSUES`; score: parsed) and an update reply has no issue of `UNCLEAN_REPLY` (`core/issues.py`: an issue code
-   corrected, or a flaw a training sample should not contain). The saved file keeps only a call's last reply, so a
-   call whose reply came from a parse retry (answered to the retry prompt) gives no sample (`retried`); its belief is
-   kept (no cut).
+   corrected, or a flaw a training sample should not contain). An unclean reply is no sample but **no cut**: the belief
+   carried on is the one the code fixed. The saved file keeps only a call's last reply, so a call whose reply came from
+   a parse retry (answered to the retry prompt) gives no sample (`retried`), and no cut either.
 2. **Good update.** A search iteration's update call is good when:
 
-   | Step | Good when | Drop reason |
+   | Step | Good when (bucket) | Drop reason |
    |---|---|---|
-   | evidence (a new gold document) | s_t rises, or s_{t-1} is already the top | `evidence_no_rise` |
-   | no-evidence (new documents, none gold) | s_t does not rise | `false_uptake` |
-   | no new document | s_t stays as it was | `no_new_doc_change` |
+   | evidence (a new gold document) | s_t rises (`evidence_rise`), or s_{t-1} is already the top and s_t stays there (`evidence_at_top`) | `evidence_no_rise` |
+   | no-evidence (new documents, none gold) | s_t does not rise (`noevidence_flat`, `noevidence_fall`) | `false_uptake` |
+   | no new document | s_t stays as it was (`nonewdoc_flat`) | `no_new_doc_change` |
 
-   The final update (on the answer turn's reasoning, no document) has rule 1 only.
-3. **Cut at the first bad update.** The first update call that fails rule 1 (format gate, unclean) or rule 2 is no
-   sample, nor is any update call after it (`after_cut`): every update sample's prompt holds a belief made by good
-   updates only, from the gold beliefs on.
-4. **Good score (rule A).** The band of the teacher's final WEP agrees with y, and the chain has no cut (`chain_cut`,
-   so b_T is a good belief):
+   The final update (on the answer turn's reasoning, no document) has rule 1 only (`final_update`).
+3. **Cut at the first behavior failure.** The first update call whose reply failed the format gate (the belief missed
+   that step) or failed rule 2 is no sample, nor is any update call after it (`after_cut`).
+4. **Good score.** `supported`: the final belief cites a gold document (last belief recall > 0, the `g_last` of the
+   belief score evaluation). The band of the teacher's final WEP must fit; the score call is judged by this rule
+   alone, whether or not the chain was cut (it reads b_T and the answer, and the student meets imperfect beliefs at
+   inference too; requiring an uncut chain left almost no score on a wrong answer, as those chains are nearly always cut):
 
-   | Band | WEPs | Kept with | Drop reason |
+   | Band | WEPs | Case | Drop reason |
    |---|---|---|---|
-   | low | almost no chance, unknown, unlikely | a wrong answer | `low_correct` |
-   | mid | possible | either | |
-   | high | probable, almost certain, certain | a correct answer | `high_wrong` |
+   | low | almost no chance, unknown, unlikely | not with a correct, supported answer (S1) | `low_correct` |
+   | mid | possible | fits every case | |
+   | high | probable, almost certain, certain | not with a wrong answer (S2), nor a correct one the belief does not support (S3) | `high_wrong`, `high_unsupported` |
 
-5. **Balance** (train set, per dataset, both agents pooled): the larger y side of the score samples is cut at random
-   to the size of the smaller one (`score_balanced_out`, `shared.seed`); a dataset with one side empty keeps no score
-   sample (a warning). The update samples do not depend on it.
+   Bucket `score_{correct|wrong}_{high|mid|low}`.
+5. **Neutral 50/50.** The neutral update samples (`noevidence_flat`, `nonewdoc_flat`) are cut at random to the number
+   of the other update samples (`final_update`, one per episode, kept whole and out of the count), half from each
+   neutral bucket (one short of its half: the other fills the rest), drawn one query at a time so no long trajectory
+   fills a bucket. No threshold: the size follows from the data.
+6. **Balance.** The larger y side of the score samples is cut at random to the size of the smaller one (one side
+   empty: no score sample, a warning). Rules 5 and 6 are pooled over every dataset of the call (`shared.seed`).
 
-`stats.json` counts every rule per set, in total and per dataset (`sft.{train,val}.total`, `.by_dataset`): episodes by
-outcome, `{task}_samples`, `{task}_{drop reason}`, `unclean_{code}`, `score_samples_y1` / `_y0`, and
-`update_after_cut_would_pass` / `score_chain_cut_would_pass` (the calls the cut leaves out that the other rules alone
-would keep: what the cut costs); set
-`sft.task_repeat` from them.
+`stats.json` counts every rule per split, in total and per dataset (`splits.{sft,val}.sft.total`, `.by_dataset`): episodes by
+outcome, `{bucket}_good` (before the balance), `{bucket}_balanced_out`, `{task}_samples` and
+`{bucket}_samples` (kept), `{task}_{drop reason}`, `unclean_{code}`, and `update_after_cut_would_pass` (the update
+calls the cut leaves out that the other rules alone would keep: what the cut costs); set `sft.task_repeat` from them.
 
 **RL episodes** (`filtering/run.py`): the episodes of the `rl` split (train set) and the `val` split (validation set).
 On the train set an episode with more search iterations with a document than `filter.rl_max_chain_steps` is left out
-(not cut: the final score always reads a complete belief), then per dataset the larger y side is cut at random to
-the size of the smaller one (the rl split has no teacher, so no band); a dataset with one side empty is left out, with
-a warning. This selection runs before the gold beliefs are made, so only the episodes kept get them; one whose gold
-beliefs fail is left out afterwards and not replaced. The val sets are not balanced.
+(not cut: the final score always reads a complete belief), then the larger y side, pooled over every dataset, is cut at
+random to the size of the smaller one (one side empty: no episode, a warning). This selection runs before the gold
+beliefs are made, so only the episodes kept get them; one whose gold beliefs fail is left out afterwards and not
+replaced. The val set is not balanced. No teacher rule selects an episode (yet): the teacher's labels are kept on its
+row, so a later rule needs no new run (stage teacher on the `rl` split is optional).
 
 ## Stage sft: SFT
 
@@ -522,7 +537,7 @@ merged into `{student}/sft/final`.
 Each iteration draws `episodes_per_batch` episodes (a new shuffled order every epoch) and runs `group_size` chains per
 episode (the GRPO group), all on the same fixed trajectory, at temperature 0.7. All chains run at once, each in its own
 thread; their pending calls are generated together, one vLLM batch per round. Each chain's final-score call gets
-`scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}_{backend}/rl_episodes.jsonl`).
+`scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}_{backend}/rl_episodes/{rl,val}.jsonl`).
 
 **Reward** (`shared/reward.py`). Per final-score reply $j$, with $p_j$ the probability of its WEP and $y$ the correctness of
 the agent's answer:

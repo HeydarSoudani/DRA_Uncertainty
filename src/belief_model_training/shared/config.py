@@ -105,7 +105,8 @@ class UQStageConfig:
 class FilterConfig:
     """Stage filter: what the training stages train on, the SFT samples
     (sft, val: the teacher's good calls and the gold init of every query)
-    and the RL episodes (rl, val).  The rules are ``filtering.rules``."""
+    and the RL episodes (rl, val; with the teacher's labels), from the
+    --dataset / --subset of the call.  The rules are ``filtering.rules``."""
     # RL episodes with more search iterations (with a document) than this
     # are left out (null = none): set from the generate stage statistics.
     rl_max_chain_steps: Optional[int] = None
@@ -310,13 +311,13 @@ class RunPaths:
             raise ValueError("RunPaths without a teacher has no filter files")
         return self.root / "filter" / self.teacher
 
-    @property
-    def sft_samples(self) -> Path:
-        return self.filter_dir / "sft_samples.jsonl"
+    def sft_samples(self, split: str) -> Path:
+        """The SFT samples of *split* (sft: the train set, val)."""
+        return self.filter_dir / "sft_samples" / f"{split}.jsonl"
 
-    @property
-    def rl_episodes(self) -> Path:
-        return self.filter_dir / "rl_episodes.jsonl"
+    def rl_episodes(self, split: str) -> Path:
+        """The RL episodes of *split* (rl: the train set, val)."""
+        return self.filter_dir / "rl_episodes" / f"{split}.jsonl"
 
     @property
     def filter_stats(self) -> Path:

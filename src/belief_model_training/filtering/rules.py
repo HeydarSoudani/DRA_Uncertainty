@@ -3,55 +3,80 @@
 The SFT samples keep only the teacher's good calls, judged with the belief
 model's component metrics (``evaluation.uq.belief_model``), so the student
 learns the teacher's good behavior only.  The same rules hold on the train
-(sft split) and the val sets; only the train set's score samples are
-balanced by y (rule 5).
+(sft split) and the val sets, balance included (rule 6), so the
+validation loss measures the mix that is trained on.  Every sample carries
+a ``bucket``: the situation it shows (rules 2, 4).
 
 1. **Clean call.**  A call is a sample when its reply passed the format
    gate (``reward.step_passes``, ``reward.score_probability``) and, for an
    update call, has no issue of ``UNCLEAN_REPLY`` (an issue code fixed,
-   or would have to fix, in the reply: ``core/issues.py``).  A reply that
-   came from a parse retry was answered to the retry prompt, so it is no
-   sample (``retried``), but its belief is kept (no cut).
+   or would have to fix, in the reply: ``core/issues.py``).  An unclean
+   reply is no sample, but the belief carried on is the one the code fixed,
+   so it does not cut the chain (rule 3).  A reply that came from a parse
+   retry was answered to the retry prompt, so it is no sample
+   (``retried``), and does not cut either.
 2. **Good update** (the labels of the evidence uptake,
    ``evaluation.uq.belief_model.step_labels``, against the gold documents
    of the qrels at the run's ``min_relevance_score``): a search
-   iteration's update call is good when
+   iteration's update call is good, with its bucket, when
 
-   * on an evidence step (a new gold document): s_t rises, or s_{t-1} is
-     already the top;
-   * on a no-evidence step (new documents, none gold): s_t does not rise;
-   * on a step without a new document: s_t stays as it was.
+   * on an evidence step (a new gold document): s_t rises
+     (``evidence_rise``), or s_{t-1} is already the top and s_t stays
+     there (``evidence_at_top``);
+   * on a no-evidence step (new documents, none gold): s_t does not rise
+     (``noevidence_flat``, ``noevidence_fall``);
+   * on a step without a new document: s_t stays as it was
+     (``nonewdoc_flat``).
 
    The final update (on the answer turn's reasoning, no document) has no
-   such check: rule 1 only.
-3. **Cut at the first bad update.**  The update calls are walked in order;
-   the first one that fails rule 1 (format gate or unclean) or rule 2 is
-   no sample, nor is any update call after it (``after_cut``), so every
-   update sample's prompt holds a belief made by good updates only,
-   from the gold beliefs on.
-4. **Good score (rule A).**  The final score call is a sample when the
-   band of its WEP (``BANDS``) agrees with y: high with a correct answer,
-   low with a wrong one; mid (possible) with either.  It also needs the
-   whole chain good (no cut, final update clean: ``chain_cut``), so its
-   b_T is a good belief.
-5. **Balance (train set, score samples).**  Per dataset (both agents
-   pooled), the larger y side of the score samples is cut at random to
-   the size of the smaller one (``shared.seed``); a dataset with one side
-   empty keeps none (a warning).  The update samples of an episode do not
-   depend on it.
+   such check: rule 1 only (``final_update``).
+3. **Cut at the first behavior failure.**  The update calls are walked in
+   order; the first one whose reply failed the format gate (the belief
+   missed that step) or failed rule 2 is no sample, nor is any update call
+   after it (``after_cut``), so every update sample's prompt holds a belief
+   made by good updates (unclean ones fixed by the code), from the gold
+   beliefs on.
+4. **Good score.**  ``supported``: the final belief cites a gold document
+   (last belief recall > 0, ``evaluation.uq.belief_model.score``).  The
+   final score call is a sample when its WEP band (``BANDS``) fits:
+
+   * S1: a correct, supported answer is not low;
+   * S2: a wrong answer is not high;
+   * S3: a correct answer the belief does not support is not high.
+
+   Mid (possible) fits every case.  The score call is judged by S1 to S3
+   alone, whether or not the chain was cut (rule 3 is for the update
+   calls): it reads b_T and the answer, and the student meets imperfect
+   beliefs at inference too; requiring an uncut chain left almost no
+   score on a wrong answer (those chains are nearly always cut).  Bucket
+   ``score_{correct|wrong}_{high|mid|low}``.
+5. **Neutral 50/50** (``cap_neutral``).  The neutral update samples
+   (``NEUTRAL``) are cut at random to the number of the other update
+   samples (``final_update`` left out of both sides: it is kept whole),
+   half from each neutral bucket (one short of its half: the other fills
+   the rest), drawn one query at a time so no long trajectory fills a
+   bucket.
+6. **Balance**, pooled over every dataset: the score samples' larger y
+   side is cut at random to the size of the smaller one (``balance_y``;
+   one side empty: none kept, a warning), and rule 5.
 
 Init samples: one per query (``samples.init_samples``): the init prompt
 (the question only) and the query's gold beliefs as the reply.
 
-The RL train set (the rl split; no teacher, so no band): an episode with
-more search iterations with a document than ``filter.rl_max_chain_steps``
-is left out, then per dataset the larger y side is cut at random to the
-size of the smaller one (a dataset with one side empty is left out, with a
-warning).  The RL val set is not balanced.
+The RL train set (the rl split): an episode with more search iterations
+with a document than ``filter.rl_max_chain_steps`` is left out, then the
+larger y side, pooled over every dataset, is cut at random to the size of
+the smaller one (one side empty: none kept, a warning).  The episodes left
+without gold beliefs are then left out and the y balance is made again on
+the rest (the larger side cut to the smaller one; no refill).  The RL val
+set is not balanced.  No teacher rule selects an RL episode; the teacher's labels
+of the episode (rules 1 to 4) are kept on its row.
+
+Random picks use ``shared.seed``.
 """
 
 import random
-from typing import Any, Dict, List, Optional, Sequence, TypeVar
+from typing import Any, Callable, Dict, Hashable, List, Optional, Sequence, TypeVar
 
 T = TypeVar("T")
 
@@ -63,6 +88,15 @@ BANDS = {
     MID: ("possible",),                                  # 0.50
     HIGH: ("probable", "almost certain", "certain"),     # 0.70 to 0.97
 }
+
+#: The buckets of the update samples (rule 2).
+EVIDENCE_RISE, EVIDENCE_AT_TOP = "evidence_rise", "evidence_at_top"
+NOEVIDENCE_FLAT, NOEVIDENCE_FALL = "noevidence_flat", "noevidence_fall"
+NONEWDOC_FLAT, FINAL_UPDATE = "nonewdoc_flat", "final_update"
+#: The neutral buckets (rule 5): nothing to take up, nothing changes.
+NEUTRAL = (NOEVIDENCE_FLAT, NONEWDOC_FLAT)
+#: The bucket of the init samples.
+INIT_BUCKET = "init"
 
 
 def _check_bands() -> None:
@@ -105,7 +139,7 @@ def update_drop_reason(label: Any) -> Optional[str]:
         return None
     if label.change is None:
         return "no_certainty"
-    if label.kind == EVIDENCE and label.change != ROSE and not label.at_top:
+    if label.kind == EVIDENCE and not (label.change == ROSE or (label.at_top and label.change == FLAT)):
         return "evidence_no_rise"
     if label.kind == NO_EVIDENCE and label.change == ROSE:
         return "false_uptake"
@@ -114,16 +148,39 @@ def update_drop_reason(label: Any) -> Optional[str]:
     return None
 
 
-def score_drop_reason(wep: Optional[str], y: bool) -> Optional[str]:
-    """Why a final score fails rule 4's band check (None: good)."""
+def update_bucket(label: Any) -> str:
+    """The bucket of a good update call (rule 2), from its step's label."""
+    from evaluation.uq.belief_model.update import EVIDENCE, FELL, FINAL, NO_EVIDENCE, ROSE
+
+    if label.kind == FINAL:
+        return FINAL_UPDATE
+    if label.kind == EVIDENCE:
+        return EVIDENCE_RISE if label.change == ROSE else EVIDENCE_AT_TOP
+    if label.kind == NO_EVIDENCE:
+        return NOEVIDENCE_FALL if label.change == FELL else NOEVIDENCE_FLAT
+    return NONEWDOC_FLAT
+
+
+def score_drop_reason(wep: Optional[str], y: bool, supported: Optional[bool]) -> Optional[str]:
+    """Why a final score fails rule 4's band check (None: good);
+    *supported*: the final belief cites a gold document (None: unknown)."""
     band = band_of(wep)
     if band is None:
         return "no_band"
     if band == HIGH and not y:
-        return "high_wrong"
-    if band == LOW and y:
-        return "low_correct"
+        return "high_wrong"                     # S2
+    if y and supported is None and band != MID:
+        return "no_support_known"
+    if band == LOW and y and supported:
+        return "low_correct"                    # S1
+    if band == HIGH and y and not supported:
+        return "high_unsupported"               # S3
     return None
+
+
+def score_bucket(wep: Optional[str], y: bool) -> str:
+    """The bucket of a score sample (rule 4)."""
+    return f"score_{'correct' if y else 'wrong'}_{band_of(wep)}"
 
 
 def shuffled(items: Sequence[T], seed: str) -> List[T]:
@@ -138,11 +195,53 @@ def _pick(items: Sequence[T], n: int, seed: str) -> List[T]:
 
 def balance_y(items: List[T], y_of, seed: str) -> List[T]:
     """The larger y side of *items* cut at random to the smaller's size
-    (rule 5 and the RL rule)."""
+    (rule 6 and the RL rule)."""
     correct = [e for e in items if y_of(e)]
     wrong = [e for e in items if not y_of(e)]
     n = min(len(correct), len(wrong))
     return _pick(correct, n, f"{seed}/1") + _pick(wrong, n, f"{seed}/0")
+
+
+def spread_pick(items: Sequence[T], n: int, group_of: Callable[[T], Hashable], seed: str) -> List[T]:
+    """*n* of *items* at random, one group (query) at a time: the groups in
+    a random order, each giving its next item in turn, so no group gives
+    a second before every group gave one."""
+    if n >= len(items):
+        return list(items)
+    groups: Dict[Hashable, List[T]] = {}
+    for item in shuffled(items, f"{seed}/items"):
+        groups.setdefault(group_of(item), []).append(item)
+    order = shuffled(sorted(groups, key=str), f"{seed}/groups")
+    out: List[T] = []
+    depth = 0
+    while len(out) < n:
+        for g in order:
+            if depth < len(groups[g]):
+                out.append(groups[g][depth])
+                if len(out) == n:
+                    break
+        depth += 1
+    return out
+
+
+def cap_neutral(samples: List[Dict[str, Any]], seed: str) -> List[Dict[str, Any]]:
+    """Rule 5 on *samples* (one set, every task): the neutral update
+    samples cut to the number of the other update samples (``final_update``
+    out of both sides), half per neutral bucket (a short bucket's rest to
+    the other), one query at a time; the rest kept as they are."""
+    neutral = {b: [s for s in samples if s.get("bucket") == b] for b in NEUTRAL}
+    others = [s for s in samples if s.get("bucket") not in NEUTRAL]
+    target = sum(1 for s in others if s.get("task") == "update" and s.get("bucket") != FINAL_UPDATE)
+    a, b = NEUTRAL
+    n = {b: min(len(neutral[b]), target // 2)}
+    n[a] = min(len(neutral[a]), target - n[b])     # b short of its half: a takes the rest
+    n[b] = min(len(neutral[b]), target - n[a])     # a short of its half: b takes the rest
+
+    def query(s: Dict[str, Any]) -> str:
+        return f"{s['dataset']}/{s['agent_model']}/{s['qid']}"
+
+    kept = [s for bucket in NEUTRAL for s in spread_pick(neutral[bucket], n[bucket], query, f"{seed}/{bucket}")]
+    return others + kept
 
 
 def episode_drop_reason(episode, max_chain_steps: Optional[int]) -> Optional[str]:

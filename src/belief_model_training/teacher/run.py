@@ -3,18 +3,20 @@
 Per agent (``shared.agent_models``, or the one given),
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
 --uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
-``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft`` or ``val``
+``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft``, ``rl`` or ``val``
 split (several: one after the other, in the given order, all checked before any runs): the teacher belief model over the saved trajectories (the uq run
 ``belief_model/{teacher}_gold``, ``uq/belief_model/{teacher}_gold/`` of the run;
 *teacher*: its label ``{name}_{backend}``, ``TrainingConfig.teacher``), the
-SFT samples of stage filter, and its evaluation (s_T against y) in the
+SFT samples of stage filter (sft, val) and the teacher's labels of the RL
+episodes (rl, val), and its evaluation (s_T against y) in the
 run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}_gold``), next
 to the agent's verbalized confidence (``uq/verbalized_confidence/``, uq_method
 ``verbalized_confidence``; no LLM call), the baseline it is compared with
 (``shared.inference.BASELINE_UQ_METHODS``).  The
 uq stage is pinned to the gold beliefs
 (``--belief-source gold``), the beliefs every chain of training starts
-from (``chain.gold_belief_source``).  The ``rl`` split needs no teacher.
+from (``chain.gold_belief_source``).  On the ``rl`` split the teacher is
+optional: stage filter keeps its labels on the RL rows, null without it.
 The stage resumes (the queries already done are skipped) and runs only
 over finished trajectories of the queries with facts (``runs.gold_annotated``,
 passed as ``--query-ids-file``: a query without them would run on silver
@@ -27,8 +29,8 @@ with the teacher's texts, as trqa_test's at inference; the TRQA datasets:
 their members; infoseek_hard, frames, webshaper, openresearcher: their facts) are read
 from the dataset's gold bank, or made and added to it.  So ``limit``
 queries make at most ``limit`` belief lists; they are also the targets
-of the init samples.  The gold beliefs of the rl split (no teacher run)
-are made by stage filter, for what it selects
+of the init samples.  The gold beliefs of the rl and val episodes no
+teacher run reached are made by stage filter, for what it selects
 (``runs.bank_teacher_beliefs``).
 """
 
@@ -39,8 +41,9 @@ from ..shared.inference import BASELINE_UQ_METHODS, belief_uq_dir, check_belief_
 from ..shared.runs import dataset_built, find_run, gold_annotated, not_built_message
 
 #: The splits whose trajectories get the teacher's beliefs (the SFT
-#: sample sets: ``filtering.samples.SETS``).
-TEACHER_SPLITS = ("sft", "val")
+#: sample sets, ``filtering.samples.SETS``, and the RL episode sets,
+#: ``filtering.run.RL_SETS``).
+TEACHER_SPLITS = ("sft", "rl", "val")
 
 
 def run_teacher(cfg: TrainingConfig, dataset: str, splits: List[str], agent_models: List[str],
@@ -51,8 +54,7 @@ def run_teacher(cfg: TrainingConfig, dataset: str, splits: List[str], agent_mode
         raise SystemExit(f"--dataset {dataset}: stage teacher runs on a training dataset ({sorted(BUILT_DATASETS)})")
     for split in splits:
         if split not in TEACHER_SPLITS:
-            raise SystemExit(f"--subset {split}: the teacher runs on {list(TEACHER_SPLITS)} only "
-                             "(the rl split needs the trajectories only)")
+            raise SystemExit(f"--subset {split}: the teacher runs on {list(TEACHER_SPLITS)} only")
     if not dataset_built(dataset):
         print(f"[stage teacher] WARNING {not_built_message(dataset)}")
         return

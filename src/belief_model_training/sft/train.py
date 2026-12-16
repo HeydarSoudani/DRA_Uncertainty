@@ -1,8 +1,9 @@
 """Stage sft: SFT of the student on the teacher's replies (Agent-BRACE's belief
 SFT: completion-only loss, LoRA, then merged into full weights).
 
-The samples are stage filter's (``filter/{teacher}/sft_samples.jsonl`` of
-the teacher ``shared.belief_teacher``, its stats in
+The samples are stage filter's (``filter/{teacher}/sft_samples/sft.jsonl``,
+the train set, and ``sft_samples/val.jsonl``, the val set, when filtered;
+of the teacher ``shared.belief_teacher``, its stats in
 ``filter/{teacher}/stats.json``).  The input is the chat-template prompt
 the inference belief model sends, then the reply and the end-of-turn token; the loss is on the reply
 and end-of-turn token only, averaged over the reply tokens of the batch
@@ -139,7 +140,7 @@ def run_sft(cfg: TrainingConfig) -> None:
     weights = student_weights(sh.belief_student)
     state = PartialState()
     checkpoints = paths.sft_dir / "checkpoints"
-    filter_stats = read_filter_stats(cfg, paths, "[stage sft]")
+    filter_stats = read_filter_stats(cfg, paths, "[stage sft]", ("sft",))
     with state.main_process_first():
         if state.is_main_process:
             paths.sft_dir.mkdir(parents=True, exist_ok=True)
@@ -147,7 +148,8 @@ def run_sft(cfg: TrainingConfig) -> None:
             shutil.rmtree(checkpoints, ignore_errors=True)
             (paths.sft_dir / "config.json").write_text(
                 json.dumps({"config": cfg.to_dict(), "filter": filter_stats}, indent=2, default=str) + "\n")
-    rows = read_jsonl(paths.sft_samples)
+    rows = [r for split in ("sft", "val") if paths.sft_samples(split).exists()
+            for r in read_jsonl(paths.sft_samples(split))]
     processor = load_processor(weights)
     tokenizer = getattr(processor, "tokenizer", processor)
     if tokenizer.pad_token_id is None:
@@ -162,7 +164,7 @@ def run_sft(cfg: TrainingConfig) -> None:
                                          max_len)
     train = [x for task in SFT_TASKS for x in train_by_task[task][0] * sc.task_repeat.get(task, 1)]
     if not train:
-        raise SystemExit(f"[stage sft] no train sample in {paths.sft_samples}: run the stages generate and teacher "
+        raise SystemExit(f"[stage sft] no train sample in {paths.sft_samples('sft')}: run the stages generate and teacher "
                          "on the sft and val splits, then filter")
     eval_sets = {task: val_by_task[task][0] for task in SFT_TASKS if val_by_task[task][0]} or None
 
@@ -181,7 +183,7 @@ def run_sft(cfg: TrainingConfig) -> None:
         print("\n".join([
             "[stage sft] SFT",
             f"  student        {sh.belief_student} ({weights})",
-            f"  samples        {paths.sft_samples} (teacher {filter_stats.get('belief_teacher')})",
+            f"  samples        {paths.sft_samples('sft').parent} (teacher {filter_stats.get('belief_teacher')})",
             f"  LoRA           r {sc.lora_r}, alpha {sc.lora_alpha}, dropout {sc.lora_dropout}; "
             f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
             *[f"  train {task:<7}{describe(*train_by_task[task], max_len)}"

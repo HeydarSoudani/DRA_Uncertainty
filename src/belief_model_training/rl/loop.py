@@ -1,7 +1,7 @@
 """Stage rl: RL of the student belief model (GRPO-style over belief chains,
 the PPO update of Agent-BRACE's BeliefStateLMTrainer; the agent is frozen).
 
-The episodes are stage filter's (``filter/{teacher}/rl_episodes.jsonl``): the train
+The episodes are stage filter's (``filter/{teacher}/rl_episodes/{rl,val}.jsonl``): the train
 set from the ``rl`` split, the validation set from the ``val`` split
 (every training dataset and agent).  Each iteration, on one GPU
 shared by the vLLM engine and the trainer:
@@ -213,7 +213,7 @@ def run_rl(cfg: TrainingConfig) -> None:
     if not init.exists():
         raise SystemExit(f"[stage rl] start model {init} not found: run --stage sft first, or pass --init-model")
 
-    filter_stats = read_filter_stats(cfg, paths, "[stage rl]")
+    filter_stats = read_filter_stats(cfg, paths, "[stage rl]", ("rl",))
     episodes = load_selected_episodes(cfg, paths, "train", tag="[stage rl] rl")
     val = load_selected_episodes(cfg, paths, "val", tag="[stage rl] val")
     if not episodes:

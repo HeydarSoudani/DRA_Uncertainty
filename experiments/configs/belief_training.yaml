@@ -122,24 +122,30 @@ uq_stage:
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
   eval_backend: vllm                  # vllm | api: where stage evaluate runs the evaluated belief model (dra_inference's hidden uq_backend; a trained model: vllm only); --eval-backend overrides
 
-# ── Stage filter: what is trained on (filter/{teacher}/sft_samples.jsonl, rl_episodes.jsonl) ─
+# ── Stage filter: what is trained on (filter/{teacher}/sft_samples/{sft,val}.jsonl, rl_episodes/{rl,val}.jsonl) ─
+# Input: --dataset (a comma list, pooled: every balance is over all of them; default shared.training_datasets)
+# and --subset (sft, rl, val; default all; one file per split, the other splits' files kept).
 # First it banks the teacher's gold beliefs no uq run made (LLM calls, banked ones read): those of
 # the rl / val episodes.  The SFT samples are the teacher's good calls only (the student learns its
-# good behavior), judged with the belief model's component metrics (src/belief_model_training/filtering/rules.py):
+# good behavior), judged with the belief model's component metrics (src/belief_model_training/filtering/rules.py);
+# each sample has a bucket (the situation it shows):
 #   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue
-#      (a reply from a parse retry is no sample, its belief is kept);
-#   2. good update (evidence uptake labels against the qrels): an evidence step raises s_t (or it is
-#      already at the top), a no-evidence step does not raise it, a step without a new document leaves
-#      it as it was; the final update: rule 1 only;
-#   3. cut at the first bad update (rules 1, 2): no update sample after it, so every update prompt
-#      holds a belief made by good updates only, from the gold beliefs on;
-#   4. good score (rule A): the band of the teacher's final WEP agrees with y (high: correct, low:
-#      wrong, mid: either), on a chain without a cut;
-#   5. SFT train set, per dataset: the score samples balanced by y (the larger side cut at random).
+#      (an unclean or retried reply is no sample, but no cut: the belief carried on is the fixed one);
+#   2. good update (evidence uptake labels against the qrels): an evidence step raises s_t (evidence_rise)
+#      or it is already at the top and stays there (evidence_at_top), a no-evidence step does not raise it
+#      (noevidence_flat, noevidence_fall), a step without a new document leaves it as it was
+#      (nonewdoc_flat); the final update: rule 1 only (final_update);
+#   3. cut at the first behavior failure (failed format gate or rule 2): no update sample after it;
+#   4. good score: supported = the final belief cites a gold document; S1 correct + supported: not low,
+#      S2 wrong: not high, S3 correct + unsupported: not high (mid fits all); judged alone, cut chain or not;
+#   5. neutral 50/50: noevidence_flat + nonewdoc_flat cut to the number of the other update samples
+#      (final_update kept whole, out of the count), half per bucket, one query at a time;
+#   6. score samples balanced by y; rules 5 and 6 pooled over every dataset, on train and val alike.
 #   Init: one sample per query of the sft / val episodes: the question -> its gold beliefs.
-#   RL train set: rl_max_chain_steps, then per dataset the larger y side cut to the smaller's size
-#      (a dataset with one side empty is left out, with a warning).
-#   Random picks use shared.seed.  stats.json counts each rule per set, in total and per dataset.
+#   RL train set: rl_max_chain_steps, then the larger y side (pooled) cut to the smaller's size (again after
+#      the episodes without gold beliefs are left out); RL val
+#      not balanced.  Each RL row keeps the teacher's labels of the episode (null without a teacher run).
+#   Random picks use shared.seed.  stats.json counts each rule per split, in total and per dataset.
 filter:
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
   workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs (rl / val)
