@@ -10,8 +10,8 @@ their keys (``load_config`` overrides: --belief-teacher, --belief-student,
 --init-model, --beliefs).
 
 Hyperparameters follow Agent-BRACE (arXiv 2605.11436): SFT LoRA r 64 /
-alpha 128, batch 32, 5 epochs, lr 2e-5 (swept with 1e-4, the usual LoRA rate); RL lr 1e-5, PPO clip 0.2, dual-clip 3.0,
-no critic, group-normalized advantage, temperature 0.7.
+alpha 128, batch 32, 5 epochs, lr 2e-5 (swept with 1e-4, the usual LoRA rate); RL PPO clip 0.2, dual-clip 3.0,
+no critic, group-normalized advantage, temperature 0.7 (RL lr: a LoRA's, see ``RLConfig``).
 """
 
 import dataclasses
@@ -43,6 +43,8 @@ RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
 SFT_SELECTED_FILE = "selected.json"
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
+#: How a PPO mini-batch's token losses are aggregated (veRL's ``loss_agg_mode``).
+LOSS_AGG_MODES = ("token-mean", "seq-mean-token-sum", "seq-mean-token-mean")
 assert set(RL_RUNS.values()) == set(TRAINED_RUN_NAMES)
 
 
@@ -52,7 +54,8 @@ class SharedConfig:
     # their sft / rl / val splits feed the stages generate to rl).  Their episodes are pooled: one model
     # for every shape.
     training_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper", "openresearcher"])
-    # Frozen agents whose trajectories are the episodes (stage generate runs them).
+    # The agents an empty --agent-model means (stages generate, teacher, filter,
+    # evaluate); the agents trained on are the ones stage filter took.
     agent_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
     retriever: str = "qwen3_emb_4b"
     # Where the agents run (dra_inference --agent-backend: vllm | api); names
@@ -161,43 +164,59 @@ class SFTConfig:
 
 @dataclass
 class RLConfig:
-    """Stage rl: GRPO over belief chains, reward = Brier of the final score."""
+    """Stage rl: GRPO over belief chains, reward = Brier of the final score;
+    a LoRA on the start model, on every GPU of the job (``rl.loop``)."""
     # Starting beliefs: gold (run ``rl``) or own (the student's init call,
     # run ``rl_own_init``) (--beliefs).
     beliefs: str = GOLD_INIT
     # Start checkpoint; null = the selected SFT sweep run (``--stage sft --select``) (--init-model).
     init_model: Optional[str] = None
     num_iterations: int = 200
-    # Episodes per iteration, chains per episode (the GRPO group), and
-    # final-score replies per chain (each scored; their mean is the chain's reward).
+    # Episodes per iteration (over all GPUs), chains per episode (the GRPO
+    # group), and final-score replies per chain (each scored; their mean is the chain's reward).
     episodes_per_batch: int = 8
     group_size: int = 8
     scorer_samples: int = 4
     temperature: float = 0.7
     # Rollouts per iteration to replace groups whose chains all have the same reward.
     refill_rounds: int = 2
-    learning_rate: float = 1e-5
+    # A fresh LoRA on the start model (its target modules: sft.lora_target_modules), no dropout
+    # (the PPO ratio compares the same network); the usual LoRA rate, about 10x a full fine-tune's
+    # (Agent-BRACE, full: 1e-5).
+    lora_r: int = 64
+    lora_alpha: int = 128
+    learning_rate: float = 1e-4
     ppo_epochs: int = 1
-    # Chains per optimizer step (all the calls of a chain in one mini-batch).
-    ppo_mini_batch_chains: int = 4
+    # Chains per optimizer step, over all GPUs (all the calls of a chain in one mini-batch).
+    ppo_mini_batch_chains: int = 16
     clip_ratio_low: float = 0.2
     clip_ratio_high: float = 0.2
     clip_ratio_c: float = 3.0
+    # token-mean | seq-mean-token-sum | seq-mean-token-mean, over a mini-batch of every GPU.
     loss_agg_mode: str = "token-mean"
     grad_clip: float = 1.0
+    # KL to the start model (the LoRA switched off: no second model).
     use_kl_loss: bool = False
     kl_loss_coef: float = 0.001
     kl_loss_type: str = "low_var_kl"
-    # Validation (greedy chains on the val episodes; selects final/ by s_T
-    # AUROC) before training and every val_every iterations.
+    # log pi_old: false = recomputed by the trainer before the update (veRL's default); true =
+    # vLLM's sampling log-probs (one forward pass less; the gap is logged as rollout_logprob_gap).
+    use_rollout_log_probs: bool = False
+    # Tokens of one forward pass (rows x the longest, padded); null = shared.max_seq_len.
+    max_tokens_per_micro_batch: Optional[int] = 16384
+    gradient_checkpointing: bool = True
+    # Validation (greedy chains on the val episodes; selects the merged model
+    # by s_T AUROC) before training and every val_every iterations, on at most
+    # val_max_episodes episodes (a seeded pick; null = all).
     val_every: int = 10
-    val_max_episodes: Optional[int] = None
-    vllm_gpu_memory_utilization: float = 0.55
-    vllm_max_num_seqs: int = 128
-    save_every: int = 20
-    save_total_limit: int = 3
-    # The updated weights pass from the trainer to vLLM through this directory.
-    sync_dir: str = "/dev/shm/belief_training_sync"
+    val_max_episodes: Optional[int] = 120
+    # The vLLM engine on each GPU, next to the trainer (no sleep: a fixed share of the memory).
+    vllm_gpu_memory_utilization: float = 0.45
+    vllm_max_num_seqs: int = 256
+    vllm_enable_prefix_caching: bool = True
+    # Resume checkpoint (adapter, optimizer, sampler, best validation) and a
+    # copy of the adapter (adapters/step_{n}) every save_every iterations.
+    save_every: int = 10
 
 
 SECTIONS = {
@@ -311,6 +330,17 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
         raise ValueError("filter.workers must be >= 1")
     if cfg.rl.group_size < 2 or cfg.rl.scorer_samples < 1:
         raise ValueError("rl.group_size must be >= 2 and rl.scorer_samples >= 1")
+    rc = cfg.rl
+    if rc.loss_agg_mode not in LOSS_AGG_MODES:
+        raise ValueError(f"rl.loss_agg_mode: expected one of {list(LOSS_AGG_MODES)}, got {rc.loss_agg_mode!r}")
+    if min(rc.num_iterations, rc.episodes_per_batch, rc.ppo_epochs, rc.ppo_mini_batch_chains, rc.lora_r,
+           rc.val_every, rc.save_every) < 1:
+        raise ValueError("rl.num_iterations, episodes_per_batch, ppo_epochs, ppo_mini_batch_chains, lora_r, "
+                         "val_every and save_every must be >= 1")
+    if rc.max_tokens_per_micro_batch is not None and rc.max_tokens_per_micro_batch < 1:
+        raise ValueError("rl.max_tokens_per_micro_batch must be >= 1 (or null)")
+    if not 0 < rc.vllm_gpu_memory_utilization < 1:
+        raise ValueError("rl.vllm_gpu_memory_utilization must be in (0, 1)")
     return cfg
 
 

@@ -1,64 +1,93 @@
 """Stage rl: RL of the student belief model (GRPO-style over belief chains,
-the PPO update of Agent-BRACE's BeliefStateLMTrainer; the agent is frozen).
+the PPO update of Agent-BRACE's BeliefStateLMTrainer; the agent is frozen),
+on every GPU of the job.
 
 The episodes are stage filter's (``filter/{teacher}/rl_episodes/{rl,val}.jsonl``): the train
 set from the ``rl`` split, the validation set from the ``val`` split
-(every training dataset and agent).  Each iteration, on one GPU
-shared by the vLLM engine and the trainer:
+(every training dataset and agent).  One process (rank) per GPU, each with
+its own vLLM engine and trainer replica on that GPU (``rl.dist``,
+``rl.rollout``, ``rl.trainer``); one rank runs in this process.  Each
+iteration, synchronous and on-policy:
 
-    sample   episodes_per_batch episodes (each epoch a new shuffled order)
-    rollout  group_size chains per episode, all on the same fixed
-             trajectory (``rl.rollout.run_chains``, temperature
+    sample   episodes_per_batch episodes (the same draw on every rank; each
+             epoch a new shuffled order), dealt to the ranks by their
+             search steps (``dist.balance``: the ranks finish together)
+    rollout  on each rank, group_size chains per episode, all on the same
+             fixed trajectory (``rollout.run_chains``, temperature
              ``rl.temperature``): the inference belief model with the
              student's replies, from the gold beliefs (``rl.beliefs``
-             gold) or from its own init call (own); then
-             scorer_samples - 1 more replies to each chain's final-score
-             call
+             gold) or from its own init call (own); then scorer_samples - 1
+             more replies to each chain's final-score call
     reward   per final-score reply r_j = gate_j (1 - (p_j - y)^2); per
              chain R = gate_chain * mean_j r_j (``reward``)
     groups   a group (the chains of one episode) whose R and r_j are all
              equal gives no gradient and is replaced by a new episode, up
-             to ``refill_rounds`` more rollouts (dynamic sampling)
-    update   advantages normalized within the group: every init and update
-             call of chain c gets (R_c - mean R) / std R over the group's
-             chains; every final-score reply gets (r_j - mean r) / std r
-             over the group's replies -> engine.sleep -> trainer.onload ->
-             PPO -> save to sync_dir -> trainer.offload ->
-             engine.load_weights(sync_dir)
+             to ``refill_rounds`` more rollouts (dynamic sampling; the
+             number replaced is summed over the ranks, the new episodes
+             dealt again)
+    update   advantages normalized within the group (a group stays on one
+             rank): every init and update call of chain c gets
+             (R_c - mean R) / std R over the group's chains; every
+             final-score reply gets (r_j - mean r) / std r over the group's
+             replies -> PPO on the LoRA over every rank -> the merged
+             weights into each rank's engine (CUDA IPC)
 
 Validation, before training and every ``val_every`` iterations: one greedy
-chain per val episode; s_T against y (AUROC, Brier) and the mean reward.
-``final/`` holds the checkpoint with the best validation AUROC (Brier on a
-tie; the start model when none beats it), the served
-``{student}_rl`` / ``{student}_rl_own_init``; with no val episodes (or
-``val_max_episodes`` 0) it holds the last iteration's model.
+chain per val episode (at most ``val_max_episodes``, dealt to the ranks);
+s_T against y (AUROC, Brier) and the mean reward.  ``best_adapter/`` holds
+the LoRA with the best validation AUROC (Brier on a tie; the start model's,
+a zero LoRA, when none beats it); at the end it is merged into ``final/``,
+the served ``{student}_rl`` / ``{student}_rl_own_init``.  With no val
+episodes (or ``val_max_episodes`` 0) the last iteration's LoRA is merged.
+
+A run resumes: every ``save_every`` iterations ``checkpoint/`` holds the
+LoRA, the optimizer, the episode sampler and the best validation, and the
+next job (any number of GPUs) goes on from there.  A run of other settings
+or episodes stops the stage (remove its folder).
 
 Outputs (``{student}/rl/`` or ``{student}/rl_own_init/``): ``config.json``
-(the settings and the filter's stats), ``metrics.jsonl`` (one line per
-iteration), ``validation.jsonl``, ``step_{n}/`` every ``save_every``
-iterations (the last ``save_total_limit`` kept), ``final/``.  A run starts
-over: its earlier logs and checkpoints are removed.
+(the fingerprint, the settings, the filter's stats), ``metrics.jsonl`` (one
+line per iteration), ``validation.jsonl``, ``adapters/step_{n}/`` (every
+``save_every`` iterations), ``best_adapter/``, ``checkpoint/``,
+``status.json``, ``final/``; ``logs/rank{r}.log`` of the ranks after the
+first.
 """
 
+import hashlib
 import json
+import multiprocessing
+import os
 import random
 import shutil
 import time
+import traceback
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ..filtering.run import load_selected_episodes, read_filter_stats
 from ..shared.chain import SCORE, CallRecord, ChainResult
 from ..shared.config import RL_RUNS, RunPaths, TrainingConfig
 from ..shared.reward import chain_gate, mean, score_probability, score_reward
-from ..filtering.run import load_selected_episodes, read_filter_stats
 from ..shared.runs import DocumentStore, Episode
-from .rollout import VLLMRolloutEngine, extra_score_replies, run_chains
-from .trainer import BeliefPPOTrainer, Sample
+from . import dist
+from .rollout import extra_score_replies, run_chains
+from .trainer import Sample
 
+TAG = "[stage rl]"
 EPS = 1e-6
+CONFIG_FILE, METRICS_FILE, VAL_FILE, STATUS_FILE = "config.json", "metrics.jsonl", "validation.jsonl", "status.json"
+CHECKPOINT, BEST_ADAPTER, ADAPTERS, LOGS = "checkpoint", "best_adapter", "adapters", "logs"
+_STATE_FILE = "state.json"
+_OPTIMIZER_FILE = "optimizer.pt"
+#: The rl settings that change no model (how it runs on the GPUs).
+_NOT_IN_FINGERPRINT = {"init_model", "num_iterations", "max_tokens_per_micro_batch", "gradient_checkpointing",
+                       "vllm_gpu_memory_utilization", "vllm_max_num_seqs", "vllm_enable_prefix_caching",
+                       "save_every"}
 
+
+# ── Groups and rewards ──────────────────────────────────────────────────────
 
 class Group:
     """The chains of one episode and their rewards."""
@@ -113,48 +142,63 @@ def rollout_groups(episodes: List[Episode], engine, store: DocumentStore, cfg: T
     return [Group(ep, chains[k * G:(k + 1) * G], extras[k * G:(k + 1) * G]) for k, ep in enumerate(episodes)]
 
 
-def rollout_stats(groups: List[Group]) -> Dict[str, Any]:
+def rollout_sums(groups: List[Group]) -> Dict[str, float]:
+    """The counts and sums of one rank's rollouts (``rollout_stats`` combines the ranks')."""
     chains = [ch for g in groups for ch in g.chains]
     calls = [c for ch in chains for c in ch.calls]
     replies = [c for g in groups for rs in g.score_replies for c in rs]
-    n = max(len(calls), 1)
     return {
-        "groups": len(groups),
-        "groups_with_spread": sum(g.has_spread for g in groups),
-        "chains": len(chains),
-        "chain_errors": sum(ch.error is not None for ch in chains),
-        "calls_per_chain": len(calls) / max(len(chains), 1),
-        "truncated_rate": sum(c.finish_reason == "length" for c in calls) / n,
+        "groups": len(groups), "groups_with_spread": sum(g.has_spread for g in groups), "chains": len(chains),
+        "chain_errors": sum(ch.error is not None for ch in chains), "calls": len(calls),
+        "truncated": sum(c.finish_reason == "length" for c in calls),
         "prompt_too_long": sum(c.finish_reason == "prompt_too_long" for c in calls),
-        "mean_prompt_tokens": sum(len(c.prompt_ids) for c in calls) / n,
-        "mean_response_tokens": sum(len(c.response_ids) for c in calls) / n,
-        "gate_rate": mean(float(x) for g in groups for x in g.gates),
-        "score_parse_rate": mean(float(score_probability(c.reply, c.finish_reason) is not None) for c in replies),
-        "reward": mean(r for g in groups for r in g.rewards),
-        "y_rate": mean(float(g.episode.y) for g in groups),
+        "prompt_tokens": sum(len(c.prompt_ids) for c in calls),
+        "response_tokens": sum(len(c.response_ids) for c in calls),
+        "gates": sum(float(x) for g in groups for x in g.gates),
+        "score_replies": len(replies),
+        "score_parsed": sum(score_probability(c.reply, c.finish_reason) is not None for c in replies),
+        "reward": sum(r for g in groups for r in g.rewards), "y": sum(float(g.episode.y) for g in groups),
     }
 
 
-def validate(val: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig) -> Dict[str, Any]:
-    """Greedy chains on the val episodes: s_T against y."""
-    from evaluation.shared.measures import auroc, brier
+def rollout_stats(parts: List[Dict[str, float]]) -> Dict[str, Any]:
+    s = {k: sum(p[k] for p in parts) for k in parts[0]}
+    n_calls, n_chains, n_groups = max(s["calls"], 1), max(s["chains"], 1), max(s["groups"], 1)
+    return {
+        "groups": int(s["groups"]), "groups_with_spread": int(s["groups_with_spread"]), "chains": int(s["chains"]),
+        "chain_errors": int(s["chain_errors"]), "calls_per_chain": s["calls"] / n_chains,
+        "truncated_rate": s["truncated"] / n_calls, "prompt_too_long": int(s["prompt_too_long"]),
+        "mean_prompt_tokens": s["prompt_tokens"] / n_calls, "mean_response_tokens": s["response_tokens"] / n_calls,
+        "gate_rate": s["gates"] / n_chains,
+        "score_parse_rate": s["score_parsed"] / max(s["score_replies"], 1),
+        "reward": s["reward"] / n_chains, "y_rate": s["y"] / n_groups,
+        "generated_tokens": int(s["response_tokens"]),
+    }
 
-    chains = run_chains([(ep, cfg.rl.beliefs) for ep in val], engine, store, temperature=0.0)
-    ys, ss, rewards, gates = [], [], [], []
-    for ch in chains:
+
+# ── Validation ──────────────────────────────────────────────────────────────
+
+def validate_rows(val: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig) -> List[Dict[str, Any]]:
+    """One greedy chain per episode of *val*: its y, s_T, reward and gate."""
+    rows = []
+    for ch in run_chains([(ep, cfg.rl.beliefs) for ep in val], engine, store, temperature=0.0):
         gate = chain_gate(ch)
-        gates.append(float(gate))
         first = next((c for c in ch.calls if c.kind == SCORE and c.attempt == 1), None)
         r = score_reward(first.reply, ch.episode.y, first.finish_reason) if first else 0.0
-        rewards.append(float(gate) * r)
-        if ch.s_T is not None:
-            ys.append(float(ch.episode.y))
-            ss.append(float(ch.s_T))
-    out: Dict[str, Any] = {"n": len(chains), "with_s_T": len(ss), "reward": mean(rewards), "gate_rate": mean(gates)}
-    if ss:
-        y, s = np.array(ys), np.array(ss)
+        rows.append({"y": float(ch.episode.y), "s_T": ch.s_T, "reward": float(gate) * r, "gate": float(gate)})
+    return rows
+
+
+def validation_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    from evaluation.shared.measures import auroc, brier
+
+    out: Dict[str, Any] = {"n": len(rows), "with_s_T": sum(r["s_T"] is not None for r in rows),
+                           "reward": mean(r["reward"] for r in rows), "gate_rate": mean(r["gate"] for r in rows)}
+    scored = [r for r in rows if r["s_T"] is not None]
+    if scored:
+        y, s = np.array([r["y"] for r in scored]), np.array([float(r["s_T"]) for r in scored])
         out.update(brier=float(brier(y, s)), mean_s_T=float(s.mean()),
-                   auroc=float(auroc(y, s)) if len(set(ys)) == 2 else None)
+                   auroc=float(auroc(y, s)) if len(set(y.tolist())) == 2 else None)
     return out
 
 
@@ -166,9 +210,11 @@ def _better(v: Dict[str, Any], best: Optional[Dict[str, Any]]) -> bool:
     return best is None or key(v) > key(best)
 
 
+# ── Episodes ────────────────────────────────────────────────────────────────
+
 class EpisodeSampler:
     """Draws the episodes of a batch without replacement within an epoch
-    (a new shuffled order each epoch)."""
+    (a new shuffled order each epoch); the same draws on every rank."""
 
     def __init__(self, episodes: List[Episode], seed: int) -> None:
         self.episodes = episodes
@@ -184,103 +230,178 @@ class EpisodeSampler:
             out.append(self.episodes[self.order.pop()])
         return out
 
+    def state(self) -> Dict[str, Any]:
+        version, internal, gauss = self.rng.getstate()
+        return {"order": list(self.order), "rng": [version, list(internal), gauss]}
 
-def _check_prompt_tokens(engine, processor, episode: Episode, store: DocumentStore) -> None:
-    """The trainer's (SFT) tokenization of a prompt equals the engine's."""
-    from ..shared.chain import ReplayClient, run_chain
-    from ..shared.student import chat_prompt, text_tokenizer
+    def load(self, state: Dict[str, Any]) -> None:
+        self.order = list(state["order"])
+        version, internal, gauss = state["rng"]
+        self.rng.setstate((version, tuple(internal), gauss))
 
-    client = ReplayClient({})
-    run_chain(episode, client, store)
-    if not client.calls:
+
+def episode_cost(ep: Episode) -> float:
+    """A chain's length in calls (its search steps, the init and the final calls)."""
+    return float(max(ep.doc_steps, 1) + 2)
+
+
+def my_share(episodes: List[Episode], ranks: dist.Ranks) -> List[Episode]:
+    return [episodes[i] for i in dist.balance([episode_cost(e) for e in episodes], ranks.world)[ranks.rank]]
+
+
+# ── Run files ───────────────────────────────────────────────────────────────
+
+def _write_json(path: Path, data: Any) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, default=str) + "\n")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _log(path: Path, row: Dict[str, Any]) -> None:
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def _digest(path: Path) -> Optional[str]:
+    if not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fingerprint(cfg: TrainingConfig, paths: RunPaths, init: Path) -> Dict[str, Any]:
+    """What makes the run's model: a run made with another one is not resumed."""
+    from ..filtering.run import RL_SETS
+
+    rl = {k: v for k, v in cfg.to_dict()["rl"].items() if k not in _NOT_IN_FINGERPRINT}
+    return {"student": cfg.shared.belief_student, "teacher": cfg.teacher, "init_model": str(init),
+            "max_seq_len": cfg.shared.max_seq_len, "seed": cfg.shared.seed,
+            "lora_target_modules": list(cfg.sft.lora_target_modules), "rl": rl,
+            "episodes_sha256": {s: _digest(paths.rl_episodes(RL_SETS[s])) for s in ("train", "val")}}
+
+
+def check_fingerprint(run_dir: Path, expected: Dict[str, Any]) -> None:
+    saved = _read_json(run_dir / CONFIG_FILE)
+    old = (saved or {}).get("fingerprint")
+    if old is None or old == expected:
         return
-    messages = client.calls[0].messages
-    ours = text_tokenizer(processor)(chat_prompt(processor, messages), add_special_tokens=False)["input_ids"]
-    if ours != engine.prompt_ids(messages):
-        raise SystemExit("[stage rl] the SFT tokenization of a prompt differs from the vLLM engine's; "
-                         "check the chat template of the student checkpoint")
+    changed = sorted(k for k in set(old) | set(expected) if old.get(k) != expected.get(k))
+    if "rl" in changed:
+        o, n = old.get("rl") or {}, expected["rl"]
+        changed = [c for c in changed if c != "rl"] + sorted(f"rl.{k}" for k in set(o) | set(n) if o.get(k) != n.get(k))
+    raise SystemExit(f"{TAG} {run_dir} was trained with other settings or episodes ({', '.join(changed)}): "
+                     "remove that folder to train it again")
 
 
-def run_rl(cfg: TrainingConfig) -> None:
-    from ..shared.student import load_processor, quiet_libraries
-
-    rc, sh = cfg.rl, cfg.shared
-    paths = RunPaths(sh.belief_student, cfg.teacher)
-    run_name = f"{sh.belief_student}_{RL_RUNS[rc.beliefs]}"
-    run_dir = paths.rl_dir(rc.beliefs)
-    final_dir = paths.rl_final(rc.beliefs)
-    init = Path(rc.init_model) if rc.init_model else paths.sft_final
+def _start_model(cfg: TrainingConfig, paths: RunPaths) -> Path:
+    init = Path(cfg.rl.init_model) if cfg.rl.init_model else paths.sft_final
     if init is None:
-        raise SystemExit(f"[stage rl] no start model: no SFT run selected ({paths.sft_selected}); run --stage sft, "
+        raise SystemExit(f"{TAG} no start model: no SFT run selected ({paths.sft_selected}); run --stage sft, "
                          "then --stage sft --select {run} (the sweep run to start from), or pass --init-model")
     if not init.exists():
-        raise SystemExit(f"[stage rl] start model {init} not found: run --stage sft, then --stage sft --select "
+        raise SystemExit(f"{TAG} start model {init} not found: run --stage sft, then --stage sft --select "
                          "{run} (the sweep run to start from), or pass --init-model")
+    return init
 
-    filter_stats = read_filter_stats(cfg, paths, "[stage rl]", ("rl",))
-    episodes = load_selected_episodes(cfg, paths, "train", tag="[stage rl] rl")
-    val = load_selected_episodes(cfg, paths, "val", tag="[stage rl] val")
+
+# ── One rank ────────────────────────────────────────────────────────────────
+
+def _default_engine(init: Path, cfg: TrainingConfig):
+    from .rollout import AsyncRolloutEngine
+
+    rc = cfg.rl
+    return AsyncRolloutEngine(str(init), gpu_memory_utilization=rc.vllm_gpu_memory_utilization,
+                              max_model_len=cfg.shared.max_seq_len, max_num_seqs=rc.vllm_max_num_seqs,
+                              enable_prefix_caching=rc.vllm_enable_prefix_caching, seed=cfg.shared.seed)
+
+
+def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
+              engine_factory: Optional[Callable[[Path, TrainingConfig], Any]] = None) -> None:
+    """The body of one rank (every rank runs the same iterations; rank 0 writes the run's files)."""
+    import torch
+
+    from ..shared.student import load_processor, quiet_libraries
+    from .trainer import BeliefPPOTrainer
+
+    quiet_libraries()
+    rc, sh = cfg.rl, cfg.shared
+    ranks = dist.init(rank, world, port)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    paths = RunPaths(sh.belief_student, cfg.teacher)
+    run_dir = paths.rl_dir(rc.beliefs)
+    init = _start_model(cfg, paths)
+    say = (lambda msg: print(msg, flush=True)) if ranks.main else (lambda msg: None)
+    if ranks.main:
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+    episodes = load_selected_episodes(cfg, paths, "train", tag=f"{TAG} rl")
+    val = load_selected_episodes(cfg, paths, "val", tag=f"{TAG} val")
     if not episodes:
-        raise SystemExit("[stage rl] no rl episode: run --stage generate on the rl split, then --stage filter")
+        raise SystemExit(f"{TAG} no rl episode: run --stage generate on the rl split, then --stage filter")
     random.Random(sh.seed).shuffle(val)
     if rc.val_max_episodes is not None:
         val = val[:rc.val_max_episodes]
+    my_val = my_share(val, ranks)
 
-    # A run starts over.
-    run_dir.mkdir(parents=True, exist_ok=True)
-    for p in run_dir.glob("step_*"):
-        shutil.rmtree(p, ignore_errors=True)
-    metrics_file, val_file = run_dir / "metrics.jsonl", run_dir / "validation.jsonl"
-    for f in (metrics_file, val_file):
-        f.unlink(missing_ok=True)
-    (run_dir / "config.json").write_text(
-        json.dumps({"config": cfg.to_dict(), "init_model": str(init),
-                    "sft_selected_run": None if rc.init_model else paths.sft_selected_run,
-                    "filter": filter_stats}, indent=2, default=str) + "\n")
-
-    quiet_libraries()
     store = DocumentStore()
     processor = load_processor(str(init))
-    engine = VLLMRolloutEngine(str(init), gpu_memory_utilization=rc.vllm_gpu_memory_utilization,
-                               max_model_len=sh.max_seq_len, max_num_seqs=rc.vllm_max_num_seqs, seed=sh.seed)
-    _check_prompt_tokens(engine, processor, episodes[0], store)
-    # The trainer's weights stay on the CPU until its first update (onload).
-    trainer = BeliefPPOTrainer(str(init), rc, seed=sh.seed)
+    # The engine first: vLLM takes its share of the GPU before the trainer loads.
+    engine = (engine_factory or _default_engine)(init, cfg)
+    trainer = BeliefPPOTrainer(str(init), cfg, ranks, device, seed=sh.seed)
+    trainer.set_pad_id(processor)
     sampler = EpisodeSampler(episodes, sh.seed)
-    print(f"[stage rl] run {run_name} ({rc.beliefs} beliefs) from {init}: {len(episodes)} rl episodes, "
-          f"{len(val)} val episodes; {rc.episodes_per_batch} episodes x {rc.group_size} chains x "
-          f"{rc.scorer_samples} final scores per iteration", flush=True)
 
-    def log(path: Path, row: Dict[str, Any]) -> None:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row) + "\n")
+    state = _read_json(run_dir / CHECKPOINT / _STATE_FILE)
+    start, best = 1, None
+    if state is not None:
+        trainer.load(run_dir / CHECKPOINT)
+        trainer.load_state_dict(torch.load(run_dir / CHECKPOINT / _OPTIMIZER_FILE, map_location=device,
+                                           weights_only=False))
+        sampler.load(state["sampler"])
+        start, best = state["iteration"] + 1, state["best"]
+        engine.update_weights(trainer.merged_weights())
+        say(f"{TAG} resumed after iteration {state['iteration']} ({run_dir / CHECKPOINT}); best validation {best}")
+
+    say(f"{TAG} {len(episodes)} rl episodes, {len(val)} val episodes; {ranks.world} GPU(s); per iteration "
+        f"{rc.episodes_per_batch} episodes x {rc.group_size} chains x {rc.scorer_samples} final scores; LoRA r "
+        f"{rc.lora_r}, lr {rc.learning_rate:g}")
 
     def run_validation(iteration: int, best: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if not val:
             return best
-        v = validate(val, engine, store, cfg)
-        v["iteration"] = iteration
-        log(val_file, v)
-        print(f"[stage rl] validation {iteration}: {json.dumps(v)}", flush=True)
-        if _better(v, best):
-            shutil.rmtree(final_dir, ignore_errors=True)
-            trainer.save(str(final_dir), processor)
-            print(f"[stage rl] new best (AUROC {v.get('auroc')}, Brier {v.get('brier')}): saved {final_dir}")
-            return v
-        return best
-
-    best = run_validation(0, None)
-    saved_steps: List[Path] = []
-    for iteration in range(1, rc.num_iterations + 1):
         t0 = time.time()
-        groups = [g for g in rollout_groups(sampler.next(rc.episodes_per_batch), engine, store, cfg)]
+        rows = [r for part in dist.gather(ranks, validate_rows(my_val, engine, store, cfg)) for r in part]
+        improved = False
+        if ranks.main:
+            v = {"iteration": iteration, **validation_metrics(rows), "seconds": round(time.time() - t0, 1)}
+            _log(run_dir / VAL_FILE, v)
+            say(f"{TAG} validation {iteration}: {json.dumps(v)}")
+            improved = _better(v, best)
+            if improved:
+                best = v
+                trainer.save(run_dir / BEST_ADAPTER)
+                say(f"{TAG} new best (AUROC {v.get('auroc')}, Brier {v.get('brier')}): {run_dir / BEST_ADAPTER}")
+        return dist.broadcast(ranks, best)
+
+    if start == 1:
+        best = run_validation(0, None)
+
+    for iteration in range(start, rc.num_iterations + 1):
+        t0 = time.time()
+        groups = rollout_groups(my_share(sampler.next(rc.episodes_per_batch), ranks), engine, store, cfg)
         all_groups = list(groups)
         for _ in range(rc.refill_rounds):
-            missing = sum(not g.has_spread for g in groups)
+            missing = sum(dist.gather(ranks, sum(not g.has_spread for g in groups)))
             if not missing:
                 break
             groups = [g for g in groups if g.has_spread]
-            new = rollout_groups(sampler.next(missing), engine, store, cfg)
+            new = rollout_groups(my_share(sampler.next(missing), ranks), engine, store, cfg)
             all_groups += new
             groups += new
         groups = [g for g in groups if g.has_spread]
@@ -292,33 +413,181 @@ def run_rl(cfg: TrainingConfig) -> None:
             s, u = g.samples()
             units += [[i + len(samples) for i in unit] for unit in u]
             samples += s
-        stats: Dict[str, Any] = {}
-        if samples:
-            engine.sleep()
-            trainer.onload()
-            stats = trainer.update(samples, units)
-            shutil.rmtree(rc.sync_dir, ignore_errors=True)
-            trainer.save(rc.sync_dir)
-            trainer.offload()
-            engine.load_weights(rc.sync_dir)
-        row = {"iteration": iteration, **rollout_stats(all_groups), "trained_groups": len(groups),
-               **stats, "rollout_seconds": round(t_rollout, 1), "seconds": round(time.time() - t0, 1)}
-        log(metrics_file, row)
-        print(f"[stage rl] iteration {iteration}: reward {row.get('reward')}, gate {row.get('gate_rate')}, "
-              f"groups with spread {row['groups_with_spread']}/{row['groups']}, samples {row.get('n_samples', 0)}, "
-              f"{row['seconds']}s", flush=True)
+        t1 = time.time()
+        stats = trainer.update(samples, units, iteration)
+        t_update = time.time() - t1
+        t2 = time.time()
+        if stats.get("n_samples"):
+            engine.update_weights(trainer.merged_weights())
+        t_sync = time.time() - t2
+
+        parts = dist.gather(ranks, {**rollout_sums(all_groups), "trained_groups": len(groups),
+                                    "rollout_seconds": t_rollout})
+        if ranks.main:
+            row = {"iteration": iteration, **rollout_stats([{k: v for k, v in p.items()
+                                                             if k not in ("trained_groups", "rollout_seconds")}
+                                                            for p in parts]),
+                   "trained_groups": sum(p["trained_groups"] for p in parts), **stats,
+                   "rollout_seconds": round(max(p["rollout_seconds"] for p in parts), 1),
+                   "rollout_seconds_min_rank": round(min(p["rollout_seconds"] for p in parts), 1),
+                   "update_seconds": round(t_update, 1), "sync_seconds": round(t_sync, 1),
+                   "seconds": round(time.time() - t0, 1), "gpus": ranks.world}
+            row["generated_tokens_per_s"] = round(row["generated_tokens"] / max(t_rollout, 1e-6))
+            _log(run_dir / METRICS_FILE, row)
+            say(f"{TAG} iteration {iteration}: reward {row['reward']:.4f}, gate {row['gate_rate']:.3f}, groups "
+                f"with spread {row['groups_with_spread']}/{row['groups']}, samples {row.get('n_samples', 0)}; "
+                f"rollout {row['rollout_seconds']}s, update {row['update_seconds']}s, sync {row['sync_seconds']}s")
 
         if iteration % rc.val_every == 0 or iteration == rc.num_iterations:
             best = run_validation(iteration, best)
-        if iteration % rc.save_every == 0:
-            step_dir = run_dir / f"step_{iteration}"
-            trainer.save(str(step_dir), processor)
-            saved_steps.append(step_dir)
-            while len(saved_steps) > rc.save_total_limit:
-                shutil.rmtree(saved_steps.pop(0), ignore_errors=True)
-    if best is None:
-        # No validation (no val episodes or rl.val_max_episodes 0): final/ is the last iteration's model.
-        shutil.rmtree(final_dir, ignore_errors=True)
-        trainer.save(str(final_dir), processor)
-        print(f"[stage rl] no validation: saved the last iteration's model to {final_dir}")
-    print(f"[stage rl] done; best validation {json.dumps(best)}; {final_dir} is served as {run_name}")
+        if ranks.main and (iteration % rc.save_every == 0 or iteration == rc.num_iterations):
+            _save_checkpoint(run_dir, iteration, trainer, sampler, best)  # the replicas are identical
+
+    if ranks.main:
+        _finish(run_dir, trainer, processor, paths, cfg, best)
+    dist.barrier(ranks)
+    engine.shutdown()
+    dist.close(ranks)
+
+
+def _save_checkpoint(run_dir: Path, iteration: int, trainer, sampler: EpisodeSampler,
+                     best: Optional[Dict[str, Any]]) -> None:
+    import torch
+
+    trainer.save(run_dir / ADAPTERS / f"step_{iteration}")
+    tmp = run_dir / f"{CHECKPOINT}.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    trainer.save(tmp)
+    torch.save(trainer.state_dict(), tmp / _OPTIMIZER_FILE)
+    _write_json(tmp / _STATE_FILE, {"iteration": iteration, "sampler": sampler.state(), "best": best})
+    shutil.rmtree(run_dir / CHECKPOINT, ignore_errors=True)
+    tmp.rename(run_dir / CHECKPOINT)
+
+
+def _finish(run_dir: Path, trainer, processor, paths: RunPaths, cfg: TrainingConfig,
+            best: Optional[Dict[str, Any]]) -> None:
+    """The best (or, without validation, the last) LoRA merged into ``final/``."""
+    rc = cfg.rl
+    final = paths.rl_final(rc.beliefs)
+    source = run_dir / BEST_ADAPTER if best is not None else run_dir / CHECKPOINT
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    trainer.merge_and_save(source, tmp, processor)
+    shutil.rmtree(final, ignore_errors=True)
+    tmp.rename(final)
+    _write_json(run_dir / STATUS_FILE, {"status": "done", "merged": str(source), "best_validation": best})
+    run_name = f"{cfg.shared.belief_student}_{RL_RUNS[rc.beliefs]}"
+    print(f"{TAG} done; best validation {json.dumps(best)}; {source} merged into {final}, served as {run_name}",
+          flush=True)
+
+
+# ── The stage ───────────────────────────────────────────────────────────────
+
+def _spawned_rank(rank: int, world: int, port: int, cfg: TrainingConfig, log: str) -> None:
+    from ..sft.train import _run_log
+
+    try:
+        with _run_log(log):
+            try:
+                rank_main(rank, world, port, cfg)
+            except BaseException:
+                traceback.print_exc()
+                raise
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            print(f"{TAG} rank {rank}: {exc.code}", flush=True)
+            raise SystemExit(1)
+    except BaseException as exc:  # noqa: BLE001 (reported; the parent stops the other ranks)
+        print(f"{TAG} rank {rank} failed ({type(exc).__name__}: {exc}); see {log}", flush=True)
+        raise SystemExit(1)
+
+
+def _rank0_entry(world: int, port: int, cfg: TrainingConfig) -> None:
+    try:
+        rank_main(0, world, port, cfg)
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            print(exc.code, flush=True)
+            raise SystemExit(1)
+    except BaseException:  # noqa: BLE001 (its traceback is the job's output)
+        traceback.print_exc()
+        raise SystemExit(1)
+
+
+def run_rl(cfg: TrainingConfig) -> None:
+    from ..sft.train import visible_gpus
+
+    rc, sh = cfg.rl, cfg.shared
+    paths = RunPaths(sh.belief_student, cfg.teacher)
+    run_dir = paths.rl_dir(rc.beliefs)
+    init = _start_model(cfg, paths)
+    status = _read_json(run_dir / STATUS_FILE)
+    if status and status.get("status") == "done":
+        print(f"{TAG} {run_dir} is done ({paths.rl_final(rc.beliefs)}): remove that folder to train it again")
+        return
+    filter_stats = read_filter_stats(cfg, paths, TAG, ("rl",))
+    fp = fingerprint(cfg, paths, init)
+    check_fingerprint(run_dir, fp)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if not (run_dir / CHECKPOINT / _STATE_FILE).exists():
+        # A fresh run: the files of an earlier attempt that left no checkpoint are removed.
+        for name in (METRICS_FILE, VAL_FILE):
+            (run_dir / name).unlink(missing_ok=True)
+        for name in (BEST_ADAPTER, ADAPTERS, LOGS, CHECKPOINT):
+            shutil.rmtree(run_dir / name, ignore_errors=True)
+        for old in run_dir.glob("step_*"):  # the full checkpoints of the earlier full-parameter trainer
+            shutil.rmtree(old, ignore_errors=True)
+    _write_json(run_dir / CONFIG_FILE, {"fingerprint": fp, "config": cfg.to_dict(), "init_model": str(init),
+                                        "sft_selected_run": None if rc.init_model else paths.sft_selected_run,
+                                        "filter": filter_stats})
+
+    gpus = visible_gpus()
+    if not gpus:
+        raise SystemExit(f"{TAG} no GPU: stage rl trains on GPUs")
+    world, port = len(gpus), dist.free_port()
+    print(f"{TAG} run {run_dir} from {init}: {world} GPU(s) {','.join(gpus)}, one rank each", flush=True)
+    if world == 1:
+        _rank0_entry(1, port, cfg)
+        return
+
+    (run_dir / LOGS).mkdir(exist_ok=True)
+    ctx = multiprocessing.get_context("spawn")
+    procs = []
+    saved = os.environ.get("CUDA_VISIBLE_DEVICES")
+    try:
+        for rank, gpu in enumerate(gpus):
+            os.environ["CUDA_VISIBLE_DEVICES"] = gpu  # a spawned process starts with the parent's environment
+            if rank == 0:
+                proc = ctx.Process(target=_rank0_entry, args=(world, port, cfg), name="rl-rank0")
+            else:
+                log = str(run_dir / LOGS / f"rank{rank}.log")
+                proc = ctx.Process(target=_spawned_rank, args=(rank, world, port, cfg, log), name=f"rl-rank{rank}")
+            proc.start()
+            procs.append(proc)
+    finally:
+        if saved is None:
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = saved
+    failed = _wait(procs)
+    if failed:
+        raise SystemExit(f"{TAG} rank(s) {', '.join(map(str, failed))} failed (rank 0: the output above; others: "
+                         f"{run_dir / LOGS}); the next --stage rl resumes from {run_dir / CHECKPOINT}")
+
+
+def _wait(procs: List[multiprocessing.Process]) -> List[int]:
+    """Waits for the ranks; when one fails, the others are stopped (they would wait for it)."""
+    while True:
+        codes = [p.exitcode for p in procs]
+        failed = [r for r, c in enumerate(codes) if c not in (None, 0)]
+        if failed:
+            time.sleep(5)  # let the failing rank's message reach the log
+            for p in procs:
+                if p.exitcode is None:
+                    p.terminate()
+            for p in procs:
+                p.join()
+            return failed
+        if all(c == 0 for c in codes):
+            return []
+        time.sleep(2)

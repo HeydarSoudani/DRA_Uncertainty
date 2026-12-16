@@ -23,7 +23,7 @@
 # ── Shared ───────────────────────────────────────────────────────────────────
 shared:
   training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper, openresearcher]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
-  agent_models: [oss_20b, glm]       # frozen agents whose trajectories are the episodes
+  agent_models: [oss_20b, glm]       # the agents an empty --agent-model means (generate, teacher, filter, evaluate; the flag's default: oss_20b); sft and rl train on the agents stage filter took
   retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
   belief_teacher: qwen3.8_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
@@ -123,8 +123,9 @@ uq_stage:
   eval_backend: vllm                  # vllm | api: where stage evaluate runs the evaluated belief model (dra_inference's hidden uq_backend; a trained model: vllm only); --eval-backend overrides
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples/{sft,val}.jsonl, rl_episodes/{rl,val}.jsonl) ─
-# Input: --dataset (a comma list, pooled: every balance is over all of them; default shared.training_datasets)
-# and --subset (sft, rl, val; default all; one file per split, the other splits' files kept).
+# Input: --dataset (a comma list, pooled: every balance is over all of them; default shared.training_datasets),
+# --subset (sft, rl, val; default all; one file per split, the other splits' files kept) and --agent-model
+# (a comma list, pooled; default oss_20b; an agent without a run stops the stage; the agents sft and rl train on).
 # First it banks the teacher's gold beliefs no uq run made (LLM calls, banked ones read): those of
 # the rl / val episodes.  The SFT samples are the teacher's good calls only (the student learns its
 # good behavior), judged with the belief model's component metrics (src/belief_model_training/filtering/rules.py);
@@ -177,37 +178,47 @@ sft:
   # How the samples of a step share a forward pass (the loss is the same either way):
   # false: padded rows of similar length; true: packed into one row (each sample its own sequence;
   # checked against one row per sample at the start of every run, which stops on a difference).
-  # 1 x H100, Qwen3.5-4B (2026-12-16): padded ~4.9k tok/s, 29 GB; packed ~2.1k tok/s (the packed
-  # attention mask rules out the flash kernel, and causal_conv1d is not installed).
+  # 1 x H100, Qwen3.5-4B (2026-12-16, before the causal_conv1d kernel was installed): padded ~4.9k tok/s,
+  # 29 GB; packed ~2.1k tok/s (the packed attention mask rules out the flash kernel).
   packing: false
   max_tokens_per_micro_batch: null    # tokens per forward pass; null = shared.max_seq_len
   gradient_checkpointing: true        # off: ~40% faster but out of memory above ~8k tokens per pass
 
 # ── Stage rl: RL (reward = gate x Brier of the final score; no transition reward) ─
+# On every GPU of the job (GPUS 1-4, the same settings and results whatever the number): one process
+# per GPU with its own vLLM engine (continuous batching, the chains with the most steps left first)
+# and its own copy of the LoRA; an iteration's episodes are dealt to the GPUs by length, each
+# mini-batch's gradient is summed over them, the merged weights go to each engine through CUDA IPC.
+# Synchronous and on-policy (rollout, then update).  A run resumes from its checkpoint/ (any GPU count);
+# a run of other settings or episodes stops the stage (remove its folder).
 rl:
   beliefs: gold                       # gold (run rl) | own (the student's init call, run rl_own_init)
   init_model: null                    # null = the selected sft run (--stage sft --select)
   num_iterations: 200
-  episodes_per_batch: 8               # episodes per iteration
+  episodes_per_batch: 8               # episodes per iteration, over all GPUs
   group_size: 8                       # chains per episode (GRPO group, same fixed trajectory)
   scorer_samples: 4                   # final-score replies per chain; the chain's reward is their mean
   temperature: 0.7                    # Agent-BRACE rollout temperature (validation: greedy)
   refill_rounds: 2                    # rollouts to replace groups without reward spread
-  learning_rate: 1.0e-5               # Agent-BRACE belief lr
+  lora_r: 64                          # a fresh LoRA on the start model (targets: sft.lora_target_modules), no dropout
+  lora_alpha: 128
+  learning_rate: 1.0e-4               # a LoRA's rate, ~10x a full fine-tune's (Agent-BRACE, full: 1e-5)
   ppo_epochs: 1
-  ppo_mini_batch_chains: 4            # chains per optimizer step (Agent-BRACE mini-batch 4)
+  ppo_mini_batch_chains: 16           # chains per optimizer step, over all GPUs (64 chains: 4 steps per iteration)
   clip_ratio_low: 0.2                 # PPO clip 0.2
   clip_ratio_high: 0.2
   clip_ratio_c: 3.0                   # dual-clip
-  loss_agg_mode: token-mean
+  loss_agg_mode: token-mean           # over a mini-batch's reply tokens on every GPU
   grad_clip: 1.0
-  use_kl_loss: false
+  use_kl_loss: false                  # KL to the start model (the LoRA switched off)
   kl_loss_coef: 0.001
   kl_loss_type: low_var_kl
-  val_every: 10                       # validation (greedy chains on the val episodes; selects final/ by s_T AUROC)
-  val_max_episodes: null
-  vllm_gpu_memory_utilization: 0.55
-  vllm_max_num_seqs: 128
-  save_every: 20
-  save_total_limit: 3                 # step_{n}/ checkpoints kept
-  sync_dir: /dev/shm/belief_training_sync
+  use_rollout_log_probs: false        # log pi_old: false = recomputed by the trainer (veRL); true = vLLM's
+  max_tokens_per_micro_batch: 16384   # tokens per forward pass (padded rows x the longest); null = shared.max_seq_len
+  gradient_checkpointing: true
+  val_every: 10                       # validation (greedy chains on the val episodes; selects the merged LoRA by s_T AUROC)
+  val_max_episodes: 120               # a seeded pick of the val episodes; null = all
+  vllm_gpu_memory_utilization: 0.45   # each GPU's vLLM share (the trainer uses the rest; no sleep)
+  vllm_max_num_seqs: 256
+  vllm_enable_prefix_caching: true
+  save_every: 10                      # checkpoint/ (resume) and adapters/step_{n}/

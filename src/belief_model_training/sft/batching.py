@@ -17,8 +17,8 @@ Two ways of putting a micro-batch through the model, with the same loss
   within a sample only (transformers builds the block mask from the
   position ids), and the sequence boundaries (``cu_seq_lens_q``) stop the
   Gated DeltaNet state at every sample's end (FLA's kernel).  The short
-  causal convolution before it takes no boundaries in transformers' torch
-  fallback (the ``causal_conv1d`` package is not installed), so
+  causal convolution before it gets no boundaries from transformers (the
+  ``causal_conv1d`` kernel and the torch fallback alike), so
   :func:`enable_packing` runs it once per sample;
 * padded: one row per sample, right-padded (a causal model's padding comes
   after every real token, so it changes no loss).

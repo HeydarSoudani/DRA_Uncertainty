@@ -13,6 +13,8 @@ loads (``--language-model-only``)."""
 import contextlib
 import io
 import logging
+import shutil
+from pathlib import Path
 from typing import Dict, List
 
 import torch
@@ -62,17 +64,46 @@ def tokenize_sample(tokenizer, messages: List[Dict[str, str]], completion: str) 
     return {"input_ids": prompt_ids + completion_ids, "labels": [-100] * len(prompt_ids) + completion_ids}
 
 
+def attention_implementation() -> str:
+    """``flash_attention_2`` on a GPU when the ``flash_attn`` package is
+    installed (padding skipped; packed samples kept apart by their position
+    ids), else ``sdpa``."""
+    import importlib.util
+
+    return "flash_attention_2" if torch.cuda.is_available() and importlib.util.find_spec("flash_attn") else "sdpa"
+
+
 def load_student(path: str):
-    """The student at *path* in bf16 (see the module docstring)."""
+    """The student at *path* in bf16 (see the module docstring), with
+    :func:`attention_implementation`."""
     from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
 
+    attn = attention_implementation()
     # Importing the model's module prints transformers' own docstring checks.
     with contextlib.redirect_stdout(io.StringIO()):
         if getattr(AutoConfig.from_pretrained(path), "vision_config", None) is None:
-            return AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16)
-        model = AutoModelForImageTextToText.from_pretrained(path, dtype=torch.bfloat16)
+            return AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16, attn_implementation=attn)
+        model = AutoModelForImageTextToText.from_pretrained(path, dtype=torch.bfloat16, attn_implementation=attn)
     model.model.visual.requires_grad_(False)
     return model
+
+
+def save_adapter(model, target: Path) -> None:
+    """The LoRA weights of the PEFT *model* to *target* (replaced whole, never half written)."""
+    target = Path(target)
+    tmp = target.with_name(target.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    model.save_pretrained(str(tmp))
+    shutil.rmtree(target, ignore_errors=True)
+    tmp.rename(target)
+
+
+def load_adapter(model, source: Path) -> None:
+    """The LoRA weights saved in *source* (``save_adapter``) into the PEFT *model*."""
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    set_peft_model_state_dict(model, load_file(str(Path(source) / "adapter_model.safetensors")))
 
 
 def load_processor(path: str):

@@ -18,10 +18,10 @@
 SCRIPT=$(realpath "$0")
 [[ -f scripts/_activate.sh ]] || cd "$(dirname "$SCRIPT")/../.." || exit 1
 
-DATASET=infoseek_hard             # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; evaluate: any dra_inference dataset
-SUBSET=sft                        # sft | val, or a comma list run in order; evaluate on a training dataset: empty = val
+DATASET=infoseek_hard             # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; filter: a comma list (pooled), empty = shared.training_datasets; evaluate: any dra_inference dataset
+SUBSET=sft                        # sft | val, or a comma list run in order; filter: sft | rl | val, a comma list, empty = all; evaluate on a training dataset: empty = val
 RETRIEVER=qwen3_emb_4b
-AGENT_MODEL=oss_20b               # oss_20b | glm | oss_120b; empty = every agent of the YAML
+AGENT_MODEL=oss_20b               # oss_20b | glm | oss_120b, or a comma list (filter: pooled); empty = every agent of the YAML
 AGENT_BACKEND=vllm                # vllm | api: where the agents ran (names the runs read)
 STAGE=data_prepare                # data_prepare | data_relevance | teacher | filter | evaluate
 LIMIT=                            # empty = all; data_relevance: next N prepared questions; teacher, evaluate: N queries
@@ -38,7 +38,7 @@ case "$STAGE" in                  # flags per stage (STAGE_FLAGS of train_belief
     data_prepare)   FLAGS="dataset" ;;
     data_relevance) FLAGS="dataset limit judge_model fact_model fact_backend" ;;
     teacher)  FLAGS="dataset subset retriever agent_model agent_backend belief_teacher teacher_backend limit quiet" ;;
-    filter)   FLAGS="retriever agent_backend belief_teacher teacher_backend" ;;
+    filter)   FLAGS="dataset subset retriever agent_model agent_backend belief_teacher teacher_backend" ;;
     evaluate) FLAGS="dataset subset retriever agent_model agent_backend belief_model eval_backend limit quiet" ;;
     *) echo "STAGE=$STAGE: data_prepare, data_relevance, teacher, filter or evaluate (generate, sft, rl: _gpu.sh)" >&2; exit 1 ;;
 esac
@@ -51,8 +51,8 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         evaluate) [[ "$EVAL_BACKEND" == api ]] || { echo "EVAL_BACKEND=$EVAL_BACKEND: api on CPU (vllm: _gpu.sh)" >&2; exit 1; } ;;
     esac
     case "$STAGE" in data_prepare|data_relevance) JOB="train_cpu_${STAGE}_${DATASET}" ;;
-                     filter) JOB="train_cpu_filter_${BELIEF_TEACHER}_${TEACHER_BACKEND}" ;;
-                     *)      JOB="train_cpu_${STAGE}_${DATASET}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_$AGENT_MODEL}" ;;
+                     filter) JOB="train_cpu_filter_${BELIEF_TEACHER}_${TEACHER_BACKEND}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_${AGENT_MODEL//,/-}}" ;;
+                     *)      JOB="train_cpu_${STAGE}_${DATASET}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_${AGENT_MODEL//,/-}}" ;;
     esac
     mkdir -p script_logging
     exec sbatch --cpus-per-task="$CPUS" --mem="$(( 2 * CPUS ))GB" --job-name="$JOB" "$SCRIPT" "$@"
@@ -69,7 +69,7 @@ QUIET=1
 ARGS=(--stage "$STAGE")
 for f in $FLAGS; do
     v=${f^^}
-    [[ -n "${!v}" ]] || continue
+    [[ -n "${!v}" || $f == agent_model ]] || continue    # an empty AGENT_MODEL is passed: every agent of the YAML
     if [[ $f == quiet ]]; then ARGS+=(--quiet); else ARGS+=("--${f//_/-}" "${!v}"); fi
 done
 

@@ -1,7 +1,7 @@
 """Stage generate: the frozen agents' trajectories on a training dataset split.
 
 Per split (in the given order; all checked before any runs) and per
-agent (``shared.agent_models``, or the one given),
+agent (``--agent-model``, a comma list; empty: ``shared.agent_models``),
 ``dra_inference --stage generate`` on the split: the agent's trajectories
 and the judged correctness of its answers (``eval/generation/``), the y
 of training.  The stage resumes (the queries already done are skipped);

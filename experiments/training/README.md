@@ -18,7 +18,7 @@ the PPO clip.
 | Calls trained | belief init, update and final score, one model (SFT: the teacher's good update and score calls, the gold beliefs as init targets); belief init in the own-init RL run |
 | Prompts | the inference prompts, built by the inference belief model itself |
 | Training data | `infoseek_hard` and `frames` (multi_hop), `webshaper` and `openresearcher` (multi_clue), `trqa_wiki12_val` and `trqa_ecommerce_val` (multi_member), pooled; `trqa_ecommerce_val` needs the ecommerce corpus, added later, and is skipped (with a warning) until it is built |
-| Agents | `oss_20b` and `glm` (`shared.agent_models`) |
+| Agents | `--agent-model` (a comma list; default `oss_20b`; empty: `shared.agent_models`, `oss_20b` and `glm`); sft and rl train on the agents stage filter took |
 | RL reward | gate x Brier of the final score against the correctness of the agent's answer; no reward on belief transitions |
 
 Every training call runs the inference `BeliefModel` (`uncertainty_quantification.methods.belief_model`, built by its
@@ -45,7 +45,7 @@ and `scripts/experiments/run_train_belief_model_cpu.sh` (data_prepare, and data_
 as the dra_inference ones: settings at the top (plain values, every flag), run directly from any folder (not through
 sbatch, which they refuse); the script submits itself with what the stage needs and runs from the repo root, job named
 after the run. GPU script: GPUS H100s for a stage whose model is on vllm (sft: one sweep run per GPU; generate
-with glm, oss_120b or every agent: GPUS >= 2), rl always 1 (rollout engine and trainer share it), data_relevance a GPU
+with glm, oss_120b or every agent: GPUS >= 2; rl: one rank per GPU, any of 1-4), data_relevance a GPU
 only for the fact LLM (frames, webshaper, openresearcher), none (rome) when the stage's model is on api; sft, rl 24 h,
 others 8 h. CPU script: CPUS CPUs, 2 GB each. Each stage gets only the flags it takes (the scripts' FLAGS
 lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stages with `--quiet` always get it.
@@ -56,14 +56,14 @@ lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stage
 | `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model`, `--fact-backend` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft, rl or val split for each agent | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
-| `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes with the teacher's labels (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief is missing) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
+| `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes with the teacher's labels (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief never made is missing; one that failed for good is left out) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--agent-model` (comma list, pooled; default `oss_20b`), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
 | `sft` | LoRA SFT sweep of the student on the filtered samples (learning rates x seeds, one run per GPU), each run merged; `--select` makes one the student's SFT model | `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read), `--select` | `{student}/sft/runs/{run}/final`, `sweep.json`, `selected.json` |
-| `rl` | GRPO over belief chains of the filtered episodes, from the selected SFT run | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/rl/final` or `{student}/rl_own_init/final` |
+| `rl` | GRPO over belief chains of the filtered episodes, a LoRA on the selected SFT run, one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/rl/final` or `{student}/rl_own_init/final` |
 | `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit`, `--eval-backend` | the run's `eval/metrics.md` |
 
 A stage refuses the flags it does not take (`--belief-model` on teacher stops: the teacher's is `--belief-teacher`). `--limit` means the next N prepared questions in `data_relevance` and the queries the
-dra_inference stage runs in `generate`, `teacher` and `evaluate`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset flag: they train on
-the datasets stage filter pooled (every agent of `shared`), on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split. `--subset` takes several splits, comma-separated like dra_inference's `--uq-method` (`--subset sft,val,rl`): the stage runs them in one job, one after the other in the given order, each with the same output as its own call; every split is checked before any runs.
+dra_inference stage runs in `generate`, `teacher` and `evaluate`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset or agent flag: they train on
+the datasets and agents stage filter pooled, on fixed splits, from the filter files of the teacher `shared.belief_teacher`. `evaluate` on a training dataset without `--subset` takes the val split. `--subset` takes several splits, comma-separated like dra_inference's `--uq-method` (`--subset sft,val,rl`): the stage runs them in one job, one after the other in the given order, each with the same output as its own call; every split is checked before any runs. `--agent-model` takes several agents the same way (`--agent-model oss_20b,glm`; default `oss_20b`, empty: every agent of `shared.agent_models`): generate, teacher and evaluate run each in turn, filter pools them.
 
 A training dataset of `shared.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`; today
 `trqa_ecommerce_val`, until its corpus is added) does not stop a stage: generate, teacher and evaluate skip it with a
@@ -88,7 +88,7 @@ python $T --stage data_prepare --dataset trqa_ecommerce_val     # once the ecomm
 python $T --stage data_relevance --dataset trqa_ecommerce_val
 python $T --stage generate --dataset infoseek_hard --subset sft,val,rl   # each split, each agent
 python $T --stage teacher --dataset infoseek_hard --subset sft,val,rl     # each split, each agent; teacher beliefs (rl: labels only)
-python $T --stage filter                                      # every built training dataset, every split, pooled
+python $T --stage filter --agent-model oss_20b,glm           # every built training dataset, every split, both agents, pooled
 python $T --stage sft                                         # the sweep, one run per GPU of the job
 python $T --stage evaluate --belief-model qwen3.5_4b_sft_lr0.0001_s0 --dataset infoseek_hard --subset val   # each run
 python $T --stage sft --select lr0.0001_s0                    # the rl start
@@ -387,7 +387,7 @@ The `split` section of `stats.json` counts the queries per split and source.
 ## Stage generate: Trajectories
 
 Stage generate runs dra_inference `--stage generate` on each split of a training dataset given (`--subset sft | rl | val`, or a comma list, in order) for
-each agent of `shared.agent_models` (or `--agent-model`), as a child process with the inference config
+each agent of `--agent-model` (a comma list; empty: `shared.agent_models`), as a child process with the inference config
 (`shared.inference_config`): the agent's trajectories, and the evaluation of its answers
 (`eval/generation/accuracy.jsonl`, the correctness y of training). Settings: `generate.workers` (`null` = auto), `quiet`.
 
@@ -434,24 +434,26 @@ that failed for good (a hidden name stated or a broken layout) are banked as fai
 
 Stage filter decides what the training stages train on, on CPU, and writes it under `filter/{teacher}_{backend}/` (one folder
 per teacher and backend) for every student. Input: `--dataset` (a comma list; default `shared.training_datasets`, a
-dataset not built skipped with a warning; a listed one not built stops the stage) and `--subset` (`sft`, `rl`, `val`,
-a comma list; default all three). **The datasets of one call are pooled**: every balance runs over all of them, so pass
-together the datasets trained on together. One file per split, so a call on some splits keeps the others:
+dataset not built skipped with a warning; a listed one not built stops the stage), `--subset` (`sft`, `rl`, `val`,
+a comma list; default all three) and `--agent-model` (a comma list; default `oss_20b`; an agent without a run on a
+split of a dataset stops the stage). **The datasets and agents of one call are pooled**: every balance runs over all of
+them, so pass together the datasets and agents trained on together. The agents filtered are the ones stages sft and rl
+train on. A progress bar counts the episodes replayed per split (off a terminal, a line every 10%). One file per split, so a call on some splits keeps the others:
 
 | File | Content |
 |---|---|
 | `sft_samples/sft.jsonl`, `sft_samples/val.jsonl` | the SFT samples of the train and val sets, one per line: `{set, task, bucket, dataset, split, agent_model, qid, step, y, messages, completion}` (a score sample also `wep`, `band`, `supported`) |
 | `rl_episodes/rl.jsonl`, `rl_episodes/val.jsonl` | the RL episodes of the train and val sets, one per line: `{set, dataset, split, agent_model, qid, y, teacher, ...}`: `teacher` is the replay's outcome (`ok`, or why there are no labels, e.g. `no_teacher_run`), then the teacher's labels of the episode (`teacher_wep`, `teacher_band`, `supported`, `teacher_score_good`, `behavior_cut_at`, `update_good` per bucket, `update_drops` per reason; null without them) |
-| `stats.json` | the teacher, the pool (`agent_models`, `retriever`, `agent_backend`) and per split (`splits.{split}`) its `datasets`, the ones skipped (`not_built`), the `filter` settings, the counts (`sft`, `rl`) and the warnings |
+| `stats.json` | the teacher, the runs read (`retriever`, `agent_backend`) and per split (`splits.{split}`) its `datasets` and `agent_models`, the datasets skipped (`not_built`), the `filter` settings, the counts (`sft`, `rl`) and the warnings |
 
-A call on another pool or teacher starts the folder over. Each split's episodes are
+A call on other runs (retriever, agent backend) or another teacher starts the folder over. Each split's episodes are
 read once, without beliefs. The RL train set is selected first (it needs no beliefs); then the stage makes, on
 `filter.workers` threads, the teacher's beliefs no uq run made (`runs.bank_teacher_beliefs`; banked ones are read, so a
-rerun makes only the missing ones): the gold beliefs of the RL train episodes kept and of the val episodes. Every
+rerun makes only the missing ones; a query banked as failed is not asked again): the gold beliefs of the RL train episodes kept and of the val episodes. Every
 episode then takes its gold beliefs from the bank; one without them is left out (`episodes_no_gold_beliefs` in the
 counts; the RL train set is balanced by y again, not refilled). Stage sft and stage rl read the files of
-their teacher's folder, stop when the pool or the teacher of `stats.json` is not the config's or their split (sft:
-`sft`, rl: `rl`) was not filtered or was filtered on other datasets than the val split, and record `stats.json` in their run's `config.json`; stage rl loads only the
+their teacher's folder, stop when the runs read or the teacher of `stats.json` are not the config's or their split (sft:
+`sft`, rl: `rl`) was not filtered or was filtered on other datasets or agents than the val split, and record `stats.json` in their run's `config.json`; stage rl loads only the
 trajectories of the episodes in `rl_episodes/`, and leaves out (and reports) an episode no longer in its run or judged
 again since (another y). Run it again after more trajectories or teacher beliefs.
 
@@ -554,9 +556,9 @@ are split. By default (`sft.packing: false`) a micro-batch is padded rows of sam
 runs only at each row's reply tokens (the vocabulary is ~250k). With `sft.packing: true` a micro-batch is one row of
 flattened samples: the position ids restart at every sample, so attention stays within a sample, and the sequence
 bounds stop the Gated DeltaNet state at its end (FLA's kernel); the short convolution before it is run once per
-sample (`batching.enable_packing`: transformers' torch fallback, used as the `causal_conv1d` package is not
-installed, ignores the bounds). A packed run first compares the packed loss with one row per sample on a few samples
-and stops beyond 0.02 nats (and when no convolution could be patched). Measured on one H100 (Qwen3.5-4B, LoRA r 64, gradient checkpointing, 2026-12-16):
+sample (`batching.enable_packing`: transformers gives the convolution no bounds, with the `causal_conv1d` kernel as
+with its torch fallback). A packed run first compares the packed loss with one row per sample on a few samples
+and stops beyond 0.02 nats (and when no convolution could be patched). Measured on one H100 (Qwen3.5-4B, LoRA r 64, gradient checkpointing, 2026-12-16, before the `causal_conv1d` kernel was installed):
 padded ~4.9k tokens/s at 29 GB peak; packed ~2.1k tokens/s (the packed attention mask rules out the flash kernel),
 the same losses. `sft.gradient_checkpointing` (default on): off is ~40% faster but runs out of memory above ~8k
 tokens per pass.
@@ -583,8 +585,10 @@ records its start model in its `config.json`.
 (`rl.beliefs: own`, run `rl_own_init`), one update call per search iteration with a passage, then the final score.
 Each iteration draws `episodes_per_batch` episodes (a new shuffled order every epoch) and runs `group_size` chains per
 episode (the GRPO group), all on the same fixed trajectory, at temperature 0.7. All chains run at once, each in its own
-thread; their pending calls are generated together, one vLLM batch per round. Each chain's final-score call gets
-`scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}_{backend}/rl_episodes/{rl,val}.jsonl`).
+thread, on vLLM's async engine: a chain's next call goes out as soon as its last reply is back (continuous batching, no
+waiting for the other chains), and the call of the chain with the most search steps left goes first (vLLM priority
+scheduling), so the longest chains, which bound the rollout's time, never queue behind short ones. Each chain's
+final-score call gets `scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}_{backend}/rl_episodes/{rl,val}.jsonl`).
 
 **Reward** (`shared/reward.py`). Per final-score reply $j$, with $p_j$ the probability of its WEP and $y$ the correctness of
 the agent's answer:
@@ -603,16 +607,39 @@ over the group's replies. Since the trajectory is the same for the whole group, 
 belief model only. A group whose rewards are all equal gives no gradient and is replaced by a new episode, up to
 `refill_rounds` more rollouts.
 
-**Update** (`rl/trainer.py`, Agent-BRACE's BeliefStateLMTrainer): PPO clip 0.2, dual-clip 3.0, no critic, no KL, lr
-1e-5, one epoch over the batch in mini-batches of `ppo_mini_batch_chains` chains (all the calls of a chain together),
-token-mean loss, full parameters in bf16 with stochastic-rounding AdamW. vLLM and the trainer share one GPU: the
-engine sleeps during the update and reloads the weights from `sync_dir` after it; between updates the trainer's
-weights and optimizer state wait in pinned CPU memory (allocated once, reused).
+**GPUs** (`rl/loop.py`, `rl/dist.py`). One process (rank) per GPU of the job (1 to 4), each with its own vLLM engine
+(`vllm_gpu_memory_utilization` of the GPU, no sleep) and its own copy of the trainer; the standard colocated layout
+(veRL's hybrid engine), synchronous and on-policy. Every rank draws the same episodes; they are dealt to the ranks by
+their search steps so the ranks finish together, a group stays on one rank (its advantages need no exchange), the
+refill counts are summed over the ranks. The per-iteration batch is set over all GPUs, so the settings mean the same
+whatever the GPU count.
+
+**Update** (`rl/trainer.py`, Agent-BRACE's BeliefStateLMTrainer): a fresh LoRA (`lora_r` 64, `lora_alpha` 128 on
+`sft.lora_target_modules`, no dropout) on the start model, AdamW lr 1e-4 (a LoRA's rate, about 10x Agent-BRACE's
+full-parameter 1e-5), PPO clip 0.2, dual-clip 3.0, no critic, no KL (`use_kl_loss`: KL to the start model, the LoRA
+switched off), one epoch over the batch in mini-batches of about `ppo_mini_batch_chains` chains over all GPUs (all the
+calls of a chain together), token-mean loss over the mini-batch's reply tokens on every GPU. Forward passes take
+several calls at once (padded rows of similar length, `max_tokens_per_micro_batch` tokens, the LM head on the reply
+tokens only, as stage sft); `log pi_old` is recomputed before the update (or vLLM's, `use_rollout_log_probs`). Each
+rank's loss is scaled by the mini-batch's global counts and the LoRA gradients are summed over the ranks, so the
+replicas take identical steps. After the update each rank writes the merged weights (start + LoRA, bf16) into its own
+engine through vLLM's CUDA IPC weight transfer (same GPU, no disk).
 
 **Validation**, before training and every `val_every` iterations: one greedy chain per val episode; s_T against y
-(AUROC, Brier), the mean reward and the gate rate (`validation.jsonl`). `final/` holds the checkpoint with the best
-AUROC (Brier on a tie); with no val episodes (or `val_max_episodes` 0), the last iteration's model. Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with spread, PPO
-statistics, the log-prob gap to vLLM, entropy), `validation.jsonl`, `step_{n}/`, `final/`, `config.json`.
+(AUROC, Brier), the mean reward and the gate rate (`validation.jsonl`), on at most `val_max_episodes` (120, a seeded
+pick), dealt to the ranks. `best_adapter/` holds the LoRA with the best AUROC (Brier on a tie; the start model's, a zero
+LoRA, when none beats it); at the end it is merged into `final/`; with no val episodes (or `val_max_episodes` 0), the
+last iteration's LoRA.
+
+**Resume.** Every `save_every` iterations `checkpoint/` holds the LoRA, the optimizer, the episode sampler and the best
+validation; the next `--stage rl` (any GPU count) goes on from it, so a run may span several 24 h jobs. A run made with
+other settings or episodes (`config.json`'s fingerprint) stops the stage: remove its folder. A finished run
+(`status.json`) is not trained again.
+
+Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with spread, PPO statistics, the log-prob
+gap to vLLM, entropy, rollout / update / sync seconds, generated tokens per second), `validation.jsonl`,
+`adapters/step_{n}/`, `best_adapter/`, `checkpoint/`, `status.json`, `final/`, `config.json`; `logs/rank{r}.log` of the
+ranks after the first.
 
 ## Stage evaluate: Evaluation
 

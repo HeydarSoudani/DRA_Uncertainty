@@ -1,6 +1,6 @@
 """Stage teacher: the teacher's beliefs over the generated trajectories.
 
-Per agent (``shared.agent_models``, or the one given),
+Per agent (``--agent-model``, a comma list; empty: ``shared.agent_models``),
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
 --uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
 ``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft``, ``rl`` or ``val``

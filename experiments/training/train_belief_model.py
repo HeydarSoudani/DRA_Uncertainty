@@ -16,7 +16,7 @@
               --limit (the next N prepared questions; 0 = rewrite the
               files only)
     generate  dra_inference --stage generate on --dataset / --subset (sft | rl |
-              val, or a comma list run in order) for the agent --agent-model (default oss_20b);
+              val, or a comma list run in order) for each agent of --agent-model (a comma list; default oss_20b);
               then the statistics
     teacher   dra_inference --stage uq --uq-method belief_model,verbalized_confidence
               --uq-model {--belief-teacher, default shared.belief_teacher} on the
@@ -27,7 +27,8 @@
               each query's belief init right before its updates (banked)
     filter    what is trained on (CPU), on --dataset (a comma list, pooled; default
               shared.training_datasets) / --subset (sft | rl | val, a comma list;
-              default all): first the teacher's gold beliefs no uq run made (of the
+              default all) / --agent-model (a comma list, pooled; default oss_20b;
+              the agents sft and rl train on): first the teacher's gold beliefs no uq run made (of the
               rl / val episodes; banked ones read), then the SFT samples (the
               teacher's good calls, --belief-teacher, each with its bucket, the
               neutral update samples 50/50 and the scores y-balanced over all
@@ -40,9 +41,10 @@
               merged into {BELIEF_TRAINING_ROOT}/{student}/sft/runs/{run}/final and
               served as {student}_sft_{run}; --select {run} (no training) makes a
               finished run the rl start
-    rl        GRPO over belief chains of the filtered episodes, from
-              --init-model (default the selected sft run); --beliefs gold
-              (run rl) or own (run rl_own_init)
+    rl        GRPO over belief chains of the filtered episodes (a LoRA on
+              --init-model, default the selected sft run; one rank per GPU
+              of the job, each its own vLLM engine; resumes from its
+              checkpoint); --beliefs gold (run rl) or own (run rl_own_init)
     evaluate  dra_inference --stage uq --uq-method belief_model,verbalized_confidence
               --uq-model {--belief-model} on the backend --eval-backend
               (default uq_stage.eval_backend) on --dataset / --subset (a comma list run in order;
@@ -85,7 +87,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from belief_model_training.shared.config import RL_BELIEFS, load_config
-from utils.models import AGENT_BACKENDS, TRAINED_BELIEF_RUNS, UQ_BACKENDS, UQ_MODEL_ROUTES
+from utils.models import AGENT_BACKENDS, AGENT_MODEL_TO_LLM, TRAINED_BELIEF_RUNS, UQ_BACKENDS, UQ_MODEL_ROUTES
 from indexing_corpus_dataset.training_datasets.config import (
     DEFAULT_FACT_BACKEND, DEFAULT_FACT_MODEL, DEFAULT_JUDGE_MODEL,
 )
@@ -101,7 +103,8 @@ STAGE_FLAGS = {
     "generate": {"dataset", "subset", "retriever", "agent_model", "agent_backend", "limit", "quiet"},
     "teacher":  {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_teacher",
                  "teacher_backend", "limit", "quiet"},
-    "filter":   {"dataset", "subset", "retriever", "agent_backend", "belief_teacher", "teacher_backend"},
+    "filter":   {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_teacher",
+                 "teacher_backend"},
     "sft":      {"belief_teacher", "teacher_backend", "belief_student", "select"},
     "rl":       {"retriever", "agent_backend", "belief_teacher", "teacher_backend", "belief_student",
                  "init_model", "beliefs"},
@@ -145,6 +148,16 @@ def _splits(value: str) -> list[str]:
     return splits
 
 
+def _agents(value: str) -> list[str]:
+    """The agents of an ``--agent-model`` value (comma-separated, in
+    order, without repeats); empty: every agent of shared.agent_models."""
+    agents = list(dict.fromkeys(a.strip() for a in value.split(",") if a.strip()))
+    unknown = [a for a in agents if a not in AGENT_MODEL_TO_LLM]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"unknown agents {unknown} (known: {sorted(AGENT_MODEL_TO_LLM)})")
+    return agents
+
+
 def _flag(name: str) -> str:
     return "--" + name.replace("_", "-")
 
@@ -171,7 +184,7 @@ def main() -> None:
         cfg = load_config(args.config, overrides)
     except ValueError as e:
         raise SystemExit(f"--stage {stage}: {e}")
-    agents = [args.agent_model] if args.agent_model else list(cfg.shared.agent_models)
+    agents = args.agent_model or list(cfg.shared.agent_models)
 
     if stage == "data_prepare":
         from belief_model_training.data.build import prepare_dataset
@@ -190,7 +203,7 @@ def main() -> None:
         # A comma list: spaces stripped, each dataset once (in order).
         datasets = list(dict.fromkeys(d.strip() for d in args.dataset.split(",") if d.strip())) \
             if args.dataset else None
-        run_filter(cfg, datasets or None, args.subset)
+        run_filter(cfg, datasets or None, args.subset, agents)
     elif stage == "sft":
         from belief_model_training.sft.train import run_sft
         run_sft(cfg, args.select)
@@ -218,7 +231,8 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, choices=[m for m in UQ_MODEL_ROUTES if m not in TRAINED_BELIEF_RUNS], help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question: a base --uq-model of dra_inference (not a trained belief model), called as the uq methods call it (reasoning off, the same sampling; on api its precision pin) (default: {DEFAULT_FACT_MODEL}).")
     parser.add_argument("--fact-backend", type=str, default=DEFAULT_FACT_BACKEND, choices=list(UQ_BACKENDS), help=f"data_relevance: where the fact LLM runs: api (OpenRouter, OPENROUTER_API_KEY) or vllm (a server on the job's GPUs, started only when there are facts to write and stopped before the judge; ask for a GPU) (default: {DEFAULT_FACT_BACKEND}). The fact memory keeps one model; its rows may come from either backend.")
     # ── Generation -----─────────--------------------------------------------
-    parser.add_argument("--agent-model", type=str, default="oss_20b", help="generate, teacher, evaluate: one agent (default: oss_20b).")
+    # The default is a list, so argparse does not run _agents on it (a given value equal to it is not "given").
+    parser.add_argument("--agent-model", type=_agents, default=["oss_20b"], help="generate, teacher, evaluate, filter: comma-separated agents (e.g. oss_20b,glm); generate, teacher and evaluate run each in turn, filter pools their episodes (its agents are the pool of stages sft and rl); empty: every agent of shared.agent_models (default: oss_20b).")
     parser.add_argument("--agent-backend", type=str, default="vllm", choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl, evaluate: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
     # ── Teacher ───────────────────────────----------------------------------
     parser.add_argument("--belief-teacher", type=str, default="qwen3.8_27b", help="teacher, filter, sft, rl: the teacher belief model, a --uq-model of dra_inference; sft and rl read its filter files (default: shared.belief_teacher).")
@@ -266,7 +280,7 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage teacher --dataset openresearcher --subset sft,val --quiet --limit 50 
 # python experiments/training/train_belief_model.py --stage teacher --dataset trqa_wiki12_val --subset sft,val --quiet --limit 50
 
-# python experiments/training/train_belief_model.py --stage filter --dataset infoseek_hard,frames,webshaper,openresearcher --subset sft,val
+# python experiments/training/train_belief_model.py --stage filter --dataset infoseek_hard,frames,webshaper,openresearcher --subset sft,val --agent-model oss_20b
 
 # python experiments/training/train_belief_model.py --stage sft
 # python experiments/training/train_belief_model.py --stage evaluate --belief-model qwen3.5_4b_sft_lr0.0001_s0 --dataset infoseek_hard --subset val

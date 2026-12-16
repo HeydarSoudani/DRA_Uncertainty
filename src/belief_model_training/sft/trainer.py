@@ -36,7 +36,7 @@ from utils.io import read_jsonl
 from utils.models import student_weights
 
 from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
-from ..shared.student import load_student, text_tokenizer, tokenize_sample
+from ..shared.student import load_adapter, load_student, save_adapter, text_tokenizer, tokenize_sample
 from . import batching
 from .sweep import (
     ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec, remove_leftovers,
@@ -115,22 +115,6 @@ def describe(sets: SampleSets, max_length: int, task_repeat: Dict[str, int]) -> 
 
 # ── Checkpoints ─────────────────────────────────────────────────────────────
 
-def _save_adapter(model, target: Path) -> None:
-    """The LoRA weights of *model* to *target* (replaced whole, never half written)."""
-    tmp = target.with_name(target.name + ".tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    model.save_pretrained(str(tmp))
-    shutil.rmtree(target, ignore_errors=True)
-    tmp.rename(target)
-
-
-def _load_adapter(model, source: Path) -> None:
-    from peft import set_peft_model_state_dict
-    from safetensors.torch import load_file
-
-    set_peft_model_state_dict(model, load_file(str(source / "adapter_model.safetensors")))
-
-
 def _copy_adapter(source: Path, target: Path) -> None:
     """The adapter files of checkpoint *source* to *target* (replaced whole)."""
     tmp = target.with_name(target.name + ".tmp")
@@ -148,7 +132,7 @@ def _latest_checkpoint(run_dir: Path) -> Optional[Path]:
 def _save_checkpoint(run_dir: Path, epoch: int, model, optimizer, scheduler, metrics: Dict[str, Any]) -> None:
     root = run_dir / CHECKPOINTS
     target = root / f"epoch_{epoch}"
-    _save_adapter(model, target)
+    save_adapter(model, target)
     torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
                 "torch_rng": torch.get_rng_state(),
                 "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
@@ -160,7 +144,7 @@ def _save_checkpoint(run_dir: Path, epoch: int, model, optimizer, scheduler, met
 
 
 def _resume(checkpoint: Path, model, optimizer, scheduler) -> Dict[str, Any]:
-    _load_adapter(model, checkpoint)
+    load_adapter(model, checkpoint)
     state = torch.load(checkpoint / _STATE_FILE, weights_only=False)
     optimizer.load_state_dict(state["optimizer"])
     scheduler.load_state_dict(state["scheduler"])
@@ -362,7 +346,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     if not (best_adapter / "adapter_model.safetensors").exists():
         raise RuntimeError(f"no best adapter at {best_adapter} (best epoch {metrics['best_epoch']}): remove "
                            f"{run_dir} to train the run again")
-    _load_adapter(model, best_adapter)
+    load_adapter(model, best_adapter)
     merged = model.merge_and_unload()
     final = paths.sft_run_final(spec.name)
     tmp = final.with_name(final.name + ".tmp")

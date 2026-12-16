@@ -3,10 +3,14 @@ server on the job's GPUs only while it makes beliefs not banked yet).
 
 Input: the training datasets (``--dataset``, a comma list; default
 ``shared.training_datasets``, a dataset not built skipped with a warning;
-a listed one not built stops the stage) and the splits (``--subset``: sft,
-rl, val, a comma list; default all three).  The datasets of one call are
-pooled: every balance is over all of them, so pass together the datasets
-trained on together.
+a listed one not built stops the stage), the splits (``--subset``: sft,
+rl, val, a comma list; default all three) and the agents (``--agent-model``,
+a comma list; default oss_20b; one without a run on a split of a dataset
+stops the stage).  The datasets and agents of one call are pooled: every
+balance is over all of them, so pass together the datasets and agents
+trained on together.  The agents filtered are the ones stages sft and rl
+train on (``shared.agent_models`` is only what an empty --agent-model
+means).
 
 Each split's episodes are read once, without beliefs (finished, judged,
 answered).  The RL train set is selected first (the length rule, then
@@ -32,25 +36,27 @@ student, one file per split, so a call on some splits keeps the others:
   y, teacher, ...}``: ``teacher`` is the replay's outcome (``ok``, or why
   there is no teacher label, e.g. ``no_teacher_run``), then the teacher's
   labels (``samples.Replayed.labels``; null without them);
-* ``stats.json``: the teacher, the pool (agents, retriever, agent
-  backend) and per split (``splits``) its datasets, the ones not built
-  (skipped), the ``filter`` settings, the counts (kept, left out by
+* ``stats.json``: the teacher, the runs read (retriever, agent backend)
+  and per split (``splits``) its datasets and agents (``agent_models``),
+  the datasets not built (skipped), the ``filter`` settings, the counts (kept, left out by
   reason; in total and per dataset) and the warnings.  A call on another
   pool or teacher's folder starts it over (the files of the other splits
   removed).  The splits trained together (sft with val, rl with val)
-  must be filtered on the same datasets (``read_filter_stats``).
+  must be filtered on the same datasets and agents (``read_filter_stats``).
 
 The rules are ``filtering.rules`` (its docstring states them all).  Stage
 sft reads the samples, stage rl the episodes (``load_selected_episodes``),
-both from the folder of their teacher; both stop when the pool of
-``stats.json`` is not the config's, their split was not filtered, its
-val split was filtered on other datasets, or a dataset not
+both from the folder of their teacher; both stop when the runs read
+(``stats.json``: retriever, agent backend) are not the config's, their
+split was not filtered, its val split was filtered on other datasets or
+agents, or a dataset not
 built then is built now (``read_filter_stats``), and record the stats in
 their run.
 """
 
 import contextlib
 import json
+import logging
 import shutil
 from collections import Counter
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -60,8 +66,8 @@ from utils.io import read_jsonl, write_jsonl
 
 from ..shared.config import RunPaths, TrainingConfig
 from ..shared.runs import (
-    DocumentStore, Episode, attach_gold_beliefs, bank_teacher_beliefs, built_datasets, dataset_built, gold_annotated,
-    load_episodes, not_built_message, read_gold_rows, teacher_bank,
+    DocumentStore, Episode, attach_gold_beliefs, bank_teacher_beliefs, built_datasets, dataset_built, find_run,
+    gold_annotated, load_episodes, not_built_message, read_gold_rows, teacher_bank,
 )
 from .rules import balance_y, episode_drop_reason
 from .samples import SETS, Replayed, build_set, replay_all
@@ -76,10 +82,10 @@ _NO_LABELS = {"teacher_wep": None, "teacher_band": None, "supported": None, "tea
 
 
 def _pool(cfg: TrainingConfig) -> Dict[str, Any]:
-    """The episode pool of *cfg*: what the filtered files were drawn from
-    (the datasets are per split, in ``splits``)."""
+    """The runs of *cfg* the filtered files were drawn from (the datasets
+    and agents are per split, in ``splits``)."""
     sh = cfg.shared
-    return {"agent_models": list(sh.agent_models), "retriever": sh.retriever, "agent_backend": sh.agent_backend}
+    return {"retriever": sh.retriever, "agent_backend": sh.agent_backend}
 
 
 def _set_of(split: str, sets: Dict[str, str]) -> str:
@@ -168,7 +174,8 @@ def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]
             annotated = gold_annotated(dataset)
             queries = {qid: q for qid, q in queries.items() if qid in annotated}
         bank = teacher_bank(dataset, cfg.teacher, kind)
-        queries = {qid: q for qid, q in queries.items() if not bank.lookup(qid, q)}
+        # None: never made (a failed one is banked as [] and left out, not asked again).
+        queries = {qid: q for qid, q in queries.items() if bank.lookup(qid, q) is None}
         if queries:
             missing[dataset] = queries
     if not missing:
@@ -229,10 +236,24 @@ def _datasets(cfg: TrainingConfig, datasets: Optional[Sequence[str]], not_built:
     return list(datasets)
 
 
+def _check_runs(cfg: TrainingConfig, datasets: Sequence[str], splits: Sequence[str],
+                agent_models: Sequence[str]) -> None:
+    """Stops when an agent of *agent_models* has no run on a split of a
+    dataset (stage generate not run): the pool would miss it silently."""
+    sh = cfg.shared
+    missing = [f"{d}/{s}/{a}" for s in splits for d in datasets for a in agent_models
+               if find_run(cfg.inference_output, d, s, sh.retriever, a, sh.agent_backend) is None]
+    if missing:
+        raise SystemExit(f"[stage filter] no run (retriever {sh.retriever}, agent backend {sh.agent_backend}) "
+                         f"for {', '.join(missing)}: run --stage generate and teacher on them, or leave the "
+                         "agent out of --agent-model")
+
+
 def run_filter(cfg: TrainingConfig, datasets: Optional[Sequence[str]] = None,
-               splits: Optional[Sequence[str]] = None) -> None:
-    """Stage filter on *datasets* (None: ``shared.training_datasets``) and
-    *splits* (None: all of ``SPLITS``)."""
+               splits: Optional[Sequence[str]] = None, agent_models: Sequence[str] = ("oss_20b",)) -> None:
+    """Stage filter on *datasets* (None: ``shared.training_datasets``),
+    *splits* (None: all of ``SPLITS``) and *agent_models* (pooled; the
+    agents stages sft and rl train on)."""
     sh = cfg.shared
     unknown = sorted(set(splits or []) - set(SPLITS))
     if unknown:
@@ -245,12 +266,16 @@ def run_filter(cfg: TrainingConfig, datasets: Optional[Sequence[str]] = None,
     datasets = _datasets(cfg, datasets, not_built)
     # The datasets of shared.training_datasets skipped (not built); none for a --dataset list.
     skipped = [] if asked is not None else [d for d in sh.training_datasets if d not in datasets]
-    print(f"[stage filter] teacher {cfg.teacher}; datasets {datasets}; splits {splits}; "
+    agent_models = list(agent_models)
+    if not agent_models:
+        raise SystemExit("[stage filter] no agent: pass --agent-model")
+    print(f"[stage filter] teacher {cfg.teacher}; datasets {datasets}; splits {splits}; agents {agent_models}; "
           f"settings {json.dumps(settings)}; output {paths.filter_dir}")
+    _check_runs(cfg, datasets, splits, agent_models)
     stats = _start_stats(cfg, paths)
 
     # Each split's episodes, read once, without beliefs.
-    loaded = {split: load_episodes(cfg.inference_output, datasets, split, sh.agent_models,
+    loaded = {split: load_episodes(cfg.inference_output, datasets, split, agent_models,
                                    sh.retriever, None, sh.agent_backend, tag="[stage filter]")
               for split in splits}
     warnings: Dict[str, List[str]] = {split: list(not_built) for split in splits}
@@ -275,10 +300,13 @@ def run_filter(cfg: TrainingConfig, datasets: Optional[Sequence[str]] = None,
         rl_counts["rl"]["y_balanced_out"] += len(episodes["rl"]) - len(rebalanced)
         episodes["rl"] = sorted(rebalanced, key=lambda ep: ep.key)
 
+    # The belief model logs each replayed episode's beliefs at INFO, one line per episode over the bar.
+    logging.getLogger("uncertainty_quantification.methods.belief_model").setLevel(logging.WARNING)
     store = DocumentStore()
     for split in splits:
-        replayed = replay_all(cfg, episodes[split], store)
-        entry: Dict[str, Any] = {"datasets": datasets, "not_built": skipped, "filter": settings}
+        replayed = replay_all(cfg, episodes[split], store, desc=f"[stage filter] replay {split}")
+        entry: Dict[str, Any] = {"datasets": datasets, "agent_models": agent_models, "not_built": skipped,
+                                 "filter": settings}
         n_no_gold = sum(no_gold[split].values())
         if split in SETS.values():
             set_name = _set_of(split, SETS)
@@ -310,12 +338,13 @@ def run_filter(cfg: TrainingConfig, datasets: Optional[Sequence[str]] = None,
 
 def read_filter_stats(cfg: TrainingConfig, paths: RunPaths, tag: str, splits: Sequence[str]) -> Dict[str, Any]:
     """``filter/{teacher}/stats.json``; stops when stage filter has not
-    run on *splits* (the ones the stage needs), or ran on another pool
-    than *cfg*'s (agents, retriever, agent backend) or with another
-    teacher, or skipped a dataset that is built now, or when the val
-    split was filtered on other datasets than *splits* (its samples or
-    episodes would validate another mix).  The datasets of each split are
-    printed, and the ones skipped as warnings."""
+    run on *splits* (the ones the stage needs), or read other runs than
+    *cfg*'s (retriever, agent backend) or ran with another teacher, or
+    skipped a dataset that is built now, or when the val split was
+    filtered on other datasets or agents than *splits* (its samples or
+    episodes would validate another mix).  The datasets and agents of
+    each split are printed (the agents are the ones trained on), and the
+    datasets skipped as warnings."""
     if not paths.filter_stats.exists():
         raise SystemExit(f"{tag} {paths.filter_stats} not found: run --stage filter first")
     stats = json.loads(paths.filter_stats.read_text())
@@ -323,23 +352,30 @@ def read_filter_stats(cfg: TrainingConfig, paths: RunPaths, tag: str, splits: Se
     changed = {k: (stats.get(k), v) for k, v in pool.items() if stats.get(k) != v}
     if changed:
         details = "; ".join(f"{k}: filter {old}, config {new}" for k, (old, new) in changed.items())
-        raise SystemExit(f"{tag} the filtered files are of another pool ({details}): run --stage filter again")
+        raise SystemExit(f"{tag} the filtered files are of other runs ({details}): run --stage filter again")
     missing = [s for s in splits if s not in stats["splits"]]
     if missing:
         raise SystemExit(f"{tag} stage filter has not run on {missing}: run --stage filter --subset "
                          f"{','.join(missing)}")
+    no_agents = [s for s, e in stats["splits"].items() if s in splits or s == "val" if "agent_models" not in e]
+    if no_agents:
+        raise SystemExit(f"{tag} {no_agents} filtered before the agents were recorded: run --stage filter "
+                         f"--subset {','.join(no_agents)} again")
     val = stats["splits"].get("val")
     for split in splits:
         entry = stats["splits"][split]
-        if split != "val" and val is not None and sorted(entry["datasets"]) != sorted(val["datasets"]):
-            raise SystemExit(f"{tag} {split} was filtered on {entry['datasets']}, val on {val['datasets']}: "
-                             f"run --stage filter --subset {split},val on the same --dataset")
+        if split == "val" or val is None:
+            continue
+        for key, flag in (("datasets", "--dataset"), ("agent_models", "--agent-model")):
+            if sorted(entry[key]) != sorted(val[key]):
+                raise SystemExit(f"{tag} {split} was filtered on {key} {entry[key]}, val on {val[key]}: "
+                                 f"run --stage filter --subset {split},val on the same {flag}")
     for split, entry in stats["splits"].items():
         built_now = [d for d in entry.get("not_built", []) if dataset_built(d)]
         if split in splits and built_now:
             raise SystemExit(f"{tag} {split}: {built_now} were not built when stage filter ran and are now: "
                              "run --stage filter again")
-        print(f"{tag} filtered {split}: datasets {entry.get('datasets')}")
+        print(f"{tag} filtered {split}: datasets {entry.get('datasets')}; agents {entry.get('agent_models')}")
         for dataset in entry.get("not_built", []):
             print(f"{tag} WARNING {split}: {dataset} not built yet, not in the filtered files")
     return stats
@@ -358,7 +394,8 @@ def load_selected_episodes(cfg: TrainingConfig, paths: RunPaths, set_name: str, 
     wanted = {f"{r['dataset']}/{r['split']}/{r['agent_model']}/{r['qid']}": r["y"] for r in rows}
     sh = cfg.shared
     datasets = sorted({r["dataset"] for r in rows})
-    loaded = load_episodes(cfg.inference_output, datasets, RL_SETS[set_name], sh.agent_models, sh.retriever,
+    agent_models = sorted({r["agent_model"] for r in rows})   # the agents stage filter took
+    loaded = load_episodes(cfg.inference_output, datasets, RL_SETS[set_name], agent_models, sh.retriever,
                            cfg.teacher, sh.agent_backend, tag=tag, wanted=set(wanted))
     episodes = [ep for ep in loaded if ep.y == wanted[ep.key]]
     missing, rejudged = len(wanted) - len(loaded), len(loaded) - len(episodes)

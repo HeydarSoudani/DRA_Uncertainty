@@ -12,7 +12,8 @@ each finished item prints one line instead:
   one line per finished query, and a line per busy worker when no query
   finished for a while.
 * :class:`StepBar` / :func:`step_iter`: one bar per eval step (loading the
-  results, the judge calls); off a terminal one line when the step ends.
+  results, the judge calls); off a terminal one line when the step ends
+  (and, with *report_every*, one line each time that share of it is done).
 """
 
 import sys
@@ -173,18 +174,30 @@ class WorkerBars:
 
 
 class StepBar:
-    """One bar for one eval step; off a terminal one line when it closes."""
+    """One bar for one eval step; off a terminal one line when it closes,
+    and with *report_every* (a share of *total*, e.g. 0.1) one line each
+    time that share more is done."""
 
-    def __init__(self, total: int, desc: str, unit: str = "it"):
+    def __init__(self, total: int, desc: str, unit: str = "it", report_every: Optional[float] = None):
         self.desc, self.total, self.n = desc, total, 0
         self.live = live_bars()
         self.start = time.time()
+        self._lock = threading.Lock()
+        self._step = max(1, round(total * report_every)) if report_every and total else None
+        self._next = self._step
         self.bar = tqdm(total=total, desc=desc, unit=unit, bar_format=_STEP_FORMAT,
                         dynamic_ncols=True, disable=not self.live)
 
     def update(self, n: int = 1) -> None:
-        self.n += n
-        self.bar.update(n)
+        """Thread-safe."""
+        with self._lock:
+            self.n += n
+            self.bar.update(n)
+            if self.live or self._step is None or self.n >= self.total or self.n < self._next:
+                return
+            while self._next <= self.n:
+                self._next += self._step
+            print(f"{self.desc} {self.n}/{self.total} [{_elapsed(self.start)}]", flush=True)
 
     def close(self) -> None:
         self.bar.close()

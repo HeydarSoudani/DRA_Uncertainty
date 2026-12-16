@@ -42,7 +42,7 @@ or score; ``bucket``: ``filtering.rules``; a score sample also has
 
 import json
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
@@ -255,11 +255,21 @@ def replay_teacher(episode: Episode, store: DocumentStore, teacher: str) -> Repl
     return Replayed(episode, samples, "ok", episode_labels)
 
 
-def replay_all(cfg: TrainingConfig, episodes: List[Episode], store: DocumentStore) -> List[Replayed]:
-    """:func:`replay_teacher` of each of *episodes* (in order), on
-    ``filter.workers`` threads."""
-    with ThreadPoolExecutor(max_workers=cfg.filter.workers) as pool:
-        return list(pool.map(lambda ep: replay_teacher(ep, store, cfg.teacher), episodes))
+def replay_all(cfg: TrainingConfig, episodes: List[Episode], store: DocumentStore,
+               desc: str = "[stage filter] replay") -> List[Replayed]:
+    """:func:`replay_teacher` of each of *episodes* (returned in their
+    order), on ``filter.workers`` threads, under a progress bar *desc*
+    (off a terminal a line every 10%)."""
+    from utils.progress import StepBar
+
+    out: List[Optional[Replayed]] = [None] * len(episodes)
+    with ThreadPoolExecutor(max_workers=cfg.filter.workers) as pool, \
+            StepBar(len(episodes), desc, unit="ep", report_every=0.1) as bar:
+        futures = {pool.submit(replay_teacher, ep, store, cfg.teacher): i for i, ep in enumerate(episodes)}
+        for future in as_completed(futures):
+            out[futures[future]] = future.result()
+            bar.update()
+    return out
 
 
 def init_completion(beliefs: List[Dict[str, Any]]) -> str:
