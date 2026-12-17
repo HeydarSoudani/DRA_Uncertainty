@@ -32,8 +32,8 @@
               rl / val episodes; banked ones read), then the SFT samples (the
               teacher's good calls, --belief-teacher, each with its bucket, the
               neutral update samples 50/50 and the scores y-balanced over all
-              datasets, and the gold init of each query) and the RL episodes (with
-              the teacher's labels), one file per split under
+              datasets, and the gold init of each query) and the RL episodes, one
+              file per split under
               {BELIEF_TRAINING_ROOT}/filter/{teacher} (rules: the filter section)
     sft       LoRA SFT sweep of --belief-student (default shared.belief_student) on the
               filtered samples: one run per sft.learning_rates x sft.seeds, one per GPU

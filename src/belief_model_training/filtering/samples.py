@@ -12,7 +12,9 @@ replayed through the belief model (``chain.run_chain`` with a
 prompts are the belief model's own, byte for byte.  The replay is checked
 against the saved file (the same calls, the same belief after every step,
 the same s_T); an episode whose replay differs gives no sample
-(``replay_mismatch``).  The saved file keeps a call's last reply only: a
+(``replay_mismatch``); one whose teacher run was saved on silver beliefs
+(its gold beliefs were rejected then and made since) gives none either
+(``teacher_on_silver``, with a warning: stage teacher makes it again).  The saved file keeps a call's last reply only: a
 call whose reply came from a parse retry (a ``parse (attempt k)`` error in
 its record) was answered to the retry prompt, not to the first one, so it
 gives no sample (``retried``).  The replayed steps are labelled against
@@ -23,9 +25,6 @@ keep the good calls, each with its bucket, and balance the set (pooled
 over every dataset): the score samples by y, the neutral update samples
 50/50 with the other update samples.
 
-The same replay gives each episode's teacher labels (``Replayed.labels``),
-kept on its RL row (``filtering.run``).
-
 **Init.**  One sample per query of the split's episodes (each query once,
 whatever its agents): the init prompt of the dataset (its shape and cap;
 the question only, as at inference) and the query's gold beliefs (made
@@ -34,10 +33,11 @@ every chain starts from) as the reply, in the prompt example's layout.  A
 query with more gold beliefs than the prompt's cap gives none
 (``init_over_cap``).
 
-Each sample: ``{set, task, bucket, dataset, split, agent_model, qid, step,
-messages, completion, y}`` (``set``: train or val; ``task``: init, update
-or score; ``bucket``: ``filtering.rules``; a score sample also has
-``wep``, ``band`` and ``supported``).
+Each sample: ``{task, bucket, dataset, qid, agent_model, step, y,
+messages, completion}`` (``task``: init, update or score; ``bucket``:
+``filtering.rules``; ``agent_model``, ``step`` and ``y`` None on an init
+sample; a score sample also has ``wep`` and ``supported``), written in the
+format of ``filtering.sample_files``.
 """
 
 import json
@@ -55,14 +55,17 @@ from ..shared.inference import belief_schema_version, belief_uq_run
 from ..shared.reward import score_probability, step_passes
 from ..shared.runs import DocumentStore, Episode
 from .rules import (
-    INIT_BUCKET, balance_y, band_of, cap_neutral, score_bucket, score_drop_reason, unclean_issues,
+    INIT_BUCKET, balance_y, cap_neutral, score_bucket, score_drop_reason, unclean_issues,
     update_bucket, update_drop_reason,
 )
+from .sample_files import SETS
 
-#: The split of each sample set.
-SETS = {"train": "sft", "val": "val"}
 #: The call kinds, in the order of the stats.
 TASKS = (INIT, UPDATE, SCORE)
+#: Outcome of an episode whose teacher run was saved on silver beliefs
+#: while the query has gold beliefs now (made since): stage teacher runs
+#: it again on them (``teacher.run.redo_silver_fallbacks``).
+TEACHER_ON_SILVER = "teacher_on_silver"
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -76,7 +79,6 @@ class Replayed(NamedTuple):
     episode: Episode
     samples: List[Dict[str, Any]]
     outcome: str                        # ``ok`` or why it gave no sample
-    labels: Optional[Dict[str, Any]]    # the teacher's labels of the episode (``ok`` only)
 
 
 @lru_cache(maxsize=None)
@@ -134,6 +136,9 @@ def _read_teacher(episode: Episode, teacher: str):
     query = queries.get(episode.qid)
     if query is None:
         return "no_teacher_belief", [], None
+    if (query.meta.get("belief_info") or {}).get("gold_missing"):
+        # Saved on silver beliefs (its gold ones were rejected then): no replay from the gold ones.
+        return TEACHER_ON_SILVER, [], None
     _, steps, final = read_uq_query(episode.run_dir, belief_uq_run(teacher, episode.dataset, GOLD_BELIEFS), episode.qid, query)
     return "ok", steps, final
 
@@ -160,57 +165,49 @@ def _retried(record: Optional[Dict[str, Any]]) -> bool:
     return any("parse (attempt" in str(e) for e in (record or {}).get("errors") or [])
 
 
-def _update_drop(record: Dict[str, Any], saved: Dict[str, Any], label: Any) -> Tuple[Optional[Dict[str, Any]], bool]:
-    """``(drop, cut)`` of one update call (rules 1 to 3): the drop record
-    (None: a sample) and whether the chain is cut at it (a failed format
-    gate or a behavior failure; an unclean or retried reply is no sample
-    and no cut)."""
+def _update_drop(record: Dict[str, Any], saved: Dict[str, Any], label: Any) -> Optional[Dict[str, Any]]:
+    """The drop record of one update call (rules 1 to 3; None: a sample),
+    judged on its own: a failure drops this call only."""
     if not step_passes(record):
-        return {"drop": "gate_failed"}, True
+        return {"drop": "gate_failed"}
     reason = update_drop_reason(label)
     if reason is not None:
-        return {"drop": reason}, True
+        return {"drop": reason}
     unclean = unclean_issues(record)
     if unclean:
-        return {"drop": "unclean", "codes": unclean}, False
+        return {"drop": "unclean", "codes": unclean}
     if _retried(saved):
-        return {"drop": "retried"}, False
-    return None, False
+        return {"drop": "retried"}
+    return None
 
 
 def replay_teacher(episode: Episode, store: DocumentStore, teacher: str) -> Replayed:
     """The calls of one episode as samples (a call that is no sample is
-    marked ``drop`` with the reason, rules 1 to 4), its outcome and its
-    teacher labels."""
+    marked ``drop`` with the reason, rules 1 to 4) and its outcome."""
     from evaluation.uq.belief_model import step_labels
 
     outcome, steps, final = _read_teacher(episode, teacher)
     if outcome != "ok":
-        return Replayed(episode, [], outcome, None)
+        return Replayed(episode, [], outcome)
     replies = {(UPDATE, s["iteration"]): s["reply"] for s in steps if s.get("called") and s.get("reply") is not None}
     if final is not None and final.get("reply") is not None:
         replies[(SCORE, final["iteration"])] = final["reply"]
     client = ReplayClient(replies)
     result = run_chain(episode, client, store)
     if result.error is not None or client.unexpected or len(result.steps) != len(steps):
-        return Replayed(episode, [], "replay_mismatch", None)
+        return Replayed(episode, [], "replay_mismatch")
     for got, saved in zip(result.steps, steps):
         if got["called"] != saved.get("called") or not _same(got["beliefs"], saved.get("beliefs")):
-            return Replayed(episode, [], "replay_mismatch", None)
+            return Replayed(episode, [], "replay_mismatch")
     if (final or {}).get("certainty") != (result.final or {}).get("certainty"):
-        return Replayed(episode, [], "replay_mismatch", None)
+        return Replayed(episode, [], "replay_mismatch")
 
     relevant = relevant_of(episode)
     labels = step_labels(result.steps, relevant)
     wep = _final_wep(final)
     supported = _supported(final, relevant)
-    base = {"dataset": episode.dataset, "split": episode.split, "agent_model": episode.agent_model,
-            "qid": episode.qid, "y": episode.y}
+    base = {"dataset": episode.dataset, "qid": episode.qid, "agent_model": episode.agent_model, "y": episode.y}
     samples = []
-    good_buckets: Counter = Counter()     # each update call by its own rules (the cut aside)
-    update_drops: Counter = Counter()
-    cut_at: Optional[int] = None
-    score_good: Optional[bool] = None
     for call in client.calls:
         if call.attempt != 1 or call.kind not in (UPDATE, SCORE):
             continue
@@ -218,27 +215,16 @@ def replay_teacher(episode: Episode, store: DocumentStore, teacher: str) -> Repl
         bucket: Optional[str] = None
         if call.kind == UPDATE:
             k = call.step - 1
-            own, own_cut = _update_drop(result.steps[k], steps[k], labels[k])
-            if own is None:
+            drop = _update_drop(result.steps[k], steps[k], labels[k])
+            if drop is None:
                 bucket = update_bucket(labels[k])
-                good_buckets[bucket] += 1
-            else:
-                update_drops[own["drop"]] += 1
-            if cut_at is not None:
-                # Counted apart: the calls the cut leaves out that rules 1 and 2 alone would keep.
-                drop = {"drop": "after_cut", "would_pass": own is None}
-            else:
-                drop = own
-                if own_cut:
-                    cut_at = call.step
         elif score_probability(call.reply) is None:
             drop = {"drop": "gate_failed"}
         elif _retried(final):
             drop = {"drop": "retried"}
         else:
-            # Rule 4 alone: the score call is judged on its own b_T, cut or not.
+            # Rule 4: the score call is judged on its own b_T.
             reason = score_drop_reason(wep, episode.y, supported)
-            score_good = reason is None
             bucket = score_bucket(wep, episode.y)
             drop = {"drop": reason} if reason else None
         if drop:
@@ -246,13 +232,8 @@ def replay_teacher(episode: Episode, store: DocumentStore, teacher: str) -> Repl
         else:
             samples.append({**base, "task": call.kind, "bucket": bucket, "step": call.step,
                             "messages": call.messages, "completion": call.reply,
-                            **({"wep": wep, "band": band_of(wep), "supported": supported}
-                               if call.kind == SCORE else {})})
-    episode_labels = {"teacher_wep": wep, "teacher_band": band_of(wep), "supported": supported,
-                      "teacher_score_good": score_good, "behavior_cut_at": cut_at,
-                      "update_good": dict(sorted(good_buckets.items())),
-                      "update_drops": dict(sorted(update_drops.items()))}
-    return Replayed(episode, samples, "ok", episode_labels)
+                            **({"wep": wep, "supported": supported} if call.kind == SCORE else {})})
+    return Replayed(episode, samples, "ok")
 
 
 def replay_all(cfg: TrainingConfig, episodes: List[Episode], store: DocumentStore,
@@ -296,7 +277,7 @@ def init_samples(episodes: List[Episode], counts: Dict[str, Counter]) -> List[Di
             counts[ep.dataset]["init_over_cap"] += 1
             continue
         source = init_source(ep.dataset, None)
-        out.append({"dataset": ep.dataset, "split": ep.split, "agent_model": None, "qid": ep.qid, "y": None,
+        out.append({"dataset": ep.dataset, "qid": ep.qid, "agent_model": None, "y": None,
                     "task": INIT, "bucket": INIT_BUCKET, "step": None, "messages": source.messages(ep.question),
                     "completion": init_completion(ep.gold_beliefs)})
     return out
@@ -337,7 +318,7 @@ def build_set(cfg: TrainingConfig, set_name: str, episodes: List[Episode],
               replayed: List[Replayed]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """The SFT samples of one set (train: the sft split, val: the val one)
     from its *episodes* (with their gold beliefs) and their teacher
-    replays *replayed*.  Returns the rows (``set`` first) and the counts
+    replays *replayed*.  Returns the samples and the counts
     (kept and left out by reason, in total and per dataset) with the
     warnings."""
     counts: Dict[str, Counter] = {}
@@ -355,25 +336,28 @@ def build_set(cfg: TrainingConfig, set_name: str, episodes: List[Episode],
                 c[f"{s['bucket']}_good"] += 1
                 continue
             c[f"{s['task']}_{reason}"] += 1
-            if s.get("would_pass"):
-                c[f"{s['task']}_{reason}_would_pass"] += 1
             for code in s.get("codes", []):
                 c[f"unclean_{code}"] += 1
     kept = balance_set(cfg, set_name, kept, counts, warnings)
     kept += init_samples(episodes, counts)
     kept.sort(key=lambda s: (s["dataset"], s["qid"], TASKS.index(s["task"]), s["agent_model"] or "",
                              s["step"] or 0))
-    rows = []
     for s in kept:
         c = counts[s["dataset"]]
         c[f"{s['task']}_samples"] += 1
         if s["bucket"] != s["task"]:
             c[f"{s['bucket']}_samples"] += 1
-        rows.append({"set": set_name, **s})
     out = {"total": dict(sorted(_total(counts).items())),
            "by_dataset": {d: dict(sorted(c.items())) for d, c in sorted(counts.items())},
            "warnings": warnings}
-    print(f"[stage filter] sft {set_name} ({SETS[set_name]}): {len(rows)} samples")
+    on_silver = out["total"].get(f"episodes_{TEACHER_ON_SILVER}", 0)
+    if on_silver:
+        warning = (f"{on_silver} episodes without update and score samples: their teacher run was saved on silver "
+                   f"beliefs and they have gold beliefs now; run --stage teacher --subset {SETS[set_name]} again, "
+                   "then filter")
+        print(f"[stage filter] WARNING sft {set_name}: {warning}")
+        warnings.append(warning)
+    print(f"[stage filter] sft {set_name} ({SETS[set_name]}): {len(kept)} samples")
     for key in sorted(k for k in out["total"] if k.endswith("_samples")):
         print(f"[stage filter]   {key}: {out['total'][key]}")
-    return rows, out
+    return kept, out

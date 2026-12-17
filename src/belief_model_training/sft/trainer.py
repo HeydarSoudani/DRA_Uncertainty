@@ -19,33 +19,49 @@ Files of a run (``{student}/sft/runs/{name}/``): ``config.json`` (the
 fingerprint, the settings, the filter's stats), ``metrics.json`` (status,
 train loss per logged step, validation per epoch, best epoch, sample and
 reply-token counts per task, tokens per second, peak memory, wall time),
-``adapter/``, ``final/``; ``train.log`` when several runs share the job.
+``adapter/``, ``final/``, ``progress.json`` (the phase, step, smoothed loss
+and ETA, rewritten at every logged step: the sweep table of ``train``);
+``train.log`` when several runs share the job.
+
+Its lines: one every ``sft.logging_steps`` steps (epoch, step and share of
+the run, elapsed time and ETA of this job, the step's loss and its moving
+average, learning rate, gradient norm, tokens per second, peak memory), a
+progress line per quarter of each validation, one per epoch, checkpoint
+and merge, each with its time.
 """
 
 import math
+import os
 import random
 import shutil
+import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import torch
+from tqdm import tqdm
 
-from utils.io import read_jsonl
 from utils.models import student_weights
+from utils.progress import StepBar, elapsed_eta
 
+from ..filtering.sample_files import SETS, read_sft_samples
 from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
 from ..shared.student import load_adapter, load_student, save_adapter, text_tokenizer, tokenize_sample
 from . import batching
 from .sweep import (
-    ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec, remove_leftovers,
-    write_json,
+    ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, PROGRESS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec,
+    remove_leftovers, write_json,
 )
 
 _STATE_FILE = "trainer_state.pt"
 #: HF Trainer's defaults.
 MAX_GRAD_NORM, WEIGHT_DECAY = 1.0, 0.0
+#: Smoothing of the logged train loss (exponential moving average over the steps; the weight of the newest).
+LOSS_EMA = 0.1
+#: Validation: a line each time this share of its micro-batches is done (off a terminal).
+VAL_REPORT_EVERY = 0.25
 
 
 # ── Samples ─────────────────────────────────────────────────────────────────
@@ -72,11 +88,10 @@ class SampleSets:
 
 def load_sample_sets(processor, paths: RunPaths, max_length: int) -> SampleSets:
     """The filter's samples (``sft_samples/{sft,val}.jsonl``), tokenized as the inference server prompts."""
-    rows = [r for split in ("sft", "val") if paths.sft_samples(split).exists()
-            for r in read_jsonl(paths.sft_samples(split))]
+    rows = [(name, r) for name, split in SETS.items() if paths.sft_samples(split).exists()
+            for r in read_sft_samples(paths.sft_samples(split))]
     sets = SampleSets(dropped={"train": {}, "val": {}})
-    for row in rows:
-        name = row["set"]
+    for name, row in rows:
         sample = tokenize_sample(processor, row["messages"], row["completion"])
         if len(sample["input_ids"]) > max_length:
             sets.dropped[name][row["task"]] = sets.dropped[name].get(row["task"], 0) + 1
@@ -168,23 +183,76 @@ def _autocast(device: torch.device):
 
 @torch.no_grad()
 def evaluate(model, val: Dict[str, List[Dict[str, List[int]]]], budget: int, packing: bool,
-             pad_id: int) -> Dict[str, float]:
-    """The token-mean reply loss of each task's val samples."""
+             pad_id: int, desc: str = "[sft] validation") -> Dict[str, float]:
+    """The token-mean reply loss of each task's val samples, under a progress bar *desc*."""
     device = next(model.parameters()).device
+    groups = {task: list(batching.micro_batches([len(s["input_ids"]) for s in samples], range(len(samples)),
+                                                budget, packing))
+              for task, samples in val.items()}
     model.eval()
     losses = {}
     try:
-        for task, samples in val.items():
-            lengths = [len(s["input_ids"]) for s in samples]
-            total = 0.0
-            for group in batching.micro_batches(lengths, range(len(samples)), budget, packing):
-                batch = batching.to_device(batching.collate([samples[i] for i in group], packing, pad_id), device)
-                with _autocast(device):
-                    total += batching.loss_sums(model, batch).sum().item()
-            losses[task] = total / max(1, sum(batching.reply_tokens(s) for s in samples))
+        with StepBar(sum(len(g) for g in groups.values()), desc, unit="batch",
+                     report_every=VAL_REPORT_EVERY) as bar:
+            for task, samples in val.items():
+                total = 0.0
+                for group in groups[task]:
+                    batch = batching.to_device(batching.collate([samples[i] for i in group], packing, pad_id),
+                                               device)
+                    with _autocast(device):
+                        total += batching.loss_sums(model, batch).sum().item()
+                    bar.update()
+                losses[task] = total / max(1, sum(batching.reply_tokens(s) for s in samples))
     finally:
         model.train()
     return losses
+
+
+class _Progress:
+    """The run's progress: its lines' elapsed time and ETA (at this job's
+    rate: the steps it trained, its validations and checkpoints included)
+    and ``progress.json``, the sweep table's source."""
+
+    def __init__(self, run_dir: Path, name: str, total_steps: int, num_epochs: int, start_step: int,
+                 best_epoch: Optional[int], best_val: Optional[float]) -> None:
+        self.path = run_dir / PROGRESS_FILE
+        self.name, self.total_steps, self.num_epochs = name, total_steps, num_epochs
+        self.start_step = self.step = start_step
+        self.epoch = 0
+        self.best_epoch, self.best_val = best_epoch, best_val
+        self.loss_ema: Optional[float] = None
+        self.start = time.time()
+
+    def elapsed(self) -> float:
+        return time.time() - self.start
+
+    def eta_s(self) -> Optional[float]:
+        done = self.step - self.start_step
+        return self.elapsed() / done * (self.total_steps - self.step) if done > 0 else None
+
+    def timing(self) -> str:
+        """``elapsed<ETA`` of this job's part of the run."""
+        return elapsed_eta(self.elapsed(), self.step - self.start_step, self.total_steps - self.start_step)
+
+    def train_step(self, epoch: int, step: int, loss: float) -> None:
+        self.epoch, self.step = epoch, step
+        self.loss_ema = loss if self.loss_ema is None else (1 - LOSS_EMA) * self.loss_ema + LOSS_EMA * loss
+
+    def write(self, phase: str) -> None:
+        """``progress.json``: the phase (train, validation, checkpoint, merge, done) and where the run is."""
+        eta = self.eta_s()
+        write_json(self.path, {
+            "run": self.name, "phase": phase, "epoch": self.epoch, "num_epochs": self.num_epochs,
+            "step": self.step, "total_steps": self.total_steps, "loss_ema": self.loss_ema,
+            "best_epoch": self.best_epoch, "best_val_mean_loss": self.best_val,
+            "elapsed_s": round(self.elapsed(), 1), "eta_s": None if eta is None else round(eta, 1),
+            "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), "host": socket.gethostname(),
+            "job": os.environ.get("SLURM_JOB_ID"), "updated_at": time.time(),
+        })
+
+
+def _peak_memory_gb(device: torch.device) -> Optional[float]:
+    return torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else None
 
 
 def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, sets: SampleSets,
@@ -284,6 +352,9 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     best = min((e["val_mean_loss"] for e in metrics["epochs"] if e["val_mean_loss"] is not None), default=math.inf)
+    progress = _Progress(run_dir, spec.name, total_steps, sc.num_epochs, len(metrics["epochs"]) * steps_per_epoch,
+                         metrics["best_epoch"], best if math.isfinite(best) else None)
+    progress.write("train")
     for epoch in range(len(metrics["epochs"]), sc.num_epochs):
         start, tokens, epoch_loss, epoch_replies = time.time(), 0, 0.0, 0
         for i, step in enumerate(batching.step_batches(len(train), sc.global_batch_size, spec.seed, epoch)):
@@ -307,16 +378,24 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
             epoch_loss += step_loss
             epoch_replies += n_reply
             global_step = epoch * steps_per_epoch + i + 1
+            progress.train_step(epoch + 1, global_step, step_loss / n_reply)
             if global_step % sc.logging_steps == 0 or i == steps_per_epoch - 1:
                 entry = {"step": global_step, "epoch": epoch + 1, "loss": step_loss / n_reply,
-                         "lr": scheduler.get_last_lr()[0], "grad_norm": grad_norm,
+                         "loss_ema": progress.loss_ema, "lr": scheduler.get_last_lr()[0], "grad_norm": grad_norm,
                          "tokens_per_s": tokens / (time.time() - start)}
                 metrics["log"].append(entry)
+                mem = _peak_memory_gb(device)
                 print(f"{tag} epoch {epoch + 1}/{sc.num_epochs} step {global_step}/{total_steps} "
-                      f"loss {entry['loss']:.4f} lr {entry['lr']:.2e} grad {grad_norm:.3f} "
-                      f"tok/s {entry['tokens_per_s']:.0f}", flush=True)
+                      f"({100 * global_step / total_steps:.0f}%) [{progress.timing()}] "
+                      f"loss {entry['loss']:.4f} (ema {progress.loss_ema:.4f}) lr {entry['lr']:.2e} "
+                      f"grad {grad_norm:.3f} tok/s {entry['tokens_per_s']:.0f}"
+                      + (f" mem {mem:.1f}GB" if mem is not None else ""), flush=True)
+                progress.write("train")
         train_time = time.time() - start
-        val_loss = evaluate(model, val, budget, sc.packing, pad_id) if val else {}
+        if val:
+            progress.write("validation")
+        val_loss = evaluate(model, val, budget, sc.packing, pad_id,
+                            desc=f"{tag} validation epoch {epoch + 1}") if val else {}
         val_mean = sum(val_loss.values()) / len(val_loss) if val_loss else None
         if val_mean is not None and not math.isfinite(val_mean):
             raise RuntimeError(f"non-finite validation loss {val_loss} after epoch {epoch + 1}")
@@ -330,14 +409,22 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         if improved:
             best = val_mean if val_mean is not None else best
             metrics["best_epoch"] = epoch + 1
-        print(f"{tag} epoch {epoch + 1}: train loss {metrics['epochs'][-1]['train_loss']:.4f}"
+        print(f"{tag} epoch {epoch + 1}/{sc.num_epochs} done in {tqdm.format_interval(time.time() - start)} "
+              f"[{progress.timing()}]: train loss {metrics['epochs'][-1]['train_loss']:.4f}"
               + (f", val {', '.join(f'{t} {v:.4f}' for t, v in val_loss.items())}, mean {val_mean:.4f}"
-                 if val_loss else "") + f", best epoch {metrics['best_epoch']}", flush=True)
+                 if val_loss else "") + f", best epoch {metrics['best_epoch']}"
+              + (" (new best)" if improved and val_loss else ""), flush=True)
+        progress.best_epoch = metrics["best_epoch"]
+        progress.best_val = best if math.isfinite(best) else None
+        progress.write("checkpoint")
         # The checkpoint first: a job stopped before the copy of the best adapter resumes from it.
+        t0 = time.time()
         _save_checkpoint(run_dir, epoch + 1, model, optimizer, scheduler, metrics)
         if improved:
             _copy_adapter(run_dir / CHECKPOINTS / f"epoch_{epoch + 1}", run_dir / BEST_ADAPTER)
         write_json(run_dir / METRICS_FILE, metrics)
+        print(f"{tag} checkpoint of epoch {epoch + 1} saved ({run_dir / CHECKPOINTS})"
+              + (", best adapter updated" if improved else "") + f" in {tqdm.format_interval(time.time() - t0)}", flush=True)
 
     # The best epoch's adapter, merged into the student's weights.  Each step
     # can be redone: a job stopped before the run is marked done resumes from
@@ -346,6 +433,9 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     if not (best_adapter / "adapter_model.safetensors").exists():
         raise RuntimeError(f"no best adapter at {best_adapter} (best epoch {metrics['best_epoch']}): remove "
                            f"{run_dir} to train the run again")
+    progress.write("merge")
+    t0 = time.time()
+    print(f"{tag} merging the adapter of epoch {metrics['best_epoch']} into the full weights", flush=True)
     load_adapter(model, best_adapter)
     merged = model.merge_and_unload()
     final = paths.sft_run_final(spec.name)
@@ -359,5 +449,6 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     metrics["status"] = DONE
     write_json(run_dir / METRICS_FILE, metrics)
     remove_leftovers(run_dir)
-    print(f"{tag} done: epoch {metrics['best_epoch']} merged into {final} "
-          f"(served as {sh.belief_student}_sft_{spec.name})", flush=True)
+    progress.write("done")
+    print(f"{tag} done: epoch {metrics['best_epoch']} merged into {final} in {tqdm.format_interval(time.time() - t0)} "
+          f"(served as {sh.belief_student}_sft_{spec.name}); this job {tqdm.format_interval(progress.elapsed())}", flush=True)

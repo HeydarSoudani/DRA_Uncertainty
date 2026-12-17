@@ -235,7 +235,9 @@ def bank_beliefs(source: BeliefSource, queries: Dict[str, str], workers: int) ->
     counts: Counter = Counter()
     failed = []
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for qid, (beliefs, info) in step_iter(pool.map(one, queries.items()), total=len(queries), desc="Beliefs", unit="query"):
+        made = step_iter(pool.map(one, queries.items()), total=len(queries), desc="[Beliefs]", unit="query",
+                         report_every=0.1)
+        for qid, (beliefs, info) in made:
             if not beliefs:
                 failed.append(qid)
                 logger.warning("No beliefs for %s: %s", qid, info.get("errors"))

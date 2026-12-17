@@ -1,4 +1,4 @@
-"""Progress bars of the run stages (generate, belief, eval).
+"""Progress bars of the run stages (generate, belief, eval; belief training).
 
 On a terminal the bars redraw in place.  Off a terminal (an sbatch ``.out``
 file) every redraw would be appended verbatim, so the bars are off there and
@@ -14,6 +14,8 @@ each finished item prints one line instead:
 * :class:`StepBar` / :func:`step_iter`: one bar per eval step (loading the
   results, the judge calls); off a terminal one line when the step ends
   (and, with *report_every*, one line each time that share of it is done).
+* :func:`elapsed_eta`: the elapsed and remaining time of a loop that prints
+  its own lines (belief training's SFT steps and RL iterations).
 """
 
 import sys
@@ -46,6 +48,13 @@ def _elapsed(start: float) -> str:
 
 def _since(seconds: float) -> str:
     return tqdm.format_interval(seconds)
+
+
+def elapsed_eta(elapsed: float, done: float, total: float) -> str:
+    """``elapsed<remaining`` as tqdm writes it (``1:02:00<2:30:00``), the
+    remaining time at the rate so far (``?`` before any progress)."""
+    left = "?" if done <= 0 else _since(elapsed / done * max(total - done, 0))
+    return f"{_since(elapsed)}<{left}"
 
 
 class WorkerBars:
@@ -211,9 +220,10 @@ class StepBar:
         self.close()
 
 
-def step_iter(iterable: Iterable[T], total: int, desc: str, unit: str = "it") -> Iterator[T]:
-    """*iterable* under a :class:`StepBar`."""
-    with StepBar(total, desc, unit) as bar:
+def step_iter(iterable: Iterable[T], total: int, desc: str, unit: str = "it",
+              report_every: Optional[float] = None) -> Iterator[T]:
+    """*iterable* under a :class:`StepBar` (*report_every*: see there)."""
+    with StepBar(total, desc, unit, report_every=report_every) as bar:
         for item in iterable:
             yield item
             bar.update()

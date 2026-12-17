@@ -280,6 +280,25 @@ def load_uq_queries(run_dir: Union[str, Path], run: str,
             for qid, line in lines.items() if wanted is None or qid in wanted}
 
 
+def drop_uq_queries(run_dir: Union[str, Path], run: str, query_ids: Iterable[str]) -> int:
+    """Remove the queries *query_ids* from the run *run* (their summary
+    lines and detail files), so the uq stage runs them again.  Atomic,
+    under the summary's lock.  Returns the queries removed."""
+    drop = set(query_ids)
+    path = uq_queries_file(run_dir, run)
+    if not drop or not path.exists():
+        return 0
+    with _APPEND_LOCK, file_lock(path):
+        lines, _, _ = _query_lines(path, raw=True)
+        gone = drop & set(lines)
+        with atomic_open(path) as f:
+            f.writelines(text for qid, text in lines.items() if qid not in drop)
+    for qid in drop:
+        for suffix in (".jsonl", ".md"):
+            uq_detail_file(run_dir, run, qid, suffix).unlink(missing_ok=True)
+    return len(gone)
+
+
 def uq_done_queries(run_dir: Union[str, Path], run: str) -> set:
     """The query ids saved in the run *run*'s summary."""
     return set(_query_lines(uq_queries_file(run_dir, run))[0])

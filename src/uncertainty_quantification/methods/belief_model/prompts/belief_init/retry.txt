@@ -1,0 +1,4 @@
+Your list was rejected:
+{problems}
+
+Write the whole list again in the same JSON format, fixing these problems.

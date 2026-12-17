@@ -13,7 +13,8 @@
 #   --init-model (rl.init_model), --beliefs (rl.beliefs), --eval-backend (uq_stage.eval_backend)
 #
 # Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
-# writes under BELIEF_TRAINING_ROOT (src/utils/models.py: OUTPUT_ROOT/belief_training):
+# writes under BELIEF_TRAINING_ROOT (src/utils/models.py: utils.paths.TRAINING_OUTPUT_ROOT, in the project
+# space, DRA_TRAINING_OUTPUT_ROOT; run_outputs/belief_training links to it):
 # stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
 # {student}/sft/ (stage sft: runs/{run}/, sweep.json, selected.json), {student}/rl/ and {student}/rl_own_init/ (stage
 # rl); each run's final/ is served by dra_inference as {student}_sft_{run} (each
@@ -131,21 +132,21 @@ uq_stage:
 # good behavior), judged with the belief model's component metrics (src/belief_model_training/filtering/rules.py);
 # each sample has a bucket (the situation it shows):
 #   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue
-#      (an unclean or retried reply is no sample, but no cut: the belief carried on is the fixed one);
+#      (an unclean or retried reply is no sample; the belief carried on is the fixed one);
 #   2. good update (evidence uptake labels against the qrels): an evidence step raises s_t (evidence_rise)
 #      or it is already at the top and stays there (evidence_at_top), a no-evidence step does not raise it
 #      (noevidence_flat, noevidence_fall), a step without a new document leaves it as it was
 #      (nonewdoc_flat); the final update: rule 1 only (final_update);
-#   3. cut at the first behavior failure (failed format gate or rule 2): no update sample after it;
+#   3. each call on its own: a failed format gate or rule 2 drops that call only, later calls are judged alone;
 #   4. good score: supported = the final belief cites a gold document; S1 correct + supported: not low,
-#      S2 wrong: not high, S3 correct + unsupported: not high (mid fits all); judged alone, cut chain or not;
+#      S2 wrong: not high, S3 correct + unsupported: not high (mid fits all); judged alone;
 #   5. neutral 50/50: noevidence_flat + nonewdoc_flat cut to the number of the other update samples
 #      (final_update kept whole, out of the count), half per bucket, one query at a time;
 #   6. score samples balanced by y; rules 5 and 6 pooled over every dataset, on train and val alike.
 #   Init: one sample per query of the sft / val episodes: the question -> its gold beliefs.
 #   RL train set: rl_max_chain_steps, then the larger y side (pooled) cut to the smaller's size (again after
 #      the episodes without gold beliefs are left out); RL val
-#      not balanced.  Each RL row keeps the teacher's labels of the episode (null without a teacher run).
+#      not balanced.  No teacher rule selects an RL episode (the rl split is not replayed).
 #   Random picks use shared.seed.  stats.json counts each rule per split, in total and per dataset.
 filter:
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats

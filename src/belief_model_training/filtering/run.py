@@ -26,16 +26,16 @@ counts; the RL train set is balanced by y again, not refilled).
 Writes under ``{BELIEF_TRAINING_ROOT}/filter/{teacher}/``, for every
 student, one file per split, so a call on some splits keeps the others:
 
-* ``sft_samples/{sft,val}.jsonl``: the SFT samples of the train (sft) and
-  val sets: the teacher's good update and score calls
-  (``filtering.samples``, the teacher ``shared.belief_teacher`` or
-  --belief-teacher; its stage teacher must have run) and one init sample
-  per query (its gold beliefs);
+* ``sft_samples/{sft,val}.jsonl`` (and their system prompts,
+  ``{sft,val}_system_prompts.json``; the format of
+  ``filtering.sample_files``): the SFT samples of the train (sft) and val
+  sets: the teacher's good update and score calls (``filtering.samples``,
+  the teacher ``shared.belief_teacher`` or --belief-teacher; its stage
+  teacher must have run) and one init sample per query (its gold beliefs);
 * ``rl_episodes/{rl,val}.jsonl``: the RL episodes of the train (rl) and
-  val sets, one row per episode ``{set, dataset, split, agent_model, qid,
-  y, teacher, ...}``: ``teacher`` is the replay's outcome (``ok``, or why
-  there is no teacher label, e.g. ``no_teacher_run``), then the teacher's
-  labels (``samples.Replayed.labels``; null without them);
+  val sets, one row per episode ``{dataset, agent_model, qid, y}`` (the
+  split is the file's); the rl split is not replayed (no teacher run
+  needed on it);
 * ``stats.json``: the teacher, the runs read (retriever, agent backend)
   and per split (``splits``) its datasets and agents (``agent_models``),
   the datasets not built (skipped), the ``filter`` settings, the counts (kept, left out by
@@ -70,15 +70,13 @@ from ..shared.runs import (
     gold_annotated, load_episodes, not_built_message, read_gold_rows, teacher_bank,
 )
 from .rules import balance_y, episode_drop_reason
-from .samples import SETS, Replayed, build_set, replay_all
+from .sample_files import SETS, write_sft_samples
+from .samples import build_set, replay_all
 
 #: The split of each RL episode set.
 RL_SETS = {"train": "rl", "val": "val"}
 #: The splits stage filter takes (--subset), in the order it runs them.
 SPLITS = ("sft", "rl", "val")
-#: The teacher's labels of an RL row without a usable replay.
-_NO_LABELS = {"teacher_wep": None, "teacher_band": None, "supported": None, "teacher_score_good": None,
-              "behavior_cut_at": None, "update_good": None, "update_drops": None}
 
 
 def _pool(cfg: TrainingConfig) -> Dict[str, Any]:
@@ -117,21 +115,14 @@ def select_rl_train(cfg: TrainingConfig, episodes: List[Episode], warnings: List
     return kept, counts
 
 
-def rl_rows(set_name: str, replayed: List[Replayed], counts: Counter) -> List[Dict[str, Any]]:
-    """The rows of the RL episodes of *set_name*, one per replayed episode
-    with the teacher's labels; *counts* gets the episodes, by y and by
-    teacher outcome."""
+def rl_rows(episodes: List[Episode], counts: Counter) -> List[Dict[str, Any]]:
+    """The rows of the RL *episodes* of one split, one per episode;
+    *counts* gets the episodes, by y."""
     rows = []
-    for item in replayed:
-        ep = item.episode
+    for ep in episodes:
         counts["episodes"] += 1
         counts["episodes_y1" if ep.y else "episodes_y0"] += 1
-        counts[f"teacher_{item.outcome}"] += 1
-        labels = item.labels or _NO_LABELS
-        if labels["teacher_score_good"] is not None:
-            counts[f"teacher_score_good_{labels['teacher_score_good']}"] += 1
-        rows.append({"set": set_name, "dataset": ep.dataset, "split": ep.split, "agent_model": ep.agent_model,
-                     "qid": ep.qid, "y": ep.y, "teacher": item.outcome, **labels})
+        rows.append({"dataset": ep.dataset, "agent_model": ep.agent_model, "qid": ep.qid, "y": ep.y})
     rows.sort(key=lambda r: (r["dataset"], r["agent_model"], r["qid"]))
     return rows
 
@@ -174,7 +165,8 @@ def bank_episode_beliefs(cfg: TrainingConfig, kind: str, episodes: List[Episode]
             annotated = gold_annotated(dataset)
             queries = {qid: q for qid, q in queries.items() if qid in annotated}
         bank = teacher_bank(dataset, cfg.teacher, kind)
-        # None: never made (a failed one is banked as [] and left out, not asked again).
+        # None: never made, or a final failure made with fewer calls than the writer now makes
+        # (asked again); a final failure is banked as [] and left out.
         queries = {qid: q for qid, q in queries.items() if bank.lookup(qid, q) is None}
         if queries:
             missing[dataset] = queries
@@ -304,27 +296,26 @@ def run_filter(cfg: TrainingConfig, datasets: Optional[Sequence[str]] = None,
     logging.getLogger("uncertainty_quantification.methods.belief_model").setLevel(logging.WARNING)
     store = DocumentStore()
     for split in splits:
-        replayed = replay_all(cfg, episodes[split], store, desc=f"[stage filter] replay {split}")
         entry: Dict[str, Any] = {"datasets": datasets, "agent_models": agent_models, "not_built": skipped,
                                  "filter": settings}
         n_no_gold = sum(no_gold[split].values())
         if split in SETS.values():
             set_name = _set_of(split, SETS)
-            rows, counts = build_set(cfg, set_name, episodes[split], replayed)
+            replayed = replay_all(cfg, episodes[split], store, desc=f"[stage filter] replay {split}")
+            samples, counts = build_set(cfg, set_name, episodes[split], replayed)
             counts["total"]["episodes_no_gold_beliefs"] = n_no_gold
             for dataset, n in no_gold[split].items():
                 counts["by_dataset"].setdefault(dataset, {})["episodes_no_gold_beliefs"] = n
             counts["warnings"] = warnings[split] + counts["warnings"]
             path = paths.sft_samples(split)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            write_jsonl(path, rows)
-            print(f"[stage filter] wrote {len(rows)} SFT samples to {path}")
+            write_sft_samples(path, samples)
+            print(f"[stage filter] wrote {len(samples)} SFT samples to {path}")
             entry["sft"] = counts
         if split in RL_SETS.values():
             set_name = _set_of(split, RL_SETS)
             c = rl_counts[split]
             c["episodes_no_gold_beliefs"] += n_no_gold
-            rows = rl_rows(set_name, replayed, c)
+            rows = rl_rows(episodes[split], c)
             path = paths.rl_episodes(split)
             path.parent.mkdir(parents=True, exist_ok=True)
             write_jsonl(path, rows)
@@ -391,11 +382,12 @@ def load_selected_episodes(cfg: TrainingConfig, paths: RunPaths, set_name: str, 
         print(f"{tag} no {path}: no episode")
         return []
     rows = read_jsonl(path)
-    wanted = {f"{r['dataset']}/{r['split']}/{r['agent_model']}/{r['qid']}": r["y"] for r in rows}
+    split = RL_SETS[set_name]
+    wanted = {f"{r['dataset']}/{split}/{r['agent_model']}/{r['qid']}": r["y"] for r in rows}
     sh = cfg.shared
     datasets = sorted({r["dataset"] for r in rows})
     agent_models = sorted({r["agent_model"] for r in rows})   # the agents stage filter took
-    loaded = load_episodes(cfg.inference_output, datasets, RL_SETS[set_name], agent_models, sh.retriever,
+    loaded = load_episodes(cfg.inference_output, datasets, split, agent_models, sh.retriever,
                            cfg.teacher, sh.agent_backend, tag=tag, wanted=set(wanted))
     episodes = [ep for ep in loaded if ep.y == wanted[ep.key]]
     missing, rejudged = len(wanted) - len(loaded), len(loaded) - len(episodes)

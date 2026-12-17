@@ -11,10 +11,9 @@ a ``bucket``: the situation it shows (rules 2, 4).
    gate (``reward.step_passes``, ``reward.score_probability``) and, for an
    update call, has no issue of ``UNCLEAN_REPLY`` (an issue code fixed,
    or would have to fix, in the reply: ``core/issues.py``).  An unclean
-   reply is no sample, but the belief carried on is the one the code fixed,
-   so it does not cut the chain (rule 3).  A reply that came from a parse
-   retry was answered to the retry prompt, so it is no sample
-   (``retried``), and does not cut either.
+   reply is no sample (the belief carried on is the one the code fixed).
+   A reply that came from a parse retry was answered to the retry prompt,
+   so it is no sample (``retried``).
 2. **Good update** (the labels of the evidence uptake,
    ``evaluation.uq.belief_model.step_labels``, against the gold documents
    of the qrels at the run's ``min_relevance_score``): a search
@@ -30,12 +29,11 @@ a ``bucket``: the situation it shows (rules 2, 4).
 
    The final update (on the answer turn's reasoning, no document) has no
    such check: rule 1 only (``final_update``).
-3. **Cut at the first behavior failure.**  The update calls are walked in
-   order; the first one whose reply failed the format gate (the belief
-   missed that step) or failed rule 2 is no sample, nor is any update call
-   after it (``after_cut``), so every update sample's prompt holds a belief
-   made by good updates (unclean ones fixed by the code), from the gold
-   beliefs on.
+3. **Each call on its own.**  An update call whose reply failed the
+   format gate (the belief missed that step) or rule 2 is no sample, but
+   the update calls after it are judged by their own rules: the student
+   learns the behavior (e.g. raise the status on a gold document) even
+   from an input belief an earlier update got wrong.
 4. **Good score.**  ``supported``: the final belief cites a gold document
    (last belief recall > 0, ``evaluation.uq.belief_model.score``).  The
    final score call is a sample when its WEP band (``BANDS``) fits:
@@ -45,10 +43,8 @@ a ``bucket``: the situation it shows (rules 2, 4).
    * S3: a correct answer the belief does not support is not high.
 
    Mid (possible) fits every case.  The score call is judged by S1 to S3
-   alone, whether or not the chain was cut (rule 3 is for the update
-   calls): it reads b_T and the answer, and the student meets imperfect
-   beliefs at inference too; requiring an uncut chain left almost no
-   score on a wrong answer (those chains are nearly always cut).  Bucket
+   alone, whatever the update calls before it: it reads b_T and the
+   answer, and the student meets imperfect beliefs at inference too.  Bucket
    ``score_{correct|wrong}_{high|mid|low}``.
 5. **Neutral 50/50** (``cap_neutral``).  The neutral update samples
    (``NEUTRAL``) are cut at random to the number of the other update
@@ -69,8 +65,7 @@ larger y side, pooled over every dataset, is cut at random to the size of
 the smaller one (one side empty: none kept, a warning).  The episodes left
 without gold beliefs are then left out and the y balance is made again on
 the rest (the larger side cut to the smaller one; no refill).  The RL val
-set is not balanced.  No teacher rule selects an RL episode; the teacher's labels
-of the episode (rules 1 to 4) are kept on its row.
+set is not balanced.  No teacher rule selects an RL episode.
 
 Random picks use ``shared.seed``.
 """
@@ -122,7 +117,7 @@ def unclean_issues(record: Dict[str, Any]) -> List[str]:
     return sorted({i.get("code") for i in record.get("issues") or [] if i.get("code") in UNCLEAN_REPLY})
 
 
-def band_of(wep: Optional[str]) -> Optional[str]:
+def _band_of(wep: Optional[str]) -> Optional[str]:
     """The band of a final WEP (None: no WEP, or no word of the scale)."""
     for band, words in BANDS.items():
         if wep in words:
@@ -164,7 +159,7 @@ def update_bucket(label: Any) -> str:
 def score_drop_reason(wep: Optional[str], y: bool, supported: Optional[bool]) -> Optional[str]:
     """Why a final score fails rule 4's band check (None: good);
     *supported*: the final belief cites a gold document (None: unknown)."""
-    band = band_of(wep)
+    band = _band_of(wep)
     if band is None:
         return "no_band"
     if band == HIGH and not y:
@@ -180,7 +175,7 @@ def score_drop_reason(wep: Optional[str], y: bool, supported: Optional[bool]) ->
 
 def score_bucket(wep: Optional[str], y: bool) -> str:
     """The bucket of a score sample (rule 4)."""
-    return f"score_{'correct' if y else 'wrong'}_{band_of(wep)}"
+    return f"score_{'correct' if y else 'wrong'}_{_band_of(wep)}"
 
 
 def shuffled(items: Sequence[T], seed: str) -> List[T]:

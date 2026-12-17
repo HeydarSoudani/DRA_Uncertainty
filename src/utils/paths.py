@@ -38,6 +38,21 @@ def _load_dra_env_defaults() -> None:
 
 _load_dra_env_defaults()
 
+# The caches of the libraries (models and datasets of Hugging Face, the
+# compiled kernels of vLLM and Triton): in the project space, not in the home
+# folder (its quota is small).  ``scripts/_activate.sh`` sets the same
+# values; set here as well for a process that did not source it.  A value
+# already set wins; ``DRA_CACHE_ROOT`` moves them all.
+CACHE_ROOT = Path(os.environ.get("DRA_CACHE_ROOT", "/projects/0/prjs0834/heydars/.cache"))
+_CACHE_DEFAULTS = {
+    "HF_HOME": CACHE_ROOT / "huggingface",
+    "HF_DATASETS_CACHE": CACHE_ROOT / "huggingface",
+    "VLLM_CACHE_ROOT": CACHE_ROOT / "vllm",
+    "TRITON_CACHE_DIR": CACHE_ROOT / "triton",
+}
+for _key, _value in _CACHE_DEFAULTS.items():
+    os.environ.setdefault(_key, str(_value))
+
 # The one canonical dataset root.  Defaults to the cluster project location but
 # can be overridden with the ``DRA_DATA_ROOT`` env var (no code edit needed) —
 # set it in the shell, in an sbatch script, or in the project-root ``.env``.
@@ -51,6 +66,14 @@ DATA_ROOT = Path(os.environ.get(
 # (as ``scripts/_activate.sh`` sets it); ``DRA_OUTPUT_ROOT`` overrides it
 # like ``DRA_DATA_ROOT`` does for the data.
 OUTPUT_ROOT = Path(os.environ.get("DRA_OUTPUT_ROOT", str(REPO_ROOT / "run_outputs")))
+
+# The root of belief training's files (stats, the filter's samples and
+# episodes, the SFT and RL runs with their models): in the project space,
+# as the trained models are large; ``DRA_TRAINING_OUTPUT_ROOT`` overrides it.
+# ``run_outputs/belief_training`` links to it, to browse it with the runs.
+TRAINING_OUTPUT_ROOT = Path(os.environ.get(
+    "DRA_TRAINING_OUTPUT_ROOT", "/projects/0/prjs0834/heydars/DRA_training/belief_training"
+))
 
 # The repo's data folder: the training datasets and the belief banks built
 # by this project, and a copy of trqa_test without its corpus and indices;

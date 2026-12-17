@@ -57,10 +57,23 @@ export PYTHONPATH="${_DRA_REPO_ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
 
 # ── Project env vars (paths previously set inline in each SBATCH script) ──────
 export PYTHONUNBUFFERED=1
-export HF_HOME=/projects/0/prjs0834/heydars/.cache/huggingface
-export HF_DATASETS_CACHE=/projects/0/prjs0834/heydars/.cache/huggingface
+# Library caches in the project space, not the home folder (its quota is small);
+# utils/paths.py sets the same defaults for a process that did not source this.
+# DRA_CACHE_ROOT (exported, or in the project's .env) moves them all.
+_DRA_CACHE_ROOT="${DRA_CACHE_ROOT:-}"
+if [ -z "$_DRA_CACHE_ROOT" ] && [ -f "${_DRA_REPO_ROOT}/.env" ]; then
+    _DRA_CACHE_ROOT="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\?DRA_CACHE_ROOT=//p' "${_DRA_REPO_ROOT}/.env" | tail -n 1 | tr -d "\"'")"
+fi
+_DRA_CACHE_ROOT="${_DRA_CACHE_ROOT:-/projects/0/prjs0834/heydars/.cache}"
+export HF_HOME="${_DRA_CACHE_ROOT}/huggingface"
+export HF_DATASETS_CACHE="${_DRA_CACHE_ROOT}/huggingface"
+export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-${_DRA_CACHE_ROOT}/vllm}"
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${_DRA_CACHE_ROOT}/triton}"
+unset _DRA_CACHE_ROOT
 # Defaults only: a value set before sourcing wins (utils/paths.py reads them).
 export DRA_DATA_ROOT="${DRA_DATA_ROOT:-/projects/0/prjs0834/heydars/DRA_training/data}"
 export DRA_OUTPUT_ROOT="${DRA_OUTPUT_ROOT:-${_DRA_REPO_ROOT}/run_outputs}"
+# Belief training (stats, filter files, SFT / RL runs and their models): large, in the project space.
+export DRA_TRAINING_OUTPUT_ROOT="${DRA_TRAINING_OUTPUT_ROOT:-/projects/0/prjs0834/heydars/DRA_training/belief_training}"
 
 echo "[_activate] ready: $(command -v python) ($(python --version 2>&1))"

@@ -71,7 +71,9 @@ class MemberGoldBeliefs(GoldFromFacts):
     under *data_root*, the run's ``--data-path``; None:
     ``layout.dataset_root``), read at the first query (*split*:
     trqa_test's subset; a training dataset has one file of every split).
-    A query without members or with another query text has none."""
+    A query without members or with another query text has none.  A
+    rejected list is asked again as the fact producer's (``max_attempts``
+    calls, then silver beliefs)."""
 
     SOURCE = "dataset_annotations"
 

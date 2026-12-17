@@ -18,7 +18,9 @@ trained once, a finished one skipped, a stopped one resumed from its last
 epoch, a failed one left to the next job (``sweep``).  A run's model does
 not depend on the GPUs of the job (one GPU, the same steps).  With one
 worker the logs go to the job's log; with several, each run's to its
-``train.log``.
+``train.log``, and the job's log gets the sweep's progress table (each
+run's status, GPU, epoch, step, smoothed loss, best validation, ETA) every
+``PROGRESS_EVERY_S`` seconds.
 
 Each finished run is served as ``{student}_sft_{run}``: compare the runs
 with stage evaluate on the val split, then ``--select {run}`` (no
@@ -33,6 +35,7 @@ before the first run trains: what ``sft.task_repeat`` is set from),
 import gc
 import multiprocessing
 import os
+import threading
 import traceback
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
@@ -43,12 +46,14 @@ from ..filtering.run import read_filter_stats
 from ..shared.config import RunPaths, TrainingConfig
 from .sweep import (
     DONE, FAILED, SAMPLES_FILE, RunSpec, check_fingerprint, data_digests, fingerprint, format_rows, mark_failed,
-    next_run, release, remove_leftovers, run_status, select_run, stage_attempt, sweep_grid, write_json,
-    write_summary,
+    next_run, progress_table, release, remove_leftovers, run_status, select_run, stage_attempt, sweep_grid,
+    write_json, write_summary,
 )
 
 TAG = "[stage sft]"
 RUN_LOG = "train.log"
+#: With several workers (their lines in the runs' logs), the seconds between two sweep tables in the job's log.
+PROGRESS_EVERY_S = 300
 
 
 def visible_gpus() -> List[str]:
@@ -82,6 +87,28 @@ def _run_log(path: Optional[os.PathLike]):
         os.dup2(saved[1], 2)
         for f in (fd, *saved):
             os.close(f)
+
+
+@contextmanager
+def _sweep_table(paths: RunPaths, specs: List[RunSpec], every: float):
+    """Prints the sweep's progress table every *every* seconds while the body runs."""
+    stop = threading.Event()
+
+    def report() -> None:
+        while not stop.wait(every):
+            try:
+                print(f"{TAG} sweep progress (each run's log: {paths.sft_dir / 'runs'}/{{run}}/{RUN_LOG}):\n"
+                      f"{progress_table(paths, specs)}", flush=True)
+            except Exception as exc:  # noqa: BLE001 (a report, never a reason to stop)
+                print(f"{TAG} sweep progress unavailable ({type(exc).__name__}: {exc})", flush=True)
+
+    thread = threading.Thread(target=report, name="sft-sweep-table", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def _free_gpu_memory() -> None:
@@ -151,7 +178,7 @@ def run_sft(cfg: TrainingConfig, select: Optional[str] = None) -> None:
 
     filter_stats = read_filter_stats(cfg, paths, TAG, ("sft",))
     train_file = paths.sft_samples("sft")
-    if not train_file.exists() or not train_file.read_text().strip():
+    if not train_file.exists() or train_file.stat().st_size == 0:
         raise SystemExit(f"{TAG} no train sample in {train_file}: run the stages generate and teacher on the "
                          "sft and val splits, then filter")
     digests = data_digests(paths)
@@ -192,10 +219,11 @@ def run_sft(cfg: TrainingConfig, select: Optional[str] = None) -> None:
                 os.environ.pop("CUDA_VISIBLE_DEVICES", None)
             else:
                 os.environ["CUDA_VISIBLE_DEVICES"] = saved
-        for gpu, proc in procs:
-            proc.join()
-            if proc.exitcode != 0:
-                failed.append(gpu)
+        with _sweep_table(paths, specs, PROGRESS_EVERY_S):
+            for gpu, proc in procs:
+                proc.join()
+                if proc.exitcode != 0:
+                    failed.append(gpu)
 
     rows = write_summary(cfg, paths, specs)
     print(f"{TAG} sweep ({paths.sft_dir / 'sweep.json'}):\n{format_rows(rows)}", flush=True)

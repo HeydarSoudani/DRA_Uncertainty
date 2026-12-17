@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from utils.paths import OUTPUT_ROOT, REPO_ROOT
+from utils.paths import REPO_ROOT, TRAINING_OUTPUT_ROOT
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +65,7 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
 # (``sft/runs/{name}/final``).  The sweep run chosen with ``--stage sft
 # --select`` is only the RL start: it is evaluated under its own name.
 # A student is a local base belief model below (``--belief-student`` of the training).
-BELIEF_TRAINING_ROOT = OUTPUT_ROOT / "belief_training"
+BELIEF_TRAINING_ROOT = TRAINING_OUTPUT_ROOT  # utils.paths: in the project space (large models)
 STUDENT_BELIEF_MODELS: Tuple[str, ...] = ("qwen3.5_4b",)
 #: The RL runs, served as ``{student}_{run}``.
 TRAINED_RUN_NAMES: Tuple[str, ...] = ("rl", "rl_own_init")

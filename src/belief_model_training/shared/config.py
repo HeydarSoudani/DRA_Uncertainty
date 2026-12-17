@@ -110,7 +110,7 @@ class UQStageConfig:
 class FilterConfig:
     """Stage filter: what the training stages train on, the SFT samples
     (sft, val: the teacher's good calls and the gold init of every query)
-    and the RL episodes (rl, val; with the teacher's labels), from the
+    and the RL episodes (rl, val), from the
     --dataset / --subset of the call.  The rules are ``filtering.rules``."""
     # RL episodes with more search iterations (with a document) than this
     # are left out (null = none): set from the generate stage statistics.

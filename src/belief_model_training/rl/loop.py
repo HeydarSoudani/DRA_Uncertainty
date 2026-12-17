@@ -45,6 +45,14 @@ LoRA, the optimizer, the episode sampler and the best validation, and the
 next job (any number of GPUs) goes on from there.  A run of other settings
 or episodes stops the stage (remove its folder).
 
+Progress (rank 0 in the job's log, every other rank in its own log): a
+bar over the rank's chains of each rollout, refill and validation (off a
+terminal a line per quarter); per iteration one line (iteration and share,
+this job's elapsed time and ETA, reward, gate, parsed final scores, groups
+with spread, samples, PPO KL, clip fraction, entropy, gradient norm, reply
+tokens, truncated share, chain errors, seconds per phase); per validation
+AUROC and Brier against the best so far; per checkpoint its time.
+
 Outputs (``{student}/rl/`` or ``{student}/rl_own_init/``): ``config.json``
 (the fingerprint, the settings, the filter's stats), ``metrics.jsonl`` (one
 line per iteration), ``validation.jsonl``, ``adapters/step_{n}/`` (every
@@ -65,6 +73,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+from tqdm import tqdm
+
+from utils.progress import StepBar, elapsed_eta
 
 from ..filtering.run import load_selected_episodes, read_filter_stats
 from ..shared.chain import SCORE, CallRecord, ChainResult
@@ -81,6 +92,8 @@ CONFIG_FILE, METRICS_FILE, VAL_FILE, STATUS_FILE = "config.json", "metrics.jsonl
 CHECKPOINT, BEST_ADAPTER, ADAPTERS, LOGS = "checkpoint", "best_adapter", "adapters", "logs"
 _STATE_FILE = "state.json"
 _OPTIMIZER_FILE = "optimizer.pt"
+#: Rollout and validation bars: off a terminal, a line each time this share of the chains is done.
+CHAIN_REPORT_EVERY = 0.25
 #: The rl settings that change no model (how it runs on the GPUs).
 _NOT_IN_FINGERPRINT = {"init_model", "num_iterations", "max_tokens_per_micro_batch", "gradient_checkpointing",
                        "vllm_gpu_memory_utilization", "vllm_max_num_seqs", "vllm_enable_prefix_caching",
@@ -133,10 +146,28 @@ class Group:
         return samples, units
 
 
-def rollout_groups(episodes: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig) -> List[Group]:
+def _chain_bar(total: int, desc: Optional[str]) -> Optional[StepBar]:
+    """A bar over *total* chains (None: no *desc*, or no chain)."""
+    return StepBar(total, desc, unit="chain", report_every=CHAIN_REPORT_EVERY) if desc and total else None
+
+
+def _chains(jobs: List[Tuple[Episode, str]], engine, store: DocumentStore, temperature: float,
+            desc: Optional[str]) -> List[ChainResult]:
+    """``run_chains`` under a bar *desc* (None: no bar)."""
+    bar = _chain_bar(len(jobs), desc)
+    try:
+        return run_chains(jobs, engine, store, temperature, on_done=bar.update if bar else None)
+    finally:
+        if bar:
+            bar.close()
+
+
+def rollout_groups(episodes: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig,
+                   desc: Optional[str] = None) -> List[Group]:
+    """The groups of *episodes*; *desc*: a progress bar over their chains."""
     rc = cfg.rl
     jobs = [(ep, rc.beliefs) for ep in episodes for _ in range(rc.group_size)]
-    chains = run_chains(jobs, engine, store, rc.temperature)
+    chains = _chains(jobs, engine, store, rc.temperature, desc)
     extras = extra_score_replies(chains, engine, rc.scorer_samples - 1, rc.temperature)
     G = rc.group_size
     return [Group(ep, chains[k * G:(k + 1) * G], extras[k * G:(k + 1) * G]) for k, ep in enumerate(episodes)]
@@ -178,10 +209,12 @@ def rollout_stats(parts: List[Dict[str, float]]) -> Dict[str, Any]:
 
 # ── Validation ──────────────────────────────────────────────────────────────
 
-def validate_rows(val: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig) -> List[Dict[str, Any]]:
-    """One greedy chain per episode of *val*: its y, s_T, reward and gate."""
+def validate_rows(val: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig,
+                  desc: Optional[str] = None) -> List[Dict[str, Any]]:
+    """One greedy chain per episode of *val*: its y, s_T, reward and gate
+    (*desc*: a progress bar over the chains)."""
     rows = []
-    for ch in run_chains([(ep, cfg.rl.beliefs) for ep in val], engine, store, temperature=0.0):
+    for ch in _chains([(ep, cfg.rl.beliefs) for ep in val], engine, store, 0.0, desc):
         gate = chain_gate(ch)
         first = next((c for c in ch.calls if c.kind == SCORE and c.attempt == 1), None)
         r = score_reward(first.reply, ch.episode.y, first.finish_reason) if first else 0.0
@@ -200,6 +233,39 @@ def validation_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         out.update(brier=float(brier(y, s)), mean_s_T=float(s.mean()),
                    auroc=float(auroc(y, s)) if len(set(y.tolist())) == 2 else None)
     return out
+
+
+def _num(value: Any, fmt: str) -> str:
+    return "-" if value is None else format(value, fmt)
+
+
+def _validation_text(v: Dict[str, Any], short: bool = False) -> str:
+    """A validation row in a few words (AUROC and Brier of s_T against y; with
+    not *short* also the reward, gate and counts)."""
+    text = f"AUROC {_num(v.get('auroc'), '.3f')}, Brier {_num(v.get('brier'), '.4f')}"
+    if short:
+        return text
+    return (f"{text}, reward {_num(v.get('reward'), '.4f')}, gate {_num(v.get('gate_rate'), '.3f')}, "
+            f"mean s_T {_num(v.get('mean_s_T'), '.3f')} (n {v.get('n')}, with s_T {v.get('with_s_T')})")
+
+
+def _iteration_text(row: Dict[str, Any]) -> str:
+    """An iteration's row of ``metrics.jsonl`` in one line: the rollout
+    (reward, gate, parsed final scores, groups with reward spread, trained
+    samples), the update (KL to the rollout policy, clip fraction, entropy,
+    KL loss, gradient norm), the replies (mean tokens, truncated share, chain
+    errors) and the seconds of each phase."""
+    update = [f"kl {_num(row.get('ppo_kl'), '.4f')}", f"clip {_num(row.get('pg_clipfrac'), '.3f')}"]
+    if row.get("entropy") is not None:
+        update.append(f"ent {row['entropy']:.3f}")
+    if row.get("kl_loss") is not None:
+        update.append(f"kl_ref {row['kl_loss']:.4f}")
+    update.append(f"grad {_num(row.get('grad_norm'), '.3f')}")
+    return (f"reward {row['reward']:.4f} gate {row['gate_rate']:.3f} parse {row['score_parse_rate']:.2f} "
+            f"spread {row['groups_with_spread']}/{row['groups']} samples {row.get('n_samples', 0)} | "
+            f"{' '.join(update)} | reply {row['mean_response_tokens']:.0f} tok, trunc "
+            f"{100 * row['truncated_rate']:.1f}%, errors {row['chain_errors']} | rollout {row['rollout_seconds']}s "
+            f"update {row['update_seconds']}s sync {row['sync_seconds']}s")
 
 
 def _better(v: Dict[str, Any], best: Optional[Dict[str, Any]]) -> bool:
@@ -352,9 +418,13 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
     store = DocumentStore()
     processor = load_processor(str(init))
     # The engine first: vLLM takes its share of the GPU before the trainer loads.
+    t0 = time.time()
     engine = (engine_factory or _default_engine)(init, cfg)
+    say(f"{TAG} vLLM engine ready in {tqdm.format_interval(time.time() - t0)}")
+    t0 = time.time()
     trainer = BeliefPPOTrainer(str(init), cfg, ranks, device, seed=sh.seed)
     trainer.set_pad_id(processor)
+    say(f"{TAG} trainer ready in {tqdm.format_interval(time.time() - t0)}")
     sampler = EpisodeSampler(episodes, sh.seed)
 
     state = _read_json(run_dir / CHECKPOINT / _STATE_FILE)
@@ -376,32 +446,42 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
         if not val:
             return best
         t0 = time.time()
-        rows = [r for part in dist.gather(ranks, validate_rows(my_val, engine, store, cfg)) for r in part]
+        desc = f"{TAG} validation {iteration} (rank {ranks.rank}: {len(my_val)} of {len(val)} episodes)"
+        rows = [r for part in dist.gather(ranks, validate_rows(my_val, engine, store, cfg, desc)) for r in part]
         improved = False
         if ranks.main:
             v = {"iteration": iteration, **validation_metrics(rows), "seconds": round(time.time() - t0, 1)}
             _log(run_dir / VAL_FILE, v)
-            say(f"{TAG} validation {iteration}: {json.dumps(v)}")
             improved = _better(v, best)
+            say(f"{TAG} validation {iteration}: {_validation_text(v)} in {tqdm.format_interval(v['seconds'])}; "
+                + ("new best" if improved else f"best still iteration {best['iteration']} "
+                   f"({_validation_text(best, short=True)})"))
             if improved:
                 best = v
                 trainer.save(run_dir / BEST_ADAPTER)
-                say(f"{TAG} new best (AUROC {v.get('auroc')}, Brier {v.get('brier')}): {run_dir / BEST_ADAPTER}")
+                say(f"{TAG} best adapter saved: {run_dir / BEST_ADAPTER}")
         return dist.broadcast(ranks, best)
 
     if start == 1:
         best = run_validation(0, None)
 
+    job_start = time.time()
     for iteration in range(start, rc.num_iterations + 1):
         t0 = time.time()
-        groups = rollout_groups(my_share(sampler.next(rc.episodes_per_batch), ranks), engine, store, cfg)
+        where = f"{TAG} iteration {iteration}/{rc.num_iterations}"
+        mine = my_share(sampler.next(rc.episodes_per_batch), ranks)
+        groups = rollout_groups(mine, engine, store, cfg,
+                                desc=f"{where} rollout (rank {ranks.rank}: {len(mine)} episodes)")
         all_groups = list(groups)
-        for _ in range(rc.refill_rounds):
+        for refill in range(1, rc.refill_rounds + 1):
             missing = sum(dist.gather(ranks, sum(not g.has_spread for g in groups)))
             if not missing:
                 break
+            say(f"{where}: {missing} group(s) without reward spread, replaced (refill {refill}/{rc.refill_rounds})")
             groups = [g for g in groups if g.has_spread]
-            new = rollout_groups(my_share(sampler.next(missing), ranks), engine, store, cfg)
+            mine = my_share(sampler.next(missing), ranks)
+            new = rollout_groups(mine, engine, store, cfg,
+                                 desc=f"{where} refill {refill} (rank {ranks.rank}: {len(mine)} episodes)")
             all_groups += new
             groups += new
         groups = [g for g in groups if g.has_spread]
@@ -434,14 +514,16 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
                    "seconds": round(time.time() - t0, 1), "gpus": ranks.world}
             row["generated_tokens_per_s"] = round(row["generated_tokens"] / max(t_rollout, 1e-6))
             _log(run_dir / METRICS_FILE, row)
-            say(f"{TAG} iteration {iteration}: reward {row['reward']:.4f}, gate {row['gate_rate']:.3f}, groups "
-                f"with spread {row['groups_with_spread']}/{row['groups']}, samples {row.get('n_samples', 0)}; "
-                f"rollout {row['rollout_seconds']}s, update {row['update_seconds']}s, sync {row['sync_seconds']}s")
+            timing = elapsed_eta(time.time() - job_start, iteration - start + 1, rc.num_iterations - start + 1)
+            say(f"{where} ({100 * iteration / rc.num_iterations:.0f}%) [{timing}] {_iteration_text(row)}")
 
         if iteration % rc.val_every == 0 or iteration == rc.num_iterations:
             best = run_validation(iteration, best)
         if ranks.main and (iteration % rc.save_every == 0 or iteration == rc.num_iterations):
+            t2 = time.time()
             _save_checkpoint(run_dir, iteration, trainer, sampler, best)  # the replicas are identical
+            say(f"{TAG} checkpoint of iteration {iteration} saved ({run_dir / CHECKPOINT}, "
+                f"{run_dir / ADAPTERS / f'step_{iteration}'}) in {tqdm.format_interval(time.time() - t2)}")
 
     if ranks.main:
         _finish(run_dir, trainer, processor, paths, cfg, best)

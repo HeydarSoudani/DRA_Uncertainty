@@ -98,8 +98,20 @@ BELIEF_KINDS = (CLOSED, AGGREGATE, ASPECT)
 NAMED_KINDS = (CLOSED,)
 
 
-# The text of a multi-clue query's target: "the <type> that meets B1 to B<k>".
-TARGET_RE = re.compile(r"\bmeets\s+B1\s+to\s+B(\d+)\b")
+# The text of a multi-clue query's target: "the <type> that meets B1 to B<k>",
+# or, ending the text, "the <type> that meets B1" for a query of one clue
+# (k = 1).  A clue can end the same way ("the episode of the series that meets
+# B1"): which belief of a list is its target is ``init.parsing.target_index``
+# (the short form only in a one-clue list); this pattern reads a belief
+# already known as the target (``is_target``: an aggregate).
+TARGET_RE = re.compile(r"\bmeets\s+B1(?:\s+to\s+B(\d+)\b|\s*\.?\s*$)")
+
+
+def target_last_clue(text: str) -> Optional[int]:
+    """k of a target *text* ("meets B1 to B<k>"; "meets B1": 1), None when
+    the text is no target."""
+    m = TARGET_RE.search(text or "")
+    return None if m is None else int(m.group(1) or 1)
 
 
 def is_target(kind: str, text: str) -> bool:

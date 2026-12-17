@@ -26,7 +26,7 @@ import itertools
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import torch
 
@@ -227,14 +227,19 @@ class SampledClient(ChainClient):
         record.finish_reason = gen.finish_reason
 
 
-def run_chains(jobs: List[Tuple[Episode, str]], engine, store: DocumentStore, temperature: float) -> List[ChainResult]:
+def run_chains(jobs: List[Tuple[Episode, str]], engine, store: DocumentStore, temperature: float,
+               on_done: Optional[Callable[[], None]] = None) -> List[ChainResult]:
     """One chain per ``(episode, beliefs)`` of *jobs*, all at once, each in
-    its own thread; in the order of *jobs*."""
+    its own thread; in the order of *jobs*.  *on_done*: called as each chain
+    ends (a progress bar's update; any thread)."""
     if not jobs:
         return []
     with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="chain") as pool:
         futures = [pool.submit(run_chain, ep, SampledClient(engine, ep, temperature), store, beliefs)
                    for ep, beliefs in jobs]
+        if on_done is not None:
+            for f in futures:
+                f.add_done_callback(lambda _: on_done())
         return [f.result() for f in futures]
 
 

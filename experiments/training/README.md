@@ -56,7 +56,7 @@ lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stage
 | `data_relevance` | the qrels, gold annotation and sft / rl / val split of the prepared questions (LLM calls: the fact LLM and the judge of the gold passages; none for the TRQA datasets) | `--dataset` (required), `--limit`, `--judge-model`, `--fact-model`, `--fact-backend` | `data/training_datasets/` (`queries/{dataset}.jsonl`, `qrels/{dataset}.txt`), build files in `data_raw/training_datasets_raw/{dataset}/` |
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft, rl or val split for each agent | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
-| `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes with the teacher's labels (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief never made is missing; one that failed for good is left out) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--agent-model` (comma list, pooled; default `oss_20b`), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
+| `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief never made is missing; one that failed for good is left out) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--agent-model` (comma list, pooled; default `oss_20b`), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
 | `sft` | LoRA SFT sweep of the student on the filtered samples (learning rates x seeds, one run per GPU), each run merged; `--select` makes one the student's SFT model | `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read), `--select` | `{student}/sft/runs/{run}/final`, `sweep.json`, `selected.json` |
 | `rl` | GRPO over belief chains of the filtered episodes, a LoRA on the selected SFT run, one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/rl/final` or `{student}/rl_own_init/final` |
 | `evaluate` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model M` on a run | `--dataset`, `--belief-model` (required), `--subset`, `--agent-model`, `--limit`, `--eval-backend` | the run's `eval/metrics.md` |
@@ -72,7 +72,11 @@ warning, filter without `--dataset` leaves it out and records it (`not_built` an
 again). data_prepare and data_relevance on it fail as long as its source or corpus is missing.
 
 The stages generate, filter, sft and rl write under `BELIEF_TRAINING_ROOT` (`src/utils/models.py`:
-`OUTPUT_ROOT/belief_training`). The `final/` of each training run is served by dra_inference on local vLLM as a
+`utils.paths.TRAINING_OUTPUT_ROOT`, in the project space as the trained models are large:
+`/projects/0/prjs0834/heydars/DRA_training/belief_training`, moved with `DRA_TRAINING_OUTPUT_ROOT`;
+`run_outputs/belief_training` links to it). The inference runs the stages generate, teacher and evaluate make stay in
+`run_outputs/`. The library caches (Hugging Face, vLLM, Triton) are in the project space too (`utils.paths`,
+`scripts/_activate.sh`). The `final/` of each training run is served by dra_inference on local vLLM as a
 `--uq-model` (`--uq-method belief_model`): `qwen3.5_4b_sft_{run}` (each finished SFT sweep run, e.g.
 `qwen3.5_4b_sft_lr0.0001_s0`), `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` (`utils.models.TRAINED_BELIEF_RUNS`, the
 students in `STUDENT_BELIEF_MODELS`). The run chosen with `--stage sft --select` is only the rl start; it keeps its
@@ -87,7 +91,7 @@ python $T --stage data_relevance --dataset trqa_wiki12_val
 python $T --stage data_prepare --dataset trqa_ecommerce_val     # once the ecommerce corpus is on disk
 python $T --stage data_relevance --dataset trqa_ecommerce_val
 python $T --stage generate --dataset infoseek_hard --subset sft,val,rl   # each split, each agent
-python $T --stage teacher --dataset infoseek_hard --subset sft,val,rl     # each split, each agent; teacher beliefs (rl: labels only)
+python $T --stage teacher --dataset infoseek_hard --subset sft,val,rl     # each split, each agent; teacher beliefs (rl: its evaluation only)
 python $T --stage filter --agent-model oss_20b,glm           # every built training dataset, every split, both agents, pooled
 python $T --stage sft                                         # the sweep, one run per GPU of the job
 python $T --stage evaluate --belief-model qwen3.5_4b_sft_lr0.0001_s0 --dataset infoseek_hard --subset val   # each run
@@ -369,7 +373,10 @@ in (the shape's `---*_with_facts---` sections of `prompts/belief_init/<shape>.tx
 in the query's words, out.
 The answer, every fact value and every bracketed fact subject the query does not name are hidden: a belief refers to
 the belief that finds one by its id ("the person who became the chairman of B3 in 1949"); a list that states one, or
-breaks the layout or the order, fails for good and the query gets silver beliefs. On the TRQA datasets one belief
+breaks the layout or the order (or a reply that is not JSON), is asked again in the same conversation with what the
+checks found (`prompts/belief_init/retry.txt`), up to 5 retries; rejected every time, it fails for good (banked as final
+with its rejected replies) and the query gets silver beliefs. A final failure banked with fewer calls is asked again,
+and stage teacher runs again the queries it saved on silver beliefs whose gold beliefs can now be had. On the TRQA datasets one belief
 per member of the annotation line, then the aggregate, with the teacher's texts
 (`uncertainty_quantification/methods/belief_model/init/trqa_gold.py`, as trqa_test's). Every row has the same keys whatever the
 source; what the source does not state is an empty value (`[]` or `null`), never a missing key.
@@ -409,15 +416,16 @@ and the queries left out (gold beliefs not counted: they are banked by stages te
 ## Stage teacher: Teacher beliefs
 
 Stage teacher runs dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` (`shared.belief_teacher` or `--belief-teacher`) on the
-`sft`, `rl` or `val` split (`--subset`, or a comma list; on `rl` optional: the labels of the RL rows) for each agent, over the generated trajectories: the
-teacher's beliefs in the run's `uq/belief_model/{teacher}_{backend}/` (the SFT samples and RL labels of stage filter), then their evaluation in the run's `eval/metrics.md`
+`sft`, `rl` or `val` split (`--subset`, or a comma list; on `rl` optional: stage filter does not read it) for each agent, over the generated trajectories: the
+teacher's beliefs in the run's `uq/belief_model/{teacher}_{backend}/` (the SFT samples of stage filter), then their evaluation in the run's `eval/metrics.md`
 (`uq_method` `belief_model/{teacher}_{backend}`: the teacher's s_T against y, the baseline of the trained model), next to the agent's
 verbalized confidence (`uq_method` `verbalized_confidence`, no LLM call; `shared/inference.py` `BASELINE_UQ_METHODS`). Training
 trains the belief model (`UQ_METHOD`) and reads its files only. The uq stage gets `--belief-source gold`: the teacher starts
 from the gold beliefs, as every training chain does. It runs only on the queries whose annotation has facts (`runs.gold_annotated`,
 passed as `--query-ids-file`): a query without them would run on silver beliefs, which no training stage uses; the stage prints
 how many it leaves out. Only finished trajectories get beliefs; the stage prints how many
-queries have none yet. The stage resumes, and `--limit N` caps the queries it runs. Settings:
+queries have none yet. The stage resumes (a query saved on silver beliefs whose gold beliefs can now be had is run
+again), and `--limit N` caps the queries it runs. Settings:
 `uq_stage.workers` (`null` = auto), `quiet` (shared with stage evaluate). On `vllm` (the default) the teacher's server takes
 the job's GPUs, except with `$UQ_VLLM_API_BASE` set: the teacher is the server there and none is started (stage filter too);
 on `api` the stage needs no GPU (the documents are read from the corpus by id).
@@ -438,12 +446,13 @@ dataset not built skipped with a warning; a listed one not built stops the stage
 a comma list; default all three) and `--agent-model` (a comma list; default `oss_20b`; an agent without a run on a
 split of a dataset stops the stage). **The datasets and agents of one call are pooled**: every balance runs over all of
 them, so pass together the datasets and agents trained on together. The agents filtered are the ones stages sft and rl
-train on. A progress bar counts the episodes replayed per split (off a terminal, a line every 10%). One file per split, so a call on some splits keeps the others:
+train on. A progress bar counts the episodes replayed per split (sft, val) (off a terminal, a line every 10%). One file per split, so a call on some splits keeps the others:
 
 | File | Content |
 |---|---|
-| `sft_samples/sft.jsonl`, `sft_samples/val.jsonl` | the SFT samples of the train and val sets, one per line: `{set, task, bucket, dataset, split, agent_model, qid, step, y, messages, completion}` (a score sample also `wep`, `band`, `supported`) |
-| `rl_episodes/rl.jsonl`, `rl_episodes/val.jsonl` | the RL episodes of the train and val sets, one per line: `{set, dataset, split, agent_model, qid, y, teacher, ...}`: `teacher` is the replay's outcome (`ok`, or why there are no labels, e.g. `no_teacher_run`), then the teacher's labels of the episode (`teacher_wep`, `teacher_band`, `supported`, `teacher_score_good`, `behavior_cut_at`, `update_good` per bucket, `update_drops` per reason; null without them) |
+| `sft_samples/sft.jsonl`, `sft_samples/val.jsonl` | the SFT samples of the train and val sets (the set is the file's), one per line: `{task, bucket, dataset, qid, agent_model, step, y, system, user, completion}` (an init sample has no `agent_model`, `step`, `y`; a score sample also `wep`, `supported`); `system` is the id of its system prompt (`filtering/sample_files.py`) |
+| `sft_samples/sft_system_prompts.json`, `sft_samples/val_system_prompts.json` | the system prompts of a split's samples, each once (one per call and shape): `{id: {task, datasets, text}}`, the id the first 16 hex characters of the text's sha256 |
+| `rl_episodes/rl.jsonl`, `rl_episodes/val.jsonl` | the RL episodes of the train and val sets (the split is the file's), one per line: `{dataset, agent_model, qid, y}`; the `rl` split is not replayed (no teacher run needed on it) |
 | `stats.json` | the teacher, the runs read (`retriever`, `agent_backend`) and per split (`splits.{split}`) its `datasets` and `agent_models`, the datasets skipped (`not_built`), the `filter` settings, the counts (`sft`, `rl`) and the warnings |
 
 A call on other runs (retriever, agent backend) or another teacher starts the folder over. Each split's episodes are
@@ -468,8 +477,8 @@ run's `min_relevance_score`; the rules below keep the good calls, each with its 
 
 | Task | Sample |
 |---|---|
-| update | each good update call (the final update too) up to the first behavior failure, and the teacher's reply |
-| score | the final score call when its WEP fits y and the support of the final belief (whether or not the chain was cut), and the teacher's reply |
+| update | each good update call (the final update too), judged on its own, and the teacher's reply |
+| score | the final score call when its WEP fits y and the support of the final belief, and the teacher's reply |
 | init | each query of the split's episodes (once, whatever its agents): the init prompt on the question (as at inference) and the query's gold beliefs (the beliefs every chain starts from), in the layout of the prompt's example; at most the prompt's cap of beliefs (`init_over_cap`) |
 
 **Rules** (`filtering/rules.py`), the same on the train and val sets, balance included (so the validation loss measures
@@ -477,9 +486,9 @@ the mix trained on):
 
 1. **Clean call.** A call is a sample when its reply passed the format gate (update: parsed, no issue of
    `GATE_ISSUES`; score: parsed) and an update reply has no issue of `UNCLEAN_REPLY` (`core/issues.py`: an issue code
-   corrected, or a flaw a training sample should not contain). An unclean reply is no sample but **no cut**: the belief
-   carried on is the one the code fixed. The saved file keeps only a call's last reply, so a call whose reply came from
-   a parse retry (answered to the retry prompt) gives no sample (`retried`), and no cut either.
+   corrected, or a flaw a training sample should not contain). An unclean reply is no sample (the belief carried on is
+   the one the code fixed). The saved file keeps only a call's last reply, so a call whose reply came from
+   a parse retry (answered to the retry prompt) gives no sample (`retried`).
 2. **Good update.** A search iteration's update call is good when:
 
    | Step | Good when (bucket) | Drop reason |
@@ -489,12 +498,13 @@ the mix trained on):
    | no new document | s_t stays as it was (`nonewdoc_flat`) | `no_new_doc_change` |
 
    The final update (on the answer turn's reasoning, no document) has rule 1 only (`final_update`).
-3. **Cut at the first behavior failure.** The first update call whose reply failed the format gate (the belief missed
-   that step) or failed rule 2 is no sample, nor is any update call after it (`after_cut`).
+3. **Each call on its own.** An update call whose reply failed the format gate (the belief missed that step) or
+   rule 2 is no sample; the update calls after it are judged by their own rules, so the student learns the behavior
+   (e.g. raise the status on a gold document) even from an input belief an earlier update got wrong.
 4. **Good score.** `supported`: the final belief cites a gold document (last belief recall > 0, the `g_last` of the
    belief score evaluation). The band of the teacher's final WEP must fit; the score call is judged by this rule
-   alone, whether or not the chain was cut (it reads b_T and the answer, and the student meets imperfect beliefs at
-   inference too; requiring an uncut chain left almost no score on a wrong answer, as those chains are nearly always cut):
+   alone, whatever the update calls before it (it reads b_T and the answer, and the student meets imperfect beliefs
+   at inference too):
 
    | Band | WEPs | Case | Drop reason |
    |---|---|---|---|
@@ -512,16 +522,14 @@ the mix trained on):
 
 `stats.json` counts every rule per split, in total and per dataset (`splits.{sft,val}.sft.total`, `.by_dataset`): episodes by
 outcome, `{bucket}_good` (before the balance), `{bucket}_balanced_out`, `{task}_samples` and
-`{bucket}_samples` (kept), `{task}_{drop reason}`, `unclean_{code}`, and `update_after_cut_would_pass` (the update
-calls the cut leaves out that the other rules alone would keep: what the cut costs); set `sft.task_repeat` from them.
+`{bucket}_samples` (kept), `{task}_{drop reason}` and `unclean_{code}`; set `sft.task_repeat` from them.
 
 **RL episodes** (`filtering/run.py`): the episodes of the `rl` split (train set) and the `val` split (validation set).
 On the train set an episode with more search iterations with a document than `filter.rl_max_chain_steps` is left out
 (not cut: the final score always reads a complete belief), then the larger y side, pooled over every dataset, is cut at
 random to the size of the smaller one (one side empty: no episode, a warning). This selection runs before the gold
 beliefs are made, so only the episodes kept get them; one whose gold beliefs fail is left out afterwards and not
-replaced. The val set is not balanced. No teacher rule selects an episode (yet): the teacher's labels are kept on its
-row, so a later rule needs no new run (stage teacher on the `rl` split is optional).
+replaced. The val set is not balanced. No teacher rule selects an episode (stage teacher on the `rl` split is optional).
 
 ## Stage sft: SFT
 
@@ -535,8 +543,15 @@ run's model does not depend on the GPUs (the same steps on one GPU). A run made 
 samples (its `config.json` fingerprint: the student, the teacher, the sha256 of the sample files, the hyperparameters)
 stops the stage before any training: remove its folder to train it again. A run that fails (an error, a loss that is
 not finite) is marked `failed` with its error: the other workers of the job skip it, the next job trains it again
-(from its last epoch). With one worker the logs go to the job's log, with several each run's to its `train.log`.
-`sweep.json` lists the runs (status, best epoch, validation, hours, error).
+(from its last epoch). With one worker the logs go to the job's log, with several each run's to its `train.log` and
+the job's log gets the sweep's progress table every 5 minutes (each run's status or phase, GPU, epoch, step and share,
+smoothed train loss, best validation, elapsed time and ETA, last update; `stopped`: running with no worker), read from
+each run's `progress.json`. `sweep.json` lists the runs (status, best epoch, validation, hours, error).
+
+**Progress lines** of a run: every `sft.logging_steps` steps the epoch, step and share of the run, this job's elapsed
+time and ETA, the step's loss and its moving average, learning rate, gradient norm, tokens per second and peak memory;
+a line per quarter of each validation; per epoch the losses (and whether it is the new best), then the checkpoint and,
+at the end, the merge, each with its time.
 
 **Training** (`sft/trainer.py`, `sft/batching.py`): LoRA (r 64, alpha 128, dropout 0.05; attention, Gated DeltaNet and
 MLP projections), at most 5 epochs, 32 samples per optimizer step (`sft.global_batch_size`, as Agent-BRACE),
@@ -640,6 +655,13 @@ Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with
 gap to vLLM, entropy, rollout / update / sync seconds, generated tokens per second), `validation.jsonl`,
 `adapters/step_{n}/`, `best_adapter/`, `checkpoint/`, `status.json`, `final/`, `config.json`; `logs/rank{r}.log` of the
 ranks after the first.
+
+**Progress lines** (rank 0 in the job's log, the other ranks in theirs): a bar over the rank's chains of each rollout,
+refill and validation (off a terminal a line per quarter); per iteration one line: iteration and share, this job's
+elapsed time and ETA, reward, gate rate, parsed final scores, groups with spread, trained samples, PPO KL, clip
+fraction, entropy, gradient norm, mean reply tokens, truncated share, chain errors, seconds of rollout / update /
+sync; a line per refill round; per validation AUROC, Brier, reward and gate against the best so far; per checkpoint
+its time.
 
 ## Stage evaluate: Evaluation
 

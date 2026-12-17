@@ -42,7 +42,7 @@ placeholder.
 
 import re
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from ..core.types import MULTI_ASPECT, MULTI_CLUE, MULTI_HOP, MULTI_MEMBER, QUERY_SHAPES
 
@@ -178,6 +178,9 @@ for _stage, _systems_of in (("belief_init", BELIEF_INIT_SYSTEMS), ("belief_updat
 # scorer reads the query, the final belief b_T (``format_belief``) and the
 # agent's final answer only (``update.final_score.clean_response``).
 BELIEF_INIT_USER = _read("belief_init/user.txt")
+# The gold belief writer's retry after a rejected list (``init.fact_gold``):
+# the problems the checks found, one "- <problem>" line each.
+BELIEF_INIT_RETRY_USER = _read("belief_init/retry.txt")
 BELIEF_UPDATE_USER = _read("belief_update/user.txt")
 BELIEF_SCORE_USER = _read("belief_score/user.txt")
 
@@ -201,6 +204,12 @@ def belief_init_user(shape: str, query: str, max_beliefs: Optional[int]) -> str:
     *max_beliefs* (None: uncapped; stated to a multi-hop query only)."""
     cap = "" if max_beliefs is None or shape != MULTI_HOP else _BELIEF_INIT_CAP.format(max_beliefs=max_beliefs)
     return BELIEF_INIT_USER.format(query=query, cap=cap, facts="")
+
+
+def belief_init_retry_user(problems: List[str]) -> str:
+    """The gold belief writer's retry message: the checks its last list
+    failed (*problems*)."""
+    return BELIEF_INIT_RETRY_USER.format(problems="\n".join(f"- {p}" for p in problems))
 
 
 def belief_init_with_facts_user(shape: str, query: str, facts: str) -> str:

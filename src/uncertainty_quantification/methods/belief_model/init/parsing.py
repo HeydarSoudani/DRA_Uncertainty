@@ -7,7 +7,9 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from ..core.types import AGGREGATE, ASPECT, CLOSED, BELIEF_REF_RE, MULTI_ASPECT, MULTI_CLUE, MULTI_MEMBER, TARGET_RE
+from ..core.types import (
+    AGGREGATE, ASPECT, CLOSED, BELIEF_REF_RE, MULTI_ASPECT, MULTI_CLUE, MULTI_MEMBER, TARGET_RE, target_last_clue,
+)
 
 # One complete string item of the belief list, for output that is not
 # valid JSON (cut at the token limit, or a stray character between items).
@@ -42,19 +44,27 @@ def _is_other_members(text: str) -> bool:
 def target_index(texts: List[str]) -> Optional[int]:
     """The position of the target belief among multi-clue belief
     *texts*: the first one after at least one clue that reads "meets B1 to
-    B<k>" (``TARGET_RE``); None without one."""
-    return next((k for k, t in enumerate(texts) if k >= 1 and TARGET_RE.search(t)), None)
+    B<k>" (``TARGET_RE``).  Without one, the second belief when it ends
+    with "meets B1" in a one-clue list (the clue, the target, at most the
+    asked answer): in a longer list a belief ending so is a clue about B1.
+    None without a target."""
+    matches = [TARGET_RE.search(t) for t in texts]
+    full = next((k for k, m in enumerate(matches) if k >= 1 and m and m.group(1)), None)
+    if full is not None:
+        return full
+    return 1 if 2 <= len(texts) <= 3 and matches[1] else None
 
 
 def clue_layout(texts: List[str]) -> List[str]:
     """What the multi-clue belief *texts* get wrong against the layout
     the prompt asks for (clues, the target "meets B1 to B<k>" with k the
-    number of clues, at most the asked answer after it); [] when none."""
+    number of clues, or "meets B1" in a one-clue list, at most the asked
+    answer after it; ``target_index``); [] when none."""
     at = target_index(texts)
     if at is None:
         return ["no target belief (\"the <type> that meets B1 to B<k>\")"]
     out = []
-    k = int(TARGET_RE.search(texts[at]).group(1))
+    k = target_last_clue(texts[at])
     if k != at:
         out.append(f"the target B{at + 1} meets B1 to B{k}, but {at} clues come before it")
     if len(texts) - at - 1 > 1:

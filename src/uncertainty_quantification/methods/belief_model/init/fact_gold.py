@@ -39,10 +39,15 @@ of the row (``entity_names``) that the query does not name (a member a
 multi-member belief names is never hidden, ``hidden_names``), has
 the shape's layout (multi-clue: the target "meets B1 to B<k>";
 multi-member: an aggregate after the member beliefs, ``member_beliefs``)
-and refers only to earlier beliefs; else it fails for good (the belief model
-runs at temperature 0, so asking again gives the same list): banked as
-final (``FINAL``), the query gets silver beliefs
-(``FallbackBeliefSource``).  A reply that is not JSON fails for good too.
+and refers only to earlier beliefs.  A rejected list (or a reply that is
+not JSON) is asked again in the same conversation, the rejected reply
+followed by what the checks found (the belief model runs at temperature
+0: the same prompt would give the same list), up to ``MAX_ATTEMPTS``
+calls; rejected every time, it fails for good: banked as final
+(``FINAL``) with its number of calls (``attempts``; a final failure
+banked with fewer calls than ``MAX_ATTEMPTS`` is asked again,
+``BankedBeliefSource``), and the query gets silver beliefs
+(``FallbackBeliefSource``).
 
 The bank key holds the belief model, the prompt hash, the version of the checks
 (``GOLD_CHECK_VERSION``) and, per query, a hash of what the belief model reads
@@ -54,10 +59,10 @@ missing file stops at construction.
 Results:
 
 - beliefs written: the beliefs (id, text, kind), the ``warnings`` of a
-  multi-member list (``member_beliefs``) and, in the bank only
-  (``BANK_ONLY``), the row with its facts;
-- rejected (a check failed, or the reply is not JSON): no beliefs, banked
-  as final with the row;
+  multi-member list (``member_beliefs``), the calls made (``attempts``)
+  and, in the bank only (``BANK_ONLY``), the row with its facts and the
+  rejected replies before (``rejected``: each reply and its problems);
+- rejected at every call: no beliefs, banked as final with the same;
 - no facts, no row or another query text: no beliefs, not banked;
 - the belief model's call failed (the API): no beliefs, not banked (asked again
   next run).
@@ -76,11 +81,12 @@ from indexing_corpus_dataset.shared.layout import (
 from indexing_corpus_dataset.training_datasets.annotation.facts import read as read_facts
 from indexing_corpus_dataset.training_datasets.annotation.names import entity_names, mentions, normalize
 from indexing_corpus_dataset.training_datasets.annotation.rows import value_texts
-from indexing_corpus_dataset.training_datasets.llm import JsonWriter, ReplyError
+from indexing_corpus_dataset.training_datasets.llm import JsonWriter
 from utils.io import iter_jsonl
+from utils.json_parse import parse_json_object
 
 from ..core.types import MULTI_CLUE, MULTI_HOP, MULTI_MEMBER, Belief
-from ..prompts import BELIEF_INIT_WITH_FACTS_SYSTEMS, belief_init_with_facts_user
+from ..prompts import BELIEF_INIT_WITH_FACTS_SYSTEMS, belief_init_retry_user, belief_init_with_facts_user
 from .parsing import belief_kinds, clue_layout, forward_refs
 from .sources import BANK_ONLY, FINAL, BeliefSource
 
@@ -92,10 +98,17 @@ _SUBJECT_RE = re.compile(r"\bof \[([^\[\]]+)\] is \[___\]")
 #: The version of the checks of a reply and of what the belief model reads
 #: (``check_reply``, ``hidden_names``, ``leaked_names``, ``member_beliefs``,
 #: ``facts_block``, ``writer_input``, ``given_beliefs``), in the bank key:
-#: bump it whenever one of them changes.
+#: bump it whenever one of them changes so that a list kept before would now
+#: be rejected (every query is asked again).  A check that only accepts more
+#: needs no bump: a final failure's last reply is checked again when read
+#: (``GoldFromFacts.recheck``).
 GOLD_CHECK_VERSION = "4"
 # Max tokens of the belief model's reply.
 WRITER_MAX_TOKENS = 4096
+#: Calls per query (``GoldFromFacts.max_attempts``): the first and up to 5 retries, each told what the
+#: checks found in the list before (``prompts.belief_init_retry_user``,
+#: not in the bank key: it changes only rejected lists).
+MAX_ATTEMPTS = 6
 
 
 _missing = set(FACT_SHAPES) - set(BELIEF_INIT_WITH_FACTS_SYSTEMS)
@@ -288,6 +301,8 @@ class GoldFromFacts(BeliefSource):
 
     #: Where the rows and facts come from, in the bank key.
     SOURCE = ""
+    #: The calls of a query before its failure is final (``BankedBeliefSource``).
+    max_attempts = MAX_ATTEMPTS
 
     def __init__(self, shape: str, model: str, llm_client: Any = None) -> None:
         if shape not in FACT_SHAPES:
@@ -395,28 +410,64 @@ class GoldFromFacts(BeliefSource):
             # (``sources.INIT_CALL_ERRORS``), not banked.
             return [], {**base, "errors": [f"gold beliefs: not banked, no LLM client of {self.model} to "
                                            "write them"]}
-        bank_only = {"row": {**row, "facts": facts}}
         given = self.given_beliefs(row)
-        try:
-            data = self._writer_client().ask(BELIEF_INIT_WITH_FACTS_SYSTEMS[self.shape], belief_init_with_facts_user(
-                self.shape, query, self.writer_input(facts, given)))
-        except ReplyError:
-            # The model's reply, not the API: at temperature 0 asking again
-            # gives the same.
-            return [], {**base, "errors": ["gold beliefs: rejected: reply is not JSON"], FINAL: True,
-                        BANK_ONLY: bank_only}
-        except Exception as e:  # noqa: BLE001 - not banked; asked again next run
-            return [], {**base, "errors": [f"gold beliefs: writer: {e}"]}   # sources.INIT_CALL_ERRORS
-        texts, problems, warnings = check_reply(data, self.shape, hidden, others, members, given)
+        messages = [{"role": "system", "content": BELIEF_INIT_WITH_FACTS_SYSTEMS[self.shape]},
+                    {"role": "user", "content": belief_init_with_facts_user(
+                        self.shape, query, self.writer_input(facts, given))}]
+        rejected: List[Dict[str, Any]] = []
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                data, raw = self._writer_client().chat(messages)
+            except Exception as e:  # noqa: BLE001 - not banked; asked again next run
+                return [], {**base, "errors": [f"gold beliefs: writer: {e}"]}   # sources.INIT_CALL_ERRORS
+            if data is None:
+                texts, problems, warnings = None, ["the reply is not a JSON object"], []
+            else:
+                texts, problems, warnings = check_reply(data, self.shape, hidden, others, members, given)
+            if texts is not None:
+                break
+            rejected.append({"reply": raw, "problems": problems})
+            if attempt < self.max_attempts:
+                messages += [{"role": "assistant", "content": raw},
+                             {"role": "user", "content": belief_init_retry_user(problems)}]
+        bank_only = {"row": {**row, "facts": facts}, **({"rejected": rejected} if rejected else {})}
         if texts is None:
             return [], {**base, "errors": [f"gold beliefs: rejected: {'; '.join(problems)}"], FINAL: True,
-                        BANK_ONLY: bank_only}
+                        "attempts": attempt, BANK_ONLY: bank_only}
+        return self._accepted(texts, warnings, {**base, "errors": [], "attempts": attempt, BANK_ONLY: bank_only})
+
+    def _accepted(self, texts: List[str], warnings: List[str], info: Dict[str, Any]
+                  ) -> Tuple[List[Belief], Dict[str, Any]]:
         beliefs = [Belief(id=f"B{k}", text=text, kind=kind)
                    for k, (text, kind) in enumerate(zip(texts, belief_kinds(self.shape, texts)), 1)]
-        info = {**base, "errors": [], BANK_ONLY: bank_only}
-        if warnings:
-            info["warnings"] = warnings
-        return beliefs, info
+        return beliefs, ({**info, "warnings": warnings} if warnings else info)
+
+    def recheck(self, query_id: Optional[str], query: str, rec: Dict[str, Any]
+                ) -> Optional[Tuple[List[Belief], Dict[str, Any]]]:
+        """The beliefs of the banked final failure *rec* when one of its
+        rejected replies (the latest first) passes the checks now (a check
+        that accepts more, e.g. a one-clue target "meets B1"); None
+        otherwise (also for a failure banked before the replies were
+        kept).  No LLM call."""
+        rejected = (rec.get(BANK_ONLY) or {}).get("rejected") or []
+        if not rejected:
+            return None
+        row, _, members, hidden, others = self._compute_inputs(str(query_id), query)   # not kept: no get follows
+        if row is None:
+            return None
+        given = self.given_beliefs(row)
+        for item in reversed(rejected):
+            data = parse_json_object(item.get("reply") or "")
+            if not isinstance(data, dict):
+                continue
+            texts, _, warnings = check_reply(data, self.shape, hidden, others, members, given)
+            if texts is None:
+                continue
+            base = {"model": self.model, "query_shape": self.shape, "belief_source": GOLD_BELIEFS}
+            return self._accepted(texts, warnings, {**base, "errors": [], "rechecked": True,
+                                                    "attempts": rec["info"].get("attempts") or 1,
+                                                    BANK_ONLY: rec[BANK_ONLY]})
+        return None
 
 
 def useful_facts(facts: List[dict]) -> List[dict]:

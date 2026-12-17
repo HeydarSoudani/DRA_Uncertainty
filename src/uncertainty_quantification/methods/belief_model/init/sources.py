@@ -284,7 +284,13 @@ class BankedBeliefSource(BeliefSource):
     every belief list used is banked.  A failed result (no beliefs) is
     never added, unless the producer marks it final (``FINAL``: texts that
     failed for good), so it is not asked again: it is banked with no
-    beliefs.  Lines are appended under a file lock, after reading the lines
+    beliefs.  A final failure made with fewer calls (its info's
+    ``attempts``, 1 when absent) than the producer now makes
+    (``inner.max_attempts``, 1 when absent) is stale: asked again, its new
+    line added after it (a later line of a key replaces an earlier one).  A
+    final failure whose stored reply passes the checks now
+    (``inner.recheck``, when the producer has it: a check that accepts
+    more) is taken from that reply, with no call, and banked the same way.  Lines are appended under a file lock, after reading the lines
     added since the last read (by another worker or process): when one of
     them is the query's, it is used and none is added, so one query has one
     banked list.
@@ -341,26 +347,65 @@ class BankedBeliefSource(BeliefSource):
                              f"(kinds {BELIEF_KINDS}); delete the bank and rebuild it")
         return beliefs, {**rec["info"], "bank": "hit" if beliefs else "failed"}
 
+    def _stale(self, rec: Optional[Dict[str, Any]]) -> bool:
+        """*rec* is a final failure made with fewer calls than the producer now makes."""
+        if rec is None or rec["beliefs"]:
+            return False
+        return (rec["info"].get("attempts") or 1) < getattr(self._inner, "max_attempts", 1)
+
+    def _rechecked(self, query_id: Optional[str], query: str,
+                   rec: Optional[Dict[str, Any]]) -> Optional[Tuple[List[Belief], Dict[str, Any]]]:
+        """The beliefs of the final failure *rec* from its stored reply,
+        when it passes the producer's checks now (``inner.recheck``); None
+        otherwise."""
+        if rec is None or rec["beliefs"] or not hasattr(self._inner, "recheck"):
+            return None
+        return self._inner.recheck(query_id, query, rec)
+
+    def _made_again(self, query_id: Optional[str], query: str, rec: Optional[Dict[str, Any]]) -> bool:
+        """*rec* is a final failure :meth:`get` makes again: stale (fewer
+        calls), or a stored reply of it passes the checks now."""
+        return self._stale(rec) or self._rechecked(query_id, query, rec) is not None
+
+    def status(self, query_id: Optional[str], query: str) -> str:
+        """The query in the bank, read once: ``missing`` (no line),
+        ``beliefs`` (banked), ``failed`` (a final failure, kept) or
+        ``redo`` (a final failure :meth:`get` makes again)."""
+        with self._lock:
+            rec = self._bank.get(self._key(query_id, query))
+        if rec is None:
+            return "missing"
+        if rec["beliefs"]:
+            return "beliefs"
+        return "redo" if self._made_again(query_id, query, rec) else "failed"
+
     def lookup(self, query_id: Optional[str], query: str) -> Optional[List[Belief]]:
         with self._lock:
             rec = self._bank.get(self._key(query_id, query))
-        return None if rec is None else self._banked(rec)[0]
+        if rec is None or self._made_again(query_id, query, rec):
+            return None
+        return self._banked(rec)[0]
 
     def get(self, query_id: Optional[str], query: str) -> Tuple[List[Belief], Dict[str, Any]]:
         key = self._key(query_id, query)
         with self._lock:
             rec = self._bank.get(key)
-        if rec is not None:
-            return self._banked(rec)
-
-        # A salvaged reply is asked once more; salvaged again, the extraction
-        # fails.  A reply whose beliefs refer to a later one, exceed the cap
-        # or (multi-clue) miss the layout is asked once more too, then kept
-        # (with its warning).
-        for _ in range(2):
-            beliefs, info = self._inner.get(query_id, query)
-            if not any(info.get(flag) for flag in ("salvaged", "bad_order", "over_cap", "bad_layout")):
-                break
+        redo = None
+        if rec is not None and not self._stale(rec):
+            redo = self._rechecked(query_id, query, rec)
+            if redo is None:
+                return self._banked(rec)
+        if redo is not None:
+            beliefs, info = redo   # the stored reply passes the checks now: no call
+        else:
+            # A salvaged reply is asked once more; salvaged again, the extraction
+            # fails.  A reply whose beliefs refer to a later one, exceed the cap
+            # or (multi-clue) miss the layout is asked once more too, then kept
+            # (with its warning).
+            for _ in range(2):
+                beliefs, info = self._inner.get(query_id, query)
+                if not any(info.get(flag) for flag in ("salvaged", "bad_order", "over_cap", "bad_layout")):
+                    break
         if info.get("salvaged"):
             info = {**info, "errors": info.get("errors", []) + ["parse: truncated reply twice, not banked"]}
             beliefs = []
@@ -382,6 +427,9 @@ class BankedBeliefSource(BeliefSource):
                     # Lines another worker or process added since the last read.
                     self._read_new(f)
                     banked = self._bank.get(key)
+                    # A banked failure gives way to beliefs made now, or to a new failure when stale.
+                    if banked is not None and not banked["beliefs"] and (beliefs or self._stale(banked)):
+                        banked = None
                     if banked is None:
                         # A partial last line (a killed writer) must not run
                         # into the new record.

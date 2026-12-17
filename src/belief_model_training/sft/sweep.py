@@ -33,6 +33,8 @@ from typing import Any, Dict, List, Optional
 from ..shared.config import RunPaths, TrainingConfig
 
 LOCK_FILE, METRICS_FILE, RUN_CONFIG_FILE = ".lock", "metrics.json", "config.json"
+#: A running run's latest state (phase, step, smoothed loss, ETA), rewritten at every logged step: the sweep table.
+PROGRESS_FILE = "progress.json"
 SWEEP_FILE, SAMPLES_FILE = "sweep.json", "samples.json"
 #: A run's folders: the latest epoch's checkpoint, the best epoch's adapter, the merged model's adapter
 #: (the merged model: ``RunPaths.sft_run_final``).
@@ -260,6 +262,44 @@ def format_rows(rows: List[Dict[str, Any]]) -> str:
         hours = f"{r['wall_time_s'] / 3600:.2f}" if r["wall_time_s"] else "-"
         lines.append(f"  {r['run']:<14} {r['status']:<12} {r['epochs_done']:>6} {r['best_epoch'] or '-':>4} "
                      f"{loss:>13}  {hours}")
+    return "\n".join(lines)
+
+
+def progress_table(paths: RunPaths, specs: List[RunSpec]) -> str:
+    """The sweep's progress, one line per run: its status (a running run: its
+    phase; ``stopped``: running with no worker), where it runs, epoch, step and
+    share, smoothed train loss, best validation, this job's elapsed time and
+    ETA, and how long ago its ``progress.json`` was written."""
+    from tqdm import tqdm
+
+    now = time.time()
+    lines = [f"  {'run':<14} {'status':<11} {'gpu':<10} {'epoch':>5} {'step':>14} {'loss ema':>8} "
+             f"{'best val (ep)':>14}  {'elapsed<eta':<19} updated"]
+    for spec in specs:
+        run_dir = paths.sft_run_dir(spec.name)
+        m = read_json(run_dir / METRICS_FILE) or {}
+        p = read_json(run_dir / PROGRESS_FILE) or {}
+        held = (run_dir / LOCK_FILE).exists()
+        status = m.get("status") or ("claimed" if held else "not started")
+        if status == RUNNING:
+            status = (p.get("phase") or RUNNING) if held else "stopped"
+        epochs = m.get("epochs", [])
+        best = next((e for e in epochs if e["epoch"] == m.get("best_epoch")), {})
+        total = p.get("total_steps") or m.get("total_steps")
+        step = p.get("step") if p else (len(epochs) * m["steps_per_epoch"] if m.get("steps_per_epoch") else None)
+        step_text = f"{step}/{total} {100 * step / total:.0f}%" if step is not None and total else "-"
+        epoch_text = f"{p.get('epoch') or len(epochs)}/{p['num_epochs']}" if p.get("num_epochs") else "-"
+        loss = f"{p['loss_ema']:.4f}" if p.get("loss_ema") is not None else "-"
+        best_val = best.get("val_mean_loss")
+        best_text = f"{best_val:.4f} ({m['best_epoch']})" if best_val is not None else "-"
+        timing = "-"
+        if p.get("elapsed_s") is not None and status not in (DONE, FAILED, "stopped"):
+            eta = p.get("eta_s")
+            timing = f"{tqdm.format_interval(p['elapsed_s'])}<{'?' if eta is None else tqdm.format_interval(eta)}"
+        updated = f"{tqdm.format_interval(now - p['updated_at'])} ago" if p.get("updated_at") else "-"
+        gpu = f"{p.get('host', '')[:6]}:{p.get('gpu')}" if held and p.get("gpu") is not None else "-"
+        lines.append(f"  {spec.name:<14} {status:<11} {gpu:<10} {epoch_text:>5} {step_text:>14} {loss:>8} "
+                     f"{best_text:>14}  {timing:<19} {updated}")
     return "\n".join(lines)
 
 

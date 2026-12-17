@@ -12,7 +12,7 @@ label, not a JSON object; it shares ``MAX_REPLY_FAILURES``,
 
 import os
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from utils.json_parse import parse_json_object
 
@@ -59,14 +59,20 @@ class JsonWriter:
         """The client's token usage (None when it keeps none)."""
         return getattr(self._llm, "token_meter", None)
 
+    def chat(self, messages: List[Dict[str, str]]) -> Tuple[Optional[Dict[str, Any]], str]:
+        """``(object, raw)`` of the reply to the chat *messages* (a
+        conversation: a retry carries the earlier replies); object None
+        when the reply is no JSON object.  An API error raises."""
+        raw = self._llm.complete(messages, max_tokens=self._max_tokens, temperature=0.0, timeout=self._timeout) or ""
+        data = parse_json_object(raw)
+        return (data if isinstance(data, dict) else None), raw
+
     def ask(self, system: str, user: str) -> Dict[str, Any]:
         """The reply as a JSON object; a reply that is none raises
         ``ReplyError``."""
-        raw = self._llm.complete([{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                 max_tokens=self._max_tokens, temperature=0.0, timeout=self._timeout)
-        data = parse_json_object(raw or "")
-        if not isinstance(data, dict):
-            raise ReplyError(f"reply is not a JSON object: {(raw or '')[:200]!r}")
+        data, raw = self.chat([{"role": "system", "content": system}, {"role": "user", "content": user}])
+        if data is None:
+            raise ReplyError(f"reply is not a JSON object: {raw[:200]!r}")
         return data
 
 
