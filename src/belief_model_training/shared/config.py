@@ -26,7 +26,8 @@ from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 from utils.paths import OUTPUT_ROOT, REPO_ROOT
 from utils.models import (
     AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, SFT_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
-    STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, trained_belief_checkpoint, uq_model_label,
+    STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, rl_run_folder, rl_served_name,
+    trained_belief_checkpoint, uq_model_label,
 )
 from utils.yaml_config import load_sectioned
 
@@ -34,9 +35,10 @@ from utils.yaml_config import load_sectioned
 #: student's own init call (trained with the chain's advantage).
 GOLD_INIT, OWN_INIT = "gold", "own"
 RL_BELIEFS = (GOLD_INIT, OWN_INIT)
-#: The training run of each RL starting-belief choice (its folder under
-#: BELIEF_TRAINING_ROOT/{student}, and its served name {student}_{run} in
-#: utils.models.TRAINED_BELIEF_RUNS).
+#: The training run of each RL starting-belief choice: from the base student
+#: its folder under BELIEF_TRAINING_ROOT/{student}, served as {student}_{run};
+#: from an SFT run a folder of that name in the SFT run's, served as
+#: {student}_sft_{name}_{run} (utils.models.TRAINED_BELIEF_RUNS).
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
@@ -131,6 +133,11 @@ class SFTConfig:
     seed: int = 0
     # Upper bound: the epoch with the lowest validation loss is merged.
     num_epochs: int = 5
+    # The share of the queries of the filter's samples a run uses (the flag
+    # --fraction; 1: all): the same share of each dataset's queries, in the
+    # train and the val set alike, a query with all its samples (sft.select_queries).
+    # A shorter run to try settings; below 1 it is part of the run's name.
+    query_fraction: float = 1.0
     # Stop after this many epochs in a row without a lower validation loss
     # (0: train every epoch); the best epoch is merged either way.
     early_stopping_patience: int = 1
@@ -165,8 +172,8 @@ class RLConfig:
     # Starting beliefs: gold (run ``rl``) or own (the student's init call,
     # run ``rl_own_init``) (--beliefs).
     beliefs: str = GOLD_INIT
-    # Start model (--init-model; required by stage rl): a finished SFT run of the
-    # student (e.g. lr0.0001_s0_ep5) or the path of a model folder.
+    # Start model (--init-model): None or the student's name = the base student;
+    # or a finished SFT run of the student (e.g. lr0.0001_s0_ep5).  It names the run.
     init_model: Optional[str] = None
     num_iterations: int = 200
     # Episodes per iteration (over all GPUs), chains per episode (the GRPO
@@ -324,6 +331,10 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     if isinstance(sc.seed, bool) or not isinstance(sc.seed, int):
         raise ValueError(f"sft.seed: an integer, got {sc.seed!r}")
     sc.learning_rate = float(sc.learning_rate)
+    if isinstance(sc.query_fraction, bool) or not isinstance(sc.query_fraction, (int, float)) \
+            or not 0 < sc.query_fraction <= 1:
+        raise ValueError(f"sft.query_fraction: a share in (0, 1], got {sc.query_fraction!r}")
+    sc.query_fraction = float(sc.query_fraction)
     if sc.global_batch_size < 1 or sc.num_epochs < 1:
         raise ValueError("sft.global_batch_size and sft.num_epochs must be >= 1")
     if isinstance(sc.early_stopping_patience, bool) or not isinstance(sc.early_stopping_patience, int) \
@@ -358,7 +369,8 @@ class RunPaths:
     ``filter/{teacher}/`` (stage filter with that teacher: what the
     training stages train on, for every student), and per student
     ``{student}/sft/`` (stage sft: its runs) and ``{student}/rl/`` or
-    ``{student}/rl_own_init/`` (stage rl); the ``final/`` of each run is what
+    ``{student}/rl_own_init/`` (stage rl from the base student; from an SFT
+    run, the folder of that name in the SFT run's); the ``final/`` of each run is what
     dra_inference serves (``utils.models.TRAINED_BELIEF_RUNS``)."""
 
     def __init__(self, student: Optional[str] = None, teacher: Optional[str] = None) -> None:
@@ -406,8 +418,13 @@ class RunPaths:
         """The merged model of SFT run *name* (served as ``{student}_sft_{name}``)."""
         return self.sft_run_dir(name) / TRAINED_FINAL_DIR
 
-    def rl_dir(self, beliefs: str) -> Path:
-        return self.root / self._student() / RL_RUNS[beliefs]
+    def rl_dir(self, beliefs: str, sft_run: Optional[str] = None) -> Path:
+        """The RL run of *beliefs* from the base student (*sft_run* None) or from SFT run *sft_run*."""
+        return self.root / self._student() / rl_run_folder(RL_RUNS[beliefs], sft_run)
 
-    def rl_final(self, beliefs: str) -> Path:
-        return trained_belief_checkpoint(self._student(), RL_RUNS[beliefs])
+    def rl_final(self, beliefs: str, sft_run: Optional[str] = None) -> Path:
+        return trained_belief_checkpoint(self._student(), rl_run_folder(RL_RUNS[beliefs], sft_run))
+
+    def rl_name(self, beliefs: str, sft_run: Optional[str] = None) -> str:
+        """The served name of that RL run."""
+        return rl_served_name(self._student(), RL_RUNS[beliefs], sft_run)

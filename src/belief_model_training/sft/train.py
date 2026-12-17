@@ -12,7 +12,11 @@ weighs them.
 
 The run is ``sft.learning_rate``, ``sft.seed`` and ``sft.num_epochs`` (the
 flags --lr, --seed, --epochs), named ``lr{lr}_s{seed}_ep{epochs}``
-(``runs``), on the job's GPU (the first one when it has several).  A
+(``runs``), on the job's GPU (the first one when it has several).  With
+``sft.query_fraction`` below 1 (the flag --fraction) it uses that share of
+the queries of each dataset, train and val alike (a shorter run to try
+settings; ``runs.select_queries``), and its name ends with the share
+(``..._q25``).  A
 finished run is not trained again; a stopped or failed one resumes from its
 last epoch; a run another job holds stops the call.
 
@@ -22,14 +26,15 @@ with dra_inference's uq stage on the val split; stage rl starts from one with
 
 Outputs (``{student}/sft/``): ``runs/{run}/`` (``trainer``), ``samples.json``
 (the samples, dropped samples and reply tokens per set and task, written
-before training: what ``sft.task_repeat`` is set from), ``runs.json`` (one
+before training: what ``sft.task_repeat`` is set from; those of every
+query, so written by the runs on all of them only), ``runs.json`` (one
 row per run of the student).
 """
 
 from utils.models import student_weights
 
 from ..filtering.run import read_filter_stats
-from ..shared.config import RunPaths, TrainingConfig
+from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
 from .runs import (
     DONE, LOCK_FILE, RUNS_FILE, SAMPLES_FILE, check_fingerprint, claim, data_digests, fingerprint, format_rows,
     mark_failed, read_json, release, remove_leftovers, run_spec, run_status, write_json, write_summary,
@@ -54,7 +59,7 @@ def run_sft(cfg: TrainingConfig) -> None:
         raise SystemExit(f"{TAG} no train sample in {train_file}: run the stages generate and teacher on the "
                          "sft and val splits, then filter")
     digests = data_digests(paths)
-    fp = fingerprint(cfg, digests)
+    fp = fingerprint(cfg, paths, digests)
     check_fingerprint(run_dir, fp)  # a run of other settings or samples stops the stage before any training
     status = run_status(run_dir)
     if status == DONE:
@@ -71,7 +76,8 @@ def run_sft(cfg: TrainingConfig) -> None:
         raise SystemExit(f"{TAG} run {spec.name} is being trained by {read_json(run_dir / LOCK_FILE)}: "
                          "wait for that job, or cancel it")
     print(f"{TAG} run {spec.name} (learning rate {spec.learning_rate:g}, seed {spec.seed}, {spec.num_epochs} "
-          f"epochs) on GPU {gpus[0]}" + (f" (the job has {len(gpus)}; one is used)" if len(gpus) > 1 else "")
+          f"epochs" + (f", {100 * spec.query_fraction:g}% of the queries" if spec.query_fraction < 1 else "")
+          + f") on GPU {gpus[0]}" + (f" (the job has {len(gpus)}; one is used)" if len(gpus) > 1 else "")
           + (f" ({status} before: resumed from its last epoch)" if status else ""), flush=True)
 
     from ..shared.student import load_processor, quiet_libraries
@@ -80,11 +86,17 @@ def run_sft(cfg: TrainingConfig) -> None:
     quiet_libraries()
     try:
         processor = load_processor(student_weights(cfg.shared.belief_student))
-        sets = load_sample_sets(processor, paths, cfg.shared.max_seq_len)
-        # Before any training: the counts sft.task_repeat is set from.
-        write_json(paths.sft_dir / SAMPLES_FILE, {"max_seq_len": cfg.shared.max_seq_len,
-                                                  "samples_sha256": digests, **sets.counts()})
-        print(describe_counts(sets, paths.sft_dir / SAMPLES_FILE), flush=True)
+        sets = load_sample_sets(processor, paths, cfg.shared.max_seq_len, spec.query_fraction, cfg.shared.seed)
+        unvalidated = [t for t in SFT_TASKS if sets.train.get(t) and not sets.val.get(t)]
+        if unvalidated and any(sets.val.values()):
+            print(f"{TAG} warning: no val sample of {', '.join(unvalidated)}"
+                  + (f" at {100 * spec.query_fraction:g}% of the queries" if spec.query_fraction < 1 else "")
+                  + ": val_mean_loss (the epoch merged, early stopping) is over the other tasks only", flush=True)
+        if spec.query_fraction >= 1:
+            # Before any training: the counts sft.task_repeat is set from (those of every query).
+            write_json(paths.sft_dir / SAMPLES_FILE, {"max_seq_len": cfg.shared.max_seq_len,
+                                                      "samples_sha256": digests, **sets.counts()})
+            print(describe_counts(sets, paths.sft_dir / SAMPLES_FILE), flush=True)
         train_run(cfg, spec, paths, processor, sets, fp, filter_stats)
     except BaseException as exc:
         mark_failed(run_dir, f"{type(exc).__name__}: {exc}")

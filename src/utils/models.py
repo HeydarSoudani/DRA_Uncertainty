@@ -60,12 +60,16 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
 # served like their student, each from the merged checkpoint of one training
 # run, loaded by its path (TRAINED_BELIEF_RUNS: short name -> (student, run
 # folder under ``{BELIEF_TRAINING_ROOT}/{student}``)):
-# ``{student}_rl``, ``{student}_rl_own_init`` (``{run}/final``) and every
-# finished SFT run, ``{student}_sft_{name}`` (``sft/runs/{name}/final``).
+# ``{student}_rl``, ``{student}_rl_own_init`` (RL from the base student,
+# ``{run}/final``), every finished SFT run, ``{student}_sft_{name}``
+# (``sft/runs/{name}/final``), and every finished RL run that started from an
+# SFT run, ``{student}_sft_{name}_rl``, ``{student}_sft_{name}_rl_own_init``
+# (``sft/runs/{name}/{run}/final``).
 # A student is a local base belief model below (``--belief-student`` of the training).
 BELIEF_TRAINING_ROOT = TRAINING_OUTPUT_ROOT  # utils.paths: in the project space (large models)
 STUDENT_BELIEF_MODELS: Tuple[str, ...] = ("qwen3.5_4b",)
-#: The RL runs, served as ``{student}_{run}``.
+#: The RL runs: served as ``{student}_{run}`` from the base student, as
+#: ``{student}_sft_{name}_{run}`` from the SFT run *name* (their folder is in that run's).
 TRAINED_RUN_NAMES: Tuple[str, ...] = ("rl", "rl_own_init")
 #: The SFT runs: their stage folder under ``BELIEF_TRAINING_ROOT/{student}``, the runs' folder in it.
 SFT_DIR, SFT_RUNS_DIR = "sft", "runs"
@@ -73,26 +77,49 @@ SFT_DIR, SFT_RUNS_DIR = "sft", "runs"
 TRAINED_FINAL_DIR = "final"
 
 
+def sft_run_folder(name: str) -> str:
+    """The folder of SFT run *name* under ``BELIEF_TRAINING_ROOT/{student}``."""
+    return f"{SFT_DIR}/{SFT_RUNS_DIR}/{name}"
+
+
+def rl_run_folder(run: str, sft_run: Optional[str] = None) -> str:
+    """The folder of RL run *run* (:data:`TRAINED_RUN_NAMES`) under
+    ``BELIEF_TRAINING_ROOT/{student}``: its own from the base student, in
+    the SFT run's when it started from SFT run *sft_run*."""
+    return run if sft_run is None else f"{sft_run_folder(sft_run)}/{run}"
+
+
+def rl_served_name(student: str, run: str, sft_run: Optional[str] = None) -> str:
+    """The served name of RL run *run* of *student* (see :func:`rl_run_folder`)."""
+    return f"{student}_{run}" if sft_run is None else f"{student}_{SFT_DIR}_{sft_run}_{run}"
+
+
 def _sft_runs() -> Dict[str, Tuple[str, str]]:
-    """The finished SFT runs on disk (``final/`` written), as ``{student}_sft_{name}``."""
+    """The finished SFT runs on disk (``final/`` written), as ``{student}_sft_{name}``,
+    and the finished RL runs that started from one, as ``{student}_sft_{name}_{run}``."""
     runs: Dict[str, Tuple[str, str]] = {}
     for student in STUDENT_BELIEF_MODELS:
         folder = BELIEF_TRAINING_ROOT / student / SFT_DIR / SFT_RUNS_DIR
         if folder.is_dir():
-            for run in sorted(folder.iterdir()):
-                if (run / TRAINED_FINAL_DIR / "config.json").exists():
-                    runs[f"{student}_{SFT_DIR}_{run.name}"] = (student, f"{SFT_DIR}/{SFT_RUNS_DIR}/{run.name}")
+            for sft in sorted(folder.iterdir()):
+                if (sft / TRAINED_FINAL_DIR / "config.json").exists():
+                    runs[f"{student}_{SFT_DIR}_{sft.name}"] = (student, sft_run_folder(sft.name))
+                for run in TRAINED_RUN_NAMES:
+                    if (sft / run / TRAINED_FINAL_DIR / "config.json").exists():
+                        runs[rl_served_name(student, run, sft.name)] = (student, rl_run_folder(run, sft.name))
     return runs
 
 
 TRAINED_BELIEF_RUNS: Dict[str, Tuple[str, str]] = {
-    **{f"{student}_{run}": (student, run) for student in STUDENT_BELIEF_MODELS for run in TRAINED_RUN_NAMES},
+    **{rl_served_name(student, run): (student, rl_run_folder(run))
+       for student in STUDENT_BELIEF_MODELS for run in TRAINED_RUN_NAMES},
     **_sft_runs(),
 }
 
 
-#: The training runs whose model starts from its own beliefs (its init call on
-#: the question: silver beliefs); every other trained model starts from gold ones.
+#: The RL runs whose model starts from its own beliefs (its init call on
+#: the question: silver beliefs), from the base student or an SFT run; every
+#: other trained model starts from gold ones.
 TRAINED_SILVER_RUNS: Tuple[str, ...] = ("rl_own_init",)
 
 
@@ -103,12 +130,13 @@ def trained_belief_source(uq_model: str) -> Optional[str]:
     run = TRAINED_BELIEF_RUNS.get(uq_model)
     if run is None:
         return None
-    return "silver" if run[1] in TRAINED_SILVER_RUNS else "gold"
+    return "silver" if run[1].rsplit("/", 1)[-1] in TRAINED_SILVER_RUNS else "gold"
 
 
 def trained_belief_checkpoint(student: str, run: str) -> Path:
-    """The served checkpoint of the training run *run* (``rl``,
-    ``rl_own_init``, or an SFT run ``sft/runs/{name}``) of *student*."""
+    """The served checkpoint of the training run in folder *run* (``rl``,
+    ``rl_own_init``, an SFT run ``sft/runs/{name}`` or an RL run in it,
+    ``sft/runs/{name}/rl``) of *student*."""
     return BELIEF_TRAINING_ROOT / student / run / TRAINED_FINAL_DIR
 
 

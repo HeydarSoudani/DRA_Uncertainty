@@ -37,7 +37,8 @@ chain per val episode (at most ``val_max_episodes``, dealt to the ranks);
 s_T against y (AUROC, Brier) and the mean reward.  ``best_adapter/`` holds
 the LoRA with the best validation AUROC (Brier on a tie; the start model's,
 a zero LoRA, when none beats it); at the end it is merged into ``final/``,
-the served ``{student}_rl`` / ``{student}_rl_own_init``.  With no val
+the served ``{student}_rl`` / ``{student}_rl_own_init`` (from an SFT run:
+``{student}_sft_{name}_rl`` / ``..._rl_own_init``).  With no val
 episodes (or ``val_max_episodes`` 0) the last iteration's LoRA is merged.
 
 A run resumes: every ``save_every`` iterations ``checkpoint/`` holds the
@@ -53,7 +54,9 @@ with spread, samples, PPO KL, clip fraction, entropy, gradient norm, reply
 tokens, truncated share, chain errors, seconds per phase); per validation
 AUROC and Brier against the best so far; per checkpoint its time.
 
-Outputs (``{student}/rl/`` or ``{student}/rl_own_init/``): ``config.json``
+Outputs (``{student}/rl/`` or ``{student}/rl_own_init/`` from the base
+student; ``{student}/sft/runs/{name}/rl/`` or ``.../rl_own_init/`` from SFT
+run *name*): ``config.json``
 (the fingerprint, the settings, the filter's stats), ``metrics.jsonl`` (one
 line per iteration), ``validation.jsonl``, ``adapters/step_{n}/`` (every
 ``save_every`` iterations), ``best_adapter/``, ``checkpoint/``,
@@ -75,12 +78,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from tqdm import tqdm
 
-from utils.models import SFT_DIR
+from utils.models import SFT_DIR, student_weights
 from utils.progress import StepBar, elapsed_eta
 
 from ..filtering.run import load_selected_episodes, read_filter_stats
 from ..shared.chain import SCORE, CallRecord, ChainResult
-from ..shared.config import RL_RUNS, RunPaths, TrainingConfig
+from ..shared.config import RunPaths, TrainingConfig
 from ..shared.reward import chain_gate, mean, score_probability, score_reward
 from ..shared.runs import DocumentStore, Episode
 from . import dist
@@ -342,12 +345,12 @@ def _digest(path: Path) -> Optional[str]:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def fingerprint(cfg: TrainingConfig, paths: RunPaths, init: Path) -> Dict[str, Any]:
+def fingerprint(cfg: TrainingConfig, paths: RunPaths, init: str) -> Dict[str, Any]:
     """What makes the run's model: a run made with another one is not resumed."""
     from ..filtering.run import RL_SETS
 
     rl = {k: v for k, v in cfg.to_dict()["rl"].items() if k not in _NOT_IN_FINGERPRINT}
-    return {"student": cfg.shared.belief_student, "teacher": cfg.teacher, "init_model": str(init),
+    return {"student": cfg.shared.belief_student, "teacher": cfg.teacher, "init_model": init,
             "max_seq_len": cfg.shared.max_seq_len, "seed": cfg.shared.seed,
             "lora_target_modules": list(cfg.sft.lora_target_modules), "rl": rl,
             "episodes_sha256": {s: _digest(paths.rl_episodes(RL_SETS[s])) for s in ("train", "val")}}
@@ -366,41 +369,38 @@ def check_fingerprint(run_dir: Path, expected: Dict[str, Any]) -> None:
                      "remove that folder to train it again")
 
 
-def _start_model(cfg: TrainingConfig, paths: RunPaths) -> Path:
-    """``rl.init_model`` (--init-model): a finished SFT run of the student (its ``final/``), by its run name
-    (``lr0.0001_s0_ep5``) or its served name (``{student}_sft_{run}``), or a model folder."""
-    name = cfg.rl.init_model
-    finished = sorted(p.name for p in paths.sft_runs_dir.glob("*") if (paths.sft_run_final(p.name) / "config.json").exists()) \
-        if paths.sft_runs_dir.exists() else []
-    if not name:
-        raise SystemExit(f"{TAG} no start model: pass --init-model, a finished SFT run of "
-                         f"{cfg.shared.belief_student} ({', '.join(finished) or 'none yet: run --stage sft'}) "
-                         "or a model folder")
-    served = f"{cfg.shared.belief_student}_{SFT_DIR}_"
+def _start_model(cfg: TrainingConfig, paths: RunPaths) -> Tuple[str, Optional[str]]:
+    """The model RL starts from and the SFT run it is (None: the base student), from ``rl.init_model``
+    (--init-model): unset or the student's name = the base student (its Hugging Face weights); or a
+    finished SFT run of the student (its ``final/``), by its run name (``lr0.0001_s0_ep5``) or its served
+    name (``{student}_sft_{run}``).  The SFT run names the RL run (``RunPaths.rl_dir``)."""
+    name, student = cfg.rl.init_model, cfg.shared.belief_student
+    if not name or name == student:
+        return student_weights(student), None
+    served = f"{student}_{SFT_DIR}_"
     run = name[len(served):] if name.startswith(served) else name
     final = paths.sft_run_final(run)
     if (final / "config.json").exists():
-        return final
-    path = Path(name)
-    if (path / "config.json").exists():
-        return path
-    raise SystemExit(f"{TAG} --init-model {name}: neither a finished SFT run of {cfg.shared.belief_student} "
-                     f"(finished: {', '.join(finished) or 'none'}) nor a model folder (no config.json)")
+        return str(final), run
+    finished = sorted(p.name for p in paths.sft_runs_dir.glob("*") if (paths.sft_run_final(p.name) / "config.json").exists()) \
+        if paths.sft_runs_dir.exists() else []
+    raise SystemExit(f"{TAG} --init-model {name}: neither the base student ({student}, or no --init-model) nor "
+                     f"a finished SFT run of it (finished: {', '.join(finished) or 'none'})")
 
 
 # ── One rank ────────────────────────────────────────────────────────────────
 
-def _default_engine(init: Path, cfg: TrainingConfig):
+def _default_engine(init: str, cfg: TrainingConfig):
     from .rollout import AsyncRolloutEngine
 
     rc = cfg.rl
-    return AsyncRolloutEngine(str(init), gpu_memory_utilization=rc.vllm_gpu_memory_utilization,
+    return AsyncRolloutEngine(init, gpu_memory_utilization=rc.vllm_gpu_memory_utilization,
                               max_model_len=cfg.shared.max_seq_len, max_num_seqs=rc.vllm_max_num_seqs,
                               enable_prefix_caching=rc.vllm_enable_prefix_caching, seed=cfg.shared.seed)
 
 
 def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
-              engine_factory: Optional[Callable[[Path, TrainingConfig], Any]] = None) -> None:
+              engine_factory: Optional[Callable[[str, TrainingConfig], Any]] = None) -> None:
     """The body of one rank (every rank runs the same iterations; rank 0 writes the run's files)."""
     import torch
 
@@ -412,8 +412,8 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
     ranks = dist.init(rank, world, port)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     paths = RunPaths(sh.belief_student, cfg.teacher)
-    run_dir = paths.rl_dir(rc.beliefs)
-    init = _start_model(cfg, paths)
+    init, sft_run = _start_model(cfg, paths)
+    run_dir = paths.rl_dir(rc.beliefs, sft_run)
     say = (lambda msg: print(msg, flush=True)) if ranks.main else (lambda msg: None)
     if ranks.main:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -428,13 +428,13 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
     my_val = my_share(val, ranks)
 
     store = DocumentStore()
-    processor = load_processor(str(init))
+    processor = load_processor(init)
     # The engine first: vLLM takes its share of the GPU before the trainer loads.
     t0 = time.time()
     engine = (engine_factory or _default_engine)(init, cfg)
     say(f"{TAG} vLLM engine ready in {tqdm.format_interval(time.time() - t0)}")
     t0 = time.time()
-    trainer = BeliefPPOTrainer(str(init), cfg, ranks, device, seed=sh.seed)
+    trainer = BeliefPPOTrainer(init, cfg, ranks, device, seed=sh.seed)
     trainer.set_pad_id(processor)
     say(f"{TAG} trainer ready in {tqdm.format_interval(time.time() - t0)}")
     sampler = EpisodeSampler(episodes, sh.seed)
@@ -538,7 +538,7 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
                 f"{run_dir / ADAPTERS / f'step_{iteration}'}) in {tqdm.format_interval(time.time() - t2)}")
 
     if ranks.main:
-        _finish(run_dir, trainer, processor, paths, cfg, best)
+        _finish(run_dir, trainer, processor, paths, cfg, best, sft_run)
     dist.barrier(ranks)
     engine.shutdown()
     dist.close(ranks)
@@ -559,10 +559,10 @@ def _save_checkpoint(run_dir: Path, iteration: int, trainer, sampler: EpisodeSam
 
 
 def _finish(run_dir: Path, trainer, processor, paths: RunPaths, cfg: TrainingConfig,
-            best: Optional[Dict[str, Any]]) -> None:
+            best: Optional[Dict[str, Any]], sft_run: Optional[str]) -> None:
     """The best (or, without validation, the last) LoRA merged into ``final/``."""
     rc = cfg.rl
-    final = paths.rl_final(rc.beliefs)
+    final = paths.rl_final(rc.beliefs, sft_run)
     source = run_dir / BEST_ADAPTER if best is not None else run_dir / CHECKPOINT
     tmp = final.with_name(final.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -570,7 +570,7 @@ def _finish(run_dir: Path, trainer, processor, paths: RunPaths, cfg: TrainingCon
     shutil.rmtree(final, ignore_errors=True)
     tmp.rename(final)
     _write_json(run_dir / STATUS_FILE, {"status": "done", "merged": str(source), "best_validation": best})
-    run_name = f"{cfg.shared.belief_student}_{RL_RUNS[rc.beliefs]}"
+    run_name = paths.rl_name(rc.beliefs, sft_run)
     print(f"{TAG} done; best validation {json.dumps(best)}; {source} merged into {final}, served as {run_name}",
           flush=True)
 
@@ -613,11 +613,11 @@ def run_rl(cfg: TrainingConfig) -> None:
 
     rc, sh = cfg.rl, cfg.shared
     paths = RunPaths(sh.belief_student, cfg.teacher)
-    run_dir = paths.rl_dir(rc.beliefs)
-    init = _start_model(cfg, paths)
+    init, sft_run = _start_model(cfg, paths)
+    run_dir = paths.rl_dir(rc.beliefs, sft_run)
     status = _read_json(run_dir / STATUS_FILE)
     if status and status.get("status") == "done":
-        print(f"{TAG} {run_dir} is done ({paths.rl_final(rc.beliefs)}): remove that folder to train it again")
+        print(f"{TAG} {run_dir} is done ({paths.rl_final(rc.beliefs, sft_run)}, served as {paths.rl_name(rc.beliefs, sft_run)}): remove that folder to train it again")
         return
     filter_stats = read_filter_stats(cfg, paths, TAG, ("rl",))
     fp = fingerprint(cfg, paths, init)
@@ -631,7 +631,7 @@ def run_rl(cfg: TrainingConfig) -> None:
             shutil.rmtree(run_dir / name, ignore_errors=True)
         for old in run_dir.glob("step_*"):  # the full checkpoints of the earlier full-parameter trainer
             shutil.rmtree(old, ignore_errors=True)
-    _write_json(run_dir / CONFIG_FILE, {"fingerprint": fp, "config": cfg.to_dict(), "init_model": str(init),
+    _write_json(run_dir / CONFIG_FILE, {"fingerprint": fp, "config": cfg.to_dict(), "init_model": init,
                                         "filter": filter_stats})
 
     gpus = visible_gpus()

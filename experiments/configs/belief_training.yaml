@@ -11,15 +11,16 @@
 #   --agent-backend (shared.agent_backend), --belief-teacher (shared.belief_teacher),
 #   --teacher-backend (shared.teacher_backend), --belief-student (shared.belief_student),
 #   --init-model (rl.init_model), --beliefs (rl.beliefs),
-#   --lr (sft.learning_rate), --seed (sft.seed), --epochs (sft.num_epochs)
+#   --lr (sft.learning_rate), --seed (sft.seed), --epochs (sft.num_epochs), --fraction (sft.query_fraction)
 #
 # Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: utils.paths.TRAINING_OUTPUT_ROOT, in the project
 # space, DRA_TRAINING_OUTPUT_ROOT; run_outputs/belief_training links to it):
 # stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
 # {student}/sft/ (stage sft: runs/{run}/, runs.json), {student}/rl/ and {student}/rl_own_init/ (stage
-# rl); each run's final/ is served by dra_inference as {student}_sft_{run} (each
-# finished sft run), {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
+# rl from the base student; from an sft run: {student}/sft/runs/{run}/rl/ and .../rl_own_init/); each
+# run's final/ is served by dra_inference as {student}_sft_{run} (each finished sft run), {student}_rl,
+# {student}_rl_own_init (e.g. qwen3.5_4b_rl), {student}_sft_{run}_rl, {student}_sft_{run}_rl_own_init.
 # Evaluation is no stage: dra_inference --stage uq --uq-model {trained model}
 # on a generated run (experiments/training/README.md, "Evaluating a trained model").
 # ============================================================================
@@ -156,10 +157,11 @@ filter:
 
 # ── Stage sft: one SFT run per call (LoRA, merged into {student}/sft/runs/{run}/final) ─
 # The run is learning_rate, seed and num_epochs below (the flags --lr, --seed, --epochs overwrite them),
-# named lr{lr}_s{seed}_ep{epochs} (e.g. lr0.0001_s0_ep5), on one GPU.  A finished run is not trained
+# named lr{lr}_s{seed}_ep{epochs} (e.g. lr0.0001_s0_ep5), on one GPU; with query_fraction below 1 (--fraction)
+# it is a shorter run on that share of the queries, named ..._q{percent} (e.g. lr0.0001_s0_ep2_q25).  A finished run is not trained
 # again, a stopped or failed one resumes from its last epoch, a run of other settings or samples stops
 # the stage (remove its folder).  Each finished run is served as {student}_sft_{run}; compare them
-# with dra_inference's uq stage on val; stage rl starts from one with --init-model {run}.  Optimizer: AdamW, no weight decay, linear decay
+# with dra_inference's uq stage on val; stage rl starts from one with --init-model {run} (from the base student without it).  Optimizer: AdamW, no weight decay, linear decay
 # after the warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults).
 sft:
   lora_r: 64
@@ -169,6 +171,7 @@ sft:
   learning_rate: 1.0e-4               # --lr; the usual LoRA rate, about 10x a full fine-tune's (Agent-BRACE, full: 2e-5)
   seed: 0                             # --seed; LoRA init, dropout and sample order
   num_epochs: 5                       # --epochs; upper bound: the epoch with the lowest mean validation loss is merged
+  query_fraction: 1.0                 # --fraction; share of the queries used, in (0, 1]: the same share of each dataset's queries, train and val alike, a query with all its samples (picked with shared.seed; a smaller share's queries are among a larger one's); below 1: a shorter run to try settings (the time is about linear in it)
   early_stopping_patience: 1          # stop after this many epochs in a row without a lower validation loss (0: every epoch)
   global_batch_size: 32               # samples per optimizer step (Agent-BRACE), whatever the GPUs (a run uses one)
   warmup_ratio: 0.03
@@ -200,7 +203,7 @@ sft:
 # a run of other settings or episodes stops the stage (remove its folder).
 rl:
   beliefs: gold                       # gold (run rl) | own (the student's init call, run rl_own_init)
-  init_model: null                    # --init-model, required: a finished sft run of the student (e.g. lr0.0001_s0_ep5 or {student}_sft_lr0.0001_s0_ep5) or a model folder
+  init_model: null                    # --init-model: null or the student's name = the base student; or a finished sft run of it (e.g. lr0.0001_s0_ep5 or {student}_sft_lr0.0001_s0_ep5); it names the run
   num_iterations: 200
   episodes_per_batch: 8               # episodes per iteration, over all GPUs
   group_size: 8                       # chains per episode (GRPO group, same fixed trajectory)

@@ -57,8 +57,8 @@ lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stage
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft, rl or val split for each agent | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
 | `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief never made is missing; one that failed for good is left out) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--agent-model` (comma list, pooled; default `oss_20b`), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
-| `sft` | one LoRA SFT run of the student on the filtered samples (one GPU), merged | `--lr`, `--seed`, `--epochs` (the run), `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/runs/{run}/final`, `runs.json` |
-| `rl` | GRPO over belief chains of the filtered episodes, a LoRA on `--init-model` (a finished SFT run or a model folder), one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/rl/final` or `{student}/rl_own_init/final` |
+| `sft` | one LoRA SFT run of the student on the filtered samples (one GPU), merged | `--lr`, `--seed`, `--epochs` (the run), `--fraction` (a shorter run on a share of the queries), `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/runs/{run}/final`, `runs.json` |
+| `rl` | GRPO over belief chains of the filtered episodes, a LoRA on `--init-model` (the base student, the default, or a finished SFT run of it), one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | from the base student `{student}/rl/final` or `{student}/rl_own_init/final`; from an SFT run `{student}/sft/runs/{run}/rl/final` or `.../rl_own_init/final` |
 
 A stage refuses the flags it does not take. `--limit` means the next N prepared questions in `data_relevance` and the queries the
 dra_inference stage runs in `generate` and `teacher`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset or agent flag: they train on
@@ -77,7 +77,7 @@ The stages generate, filter, sft and rl write under `BELIEF_TRAINING_ROOT` (`src
 `run_outputs/`. The library caches (Hugging Face, vLLM, Triton) are in the project space too (`utils.paths`,
 `scripts/_activate.sh`). The `final/` of each training run is served by dra_inference on local vLLM as a
 `--uq-model` (`--uq-method belief_model`): `qwen3.5_4b_sft_{run}` (each finished SFT run, e.g.
-`qwen3.5_4b_sft_lr0.0001_s0_ep5`), `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` (`utils.models.TRAINED_BELIEF_RUNS`, the
+`qwen3.5_4b_sft_lr0.0001_s0_ep5`), `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` (RL from the base student), `qwen3.5_4b_sft_{run}_rl`, `qwen3.5_4b_sft_{run}_rl_own_init` (RL from an SFT run) (`utils.models.TRAINED_BELIEF_RUNS`, the
 students in `STUDENT_BELIEF_MODELS`).
 
 ```bash
@@ -92,8 +92,11 @@ python $T --stage generate --dataset infoseek_hard --subset sft,val,rl   # each 
 python $T --stage teacher --dataset infoseek_hard --subset sft,val,rl     # each split, each agent; teacher beliefs (rl: its evaluation only)
 python $T --stage filter --agent-model oss_20b,glm           # every built training dataset, every split, both agents, pooled
 python $T --stage sft --lr 1e-4 --seed 0 --epochs 5          # one run, one GPU (another run: other flags)
-python $T --stage rl --init-model lr0.0001_s0_ep5             # rl.beliefs gold: run rl
-python $T --stage rl --init-model lr0.0001_s0_ep5 --beliefs own   # run rl_own_init
+python $T --stage sft --lr 1e-4 --seed 0 --epochs 2 --fraction 0.25   # a shorter run on 25% of the queries: lr0.0001_s0_ep2_q25
+python $T --stage rl                                          # from the base student, rl.beliefs gold: run rl, served as qwen3.5_4b_rl
+python $T --stage rl --beliefs own                            # run rl_own_init
+python $T --stage rl --init-model lr0.0001_s0_ep5             # from that SFT run: served as qwen3.5_4b_sft_lr0.0001_s0_ep5_rl
+python $T --stage rl --init-model lr0.0001_s0_ep5 --beliefs own   # served as qwen3.5_4b_sft_lr0.0001_s0_ep5_rl_own_init
 ```
 
 Evaluation runs dra_inference directly (see [Evaluating a trained model](#evaluating-a-trained-model)).
@@ -533,12 +536,19 @@ replaced. The val set is not balanced. No teacher rule selects an episode (stage
 and `--epochs` (`sft.learning_rate` 1e-4, the usual LoRA rate, Agent-BRACE's full fine-tune: 2e-5; `sft.seed` 0;
 `sft.num_epochs` 5), named `lr{lr}_s{seed}_ep{epochs}` (`lr0.0001_s0_ep5`; the epochs set the learning-rate schedule,
 so they name the run), in `{student}/sft/runs/{run}/`. Another learning rate or seed is another call (another job).
+`--fraction` (`sft.query_fraction`, 1 by default) makes a shorter run to try settings: it uses that share of the
+queries of each dataset (rounded, at least one), in the train and the val set alike, a query with all its samples
+(every task, step and agent), and its name ends with the share in percent (`lr0.0001_s0_ep2_q25`). The queries are
+the first ones in a fixed order (a hash of `shared.seed`, the dataset and the query id), so those of a smaller share
+are among those of a larger one and they do not depend on the learning rate or the seed; the filter's balances
+(neutral updates, scores by y) then hold only roughly, and the validation losses compare between runs of the same
+share only (the uq stage on the val split compares any runs). The time is about linear in the share.
 A finished run is not trained again; a stopped one (time limit) or a failed one (an error, a loss that is not finite:
 marked `failed` with its error) resumes from its last finished epoch on the next call with the same flags. A run held
 by another live job (a lock file in the run folder: the SLURM job, host and process; a lock whose process or job is
 gone is taken over) stops the call. A run made with other settings or other filter samples (its `config.json`
 fingerprint: the student, the teacher, the sha256 of the sample files, the hyperparameters except
-`sft.early_stopping_patience`) stops the stage before any training: remove its folder to train it again. A run stopped
+`sft.early_stopping_patience`, and for a run on a share of the queries the sha256 of the queries picked) stops the stage before any training: remove its folder to train it again. A run stopped
 early that is not done yet (its merge not finished) goes on with a larger patience. `runs.json` lists every run of the student (settings, status, best
 epoch, validation, hours, error).
 
@@ -557,7 +567,7 @@ tokens (token mean); the prompt is the chat template the inference server builds
 longer than `shared.max_seq_len` are dropped (in the student's tokens, so here and not in stage filter). One model
 learns the three tasks (each call has its own prompt, so no task tag): `sft.task_repeat` (`{task: n}`, default 1)
 uses each train sample of a task n times per epoch; since the loss is a token mean, set it from the reply tokens per
-task, not the sample counts: `{student}/sft/samples.json` (and the log) has them, written before the first run trains
+task, not the sample counts: `{student}/sft/samples.json` (and the log) has them, written before the first run on every query trains
 (changing `task_repeat` later changes the runs' fingerprint). The YAML sets `{init: 2, score: 4}`: at repeat 1
 the replies of the qwen3.8_27b_vllm filter weigh update 93%, init 5%, score 2% of the loss; with it about 84%, 9%, 7%.
 
@@ -588,8 +598,10 @@ the wall time. `config.json`: the fingerprint, the settings, the filter's `stats
 
 **Choosing a run.** Each finished run is served as `{student}_sft_{run}`: compare the runs with dra_inference's uq stage on the
 val split ([Evaluating a trained model](#evaluating-a-trained-model)) (s_T AUROC, the format failures, the component metrics), then start stage rl from one with
-`--init-model {run}` (required; a model folder's path also works). Stage rl records its start model in its
-`config.json`.
+`--init-model {run}`. Without `--init-model` (or with the student's name) stage rl starts from the base student, so RL
+alone and SFT then RL can be compared. The start names the RL run: `{student}/rl` (served as `{student}_rl`) from the
+base student, `{student}/sft/runs/{run}/rl` (served as `{student}_sft_{run}_rl`) from an SFT run, and the same with
+`rl_own_init`. Stage rl records its start model in its `config.json`.
 
 ## Stage rl: RL
 
@@ -680,11 +692,12 @@ Or `scripts/experiments/run_dra_inference_gpu.sh` with `STAGE=uq`, `UQ_MODEL=M` 
 split and agent per call; the run must be generated (stage generate for the training datasets' splits, dra_inference
 `--stage generate` for the test sets).
 
-`M` is a trained model (`{student}_sft_{run}`, `{student}_rl`, `{student}_rl_own_init`, `utils.models.TRAINED_BELIEF_RUNS`,
+`M` is a trained model (`{student}_sft_{run}`, `{student}_rl`, `{student}_rl_own_init`, `{student}_sft_{run}_rl`,
+`{student}_sft_{run}_rl_own_init`, `utils.models.TRAINED_BELIEF_RUNS`,
 served from its checkpoint on local vLLM only) or a prompted baseline (`qwen3.5_4b` on vLLM only, `qwen3.5_9b`,
 `qwen3.6_27b` and `qwen3.8_27b` on either backend). A trained model's default `--belief-source` is the beliefs it was
-trained from (`utils.models.trained_belief_source`): gold for the SFT runs and RL run `rl`, silver for
-`{student}_rl_own_init`, whose own init call on the question is the silver extraction at inference. A given
+trained from (`utils.models.trained_belief_source`): gold for the SFT runs and the RL runs `rl`, silver for
+the RL runs `rl_own_init`, whose own init call on the question is the silver extraction at inference. A given
 `--belief-source` wins; the YAML's `belief_source` does not. The choice matters on trqa_test and the training datasets
 only. The two sources are two uq runs side by side (the source ends the run's name), so one never replaces the other.
 The datasets: the val splits and the test sets (BrowseComp-Plus, trqa_test, the report sets; multi_aspect queries are

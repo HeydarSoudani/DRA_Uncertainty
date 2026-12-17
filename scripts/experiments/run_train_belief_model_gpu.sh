@@ -5,7 +5,7 @@
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=16
 #SBATCH --partition=gpu_h100
-#SBATCH --time=10:00:00
+#SBATCH --time=2:00:00
 #SBATCH --mem=160GB
 #SBATCH --output=script_logging/%x_%j.out
 
@@ -32,7 +32,8 @@ BELIEF_STUDENT=qwen3.5_4b         # sft, rl
 LR=1e-4                           # sft: learning rate of the run
 SEED=0                            # sft: seed of the run
 EPOCHS=5                          # sft: epochs of the run (upper bound: the best validation epoch is merged)
-INIT_MODEL=lr0.0001_s0_ep5        # rl (required): a finished sft run of BELIEF_STUDENT (run or served name) or a model folder
+FRACTION=0.1                      # sft: share of the queries the run uses, in (0, 1]; below 1: a shorter run to try settings, named ..._q{percent}
+INIT_MODEL=                       # rl: empty = the base BELIEF_STUDENT; or a finished sft run of it (run or served name, e.g. lr0.0001_s0_ep5)
 GPUS=1                            # H100s for the stages that use GPUs (sft: always 1); glm, oss_120b, all agents on vllm: 2 or more
 
 case "$STAGE" in                  # flags per stage (STAGE_FLAGS of train_belief_model.py)
@@ -40,7 +41,7 @@ case "$STAGE" in                  # flags per stage (STAGE_FLAGS of train_belief
     generate) FLAGS="dataset subset agent_model limit quiet" ;;
     teacher)  FLAGS="dataset subset agent_model belief_teacher limit quiet" ;;
     filter)   FLAGS="dataset subset agent_model belief_teacher" ;;
-    sft)      FLAGS="belief_teacher belief_student lr seed epochs" ;;
+    sft)      FLAGS="belief_teacher belief_student lr seed epochs fraction" ;;
     rl)       FLAGS="belief_teacher belief_student init_model" ;;
     *) echo "STAGE=$STAGE: data_relevance, generate, teacher, filter, sft or rl (data_prepare: _cpu.sh)" >&2; exit 1 ;;
 esac
@@ -59,8 +60,8 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         *)        N=$GPUS ;;    # teacher, filter, rl
     esac
     case "$STAGE" in sft|rl) TIME=24:00:00 ;; *) TIME=08:00:00 ;; esac
-    case "$STAGE" in sft)            JOB="train_sft_${BELIEF_STUDENT}_$(printf 'lr%g_s%s_ep%s' "$LR" "$SEED" "$EPOCHS")" ;;  # the run's name (Python's :g)
-                     rl)             JOB="train_rl_${BELIEF_STUDENT}" ;;
+    case "$STAGE" in sft)            JOB="train_sft_${BELIEF_STUDENT}_$(printf 'lr%g_s%s_ep%s' "$LR" "$SEED" "$EPOCHS")$(awk -v f="$FRACTION" 'BEGIN { if (f < 1) printf "_q%g", 100 * f }')" ;;  # the run's name (Python's :g)
+                     rl)             JOB="train_rl_${BELIEF_STUDENT}${INIT_MODEL:+_${INIT_MODEL}}" ;;
                      filter)         JOB="train_filter_${BELIEF_TEACHER}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_${AGENT_MODEL//,/-}}" ;;
                      data_relevance) JOB="train_data_relevance_${DATASET}" ;;
                      *)              JOB="train_${STAGE}_${DATASET}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_${AGENT_MODEL//,/-}}" ;;

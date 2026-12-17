@@ -52,7 +52,7 @@ from ..shared.student import (
 from . import batching
 from .runs import (
     ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec, remove_leftovers,
-    write_json,
+    select_queries, write_json,
 )
 
 _STATE_FILE = "trainer_state.pt"
@@ -69,10 +69,13 @@ VAL_REPORT_EVERY = 0.25
 @dataclass
 class SampleSets:
     """The tokenized samples of the stage: per task, the train and val ones
-    and the number dropped as longer than ``shared.max_seq_len``."""
+    and the number dropped as longer than ``shared.max_seq_len``; ``queries``:
+    per set and dataset, the queries used and those of the filter's file
+    (fewer used with ``sft.query_fraction`` below 1)."""
     train: Dict[str, List[Dict[str, List[int]]]] = field(default_factory=dict)
     val: Dict[str, List[Dict[str, List[int]]]] = field(default_factory=dict)
     dropped: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    queries: Dict[str, Dict[str, Dict[str, int]]] = field(default_factory=dict)
 
     def train_list(self, task_repeat: Dict[str, int]) -> List[Dict[str, List[int]]]:
         return [s for task in SFT_TASKS for s in self.train.get(task, []) * task_repeat.get(task, 1)]
@@ -86,11 +89,21 @@ class SampleSets:
                 for name, samples in (("train", self.train), ("val", self.val))}
 
 
-def load_sample_sets(processor, paths: RunPaths, max_length: int) -> SampleSets:
-    """The filter's samples (``sft_samples/{sft,val}.jsonl``), tokenized as the inference server prompts."""
-    rows = [(name, r) for name, split in SETS.items() if paths.sft_samples(split).exists()
-            for r in read_sft_samples(paths.sft_samples(split))]
+def load_sample_sets(processor, paths: RunPaths, max_length: int, query_fraction: float = 1.0,
+                     seed: int = 0) -> SampleSets:
+    """The filter's samples (``sft_samples/{sft,val}.jsonl``), tokenized as the inference server prompts;
+    with *query_fraction* below 1 those of that share of each set's queries (``select_queries``, *seed*)."""
+    rows = []
     sets = SampleSets(dropped={"train": {}, "val": {}})
+    for name, split in SETS.items():
+        if not paths.sft_samples(split).exists():
+            continue
+        of_set = read_sft_samples(paths.sft_samples(split))
+        used = select_queries(of_set, query_fraction, seed)
+        total = select_queries(of_set, 1.0, seed)
+        sets.queries[name] = {d: {"used": len(used[d]), "of": len(total[d])} for d in total}
+        keep = {(d, q) for d, ids in used.items() for q in ids}
+        rows += [(name, r) for r in of_set if (r["dataset"], r["qid"]) in keep]
     for name, row in rows:
         sample = tokenize_sample(processor, row["messages"], row["completion"])
         if len(sample["input_ids"]) > max_length:
@@ -112,6 +125,12 @@ def describe_counts(sets: SampleSets, path: Path) -> str:
 def describe(sets: SampleSets, max_length: int, task_repeat: Dict[str, int]) -> List[str]:
     lines = []
     for name, samples in (("train", sets.train), ("val", sets.val)):
+        per_dataset = sets.queries.get(name, {})
+        if per_dataset:
+            used, of = (sum(c[k] for c in per_dataset.values()) for k in ("used", "of"))
+            lines.append(f"  {name} queries {used} of {of} (" + ", ".join(
+                f"{d} {c['used']}" + (f" of {c['of']}" if c["used"] < c["of"] else "")
+                for d, c in per_dataset.items()) + ")")
         for task in SFT_TASKS:
             group = samples.get(task, [])
             dropped = sets.dropped[name].get(task, 0)
@@ -283,7 +302,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     warmup_steps = math.ceil(total_steps * sc.warmup_ratio)
 
     write_json(run_dir / RUN_CONFIG_FILE, {"run": spec.name, "fingerprint": fp, "config": cfg.to_dict(),
-                                           "filter": filter_stats})
+                                           "queries": sets.queries, "filter": filter_stats})
     torch.manual_seed(spec.seed)
     random.seed(spec.seed)
     weights = student_weights(sh.belief_student)
@@ -317,7 +336,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     else:
         shutil.rmtree(run_dir / BEST_ADAPTER, ignore_errors=True)
         metrics = {"run": spec.name, "learning_rate": spec.learning_rate, "seed": spec.seed,
-                   "num_epochs": spec.num_epochs, "status": RUNNING,
+                   "num_epochs": spec.num_epochs, "query_fraction": spec.query_fraction, "status": RUNNING,
                    "samples": sets.counts(), "steps_per_epoch": steps_per_epoch, "total_steps": total_steps,
                    "warmup_steps": warmup_steps, "log": [], "epochs": [], "best_epoch": None,
                    "wall_time_s": 0.0}

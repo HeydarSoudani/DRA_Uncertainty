@@ -38,13 +38,17 @@
     sft       one LoRA SFT run of --belief-student (default shared.belief_student) on the
               filtered samples, on one GPU: --lr, --seed, --epochs (default sft.learning_rate,
               sft.seed, sft.num_epochs), named lr{lr}_s{seed}_ep{epochs} (a stopped run
-              resumes, a finished one is not trained again), merged into
+              resumes, a finished one is not trained again); --fraction (default
+              sft.query_fraction, 1): a shorter run on that share of the queries of each
+              dataset, train and val alike, named ..._q{percent}; merged into
               {BELIEF_TRAINING_ROOT}/{student}/sft/runs/{run}/final and served as
               {student}_sft_{run}
     rl        GRPO over belief chains of the filtered episodes (a LoRA on
-              --init-model (required: a finished sft run or a model folder); one rank per GPU
-              of the job, each its own vLLM engine; resumes from its
-              checkpoint); --beliefs gold (run rl) or own (run rl_own_init)
+              --init-model: the base --belief-student (the default) or a finished sft run of
+              it; one rank per GPU of the job, each its own vLLM engine; resumes from its
+              checkpoint); --beliefs gold (run rl) or own (run rl_own_init); the run is
+              named by its start: {student}/rl from the base student, served as {student}_rl;
+              {student}/sft/runs/{run}/rl from an sft run, served as {student}_sft_{run}_rl
 
 Evaluation is no stage: run dra_inference --stage uq --uq-method
 belief_model,verbalized_confidence --uq-model {trained model} on a generated
@@ -65,7 +69,7 @@ Settings: --config (YAML; sections shared, data (stages data_prepare and
 data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
-keys, --lr, --seed and --epochs overwrite sft.learning_rate, sft.seed and sft.num_epochs; --retriever overwrites shared.retriever and --agent-backend overwrites shared.agent_backend
+keys, --lr, --seed, --epochs and --fraction overwrite sft.learning_rate, sft.seed, sft.num_epochs and sft.query_fraction; --retriever overwrites shared.retriever and --agent-backend overwrites shared.agent_backend
 (stages generate, teacher, filter, rl: they name the runs these stages read).
 The teacher's backend (dra_inference's hidden uq_backend): --teacher-backend overwrites
 shared.teacher_backend (stages teacher, filter, sft, rl: it labels the teacher's runs
@@ -73,7 +77,8 @@ and filter files); a flag left out keeps the YAML value.
 --quiet overwrites generate.quiet and uq_stage.quiet.  The queries dra_inference runs at once
 are its auto value (by backend and GPUs); generate.workers and uq_stage.workers of the YAML
 override it (null = auto).  The trained models are served by dra_inference as {student}_sft_{run}
-(each finished sft run), {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl), with
+(each finished sft run), {student}_rl, {student}_rl_own_init (RL from the base student, e.g.
+qwen3.5_4b_rl), {student}_sft_{run}_rl, {student}_sft_{run}_rl_own_init (RL from an sft run), with
 the beliefs they were trained from as their default --belief-source (silver for rl_own_init,
 gold for the others).
 """
@@ -105,7 +110,7 @@ STAGE_FLAGS = {
                  "teacher_backend", "limit", "quiet"},
     "filter":   {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_teacher",
                  "teacher_backend"},
-    "sft":      {"belief_teacher", "teacher_backend", "belief_student", "lr", "seed", "epochs"},
+    "sft":      {"belief_teacher", "teacher_backend", "belief_student", "lr", "seed", "epochs", "fraction"},
     "rl":       {"retriever", "agent_backend", "belief_teacher", "teacher_backend", "belief_student",
                  "init_model", "beliefs"},
 }
@@ -127,6 +132,7 @@ CONFIG_KEYS = {
     "lr":         "sft.learning_rate",
     "seed":       "sft.seed",
     "epochs":     "sft.num_epochs",
+    "fraction":   "sft.query_fraction",
     "quiet":      ("generate.quiet", "uq_stage.quiet"),
 }
 
@@ -149,6 +155,13 @@ def _positive_float(value: str) -> float:
     x = float(value)
     if not x > 0:
         raise argparse.ArgumentTypeError(f"must be > 0, got {x}")
+    return x
+
+
+def _fraction(value: str) -> float:
+    x = float(value)
+    if not 0 < x <= 1:
+        raise argparse.ArgumentTypeError(f"must be in (0, 1], got {x}")
     return x
 
 
@@ -248,12 +261,13 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     parser.add_argument("--belief-teacher", type=str, default="qwen3.8_27b", help="teacher, filter, sft, rl: the teacher belief model, a --uq-model of dra_inference; sft and rl read its filter files (default: shared.belief_teacher).")
     parser.add_argument("--teacher-backend", type=str, default="vllm", choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl: where the teacher runs, dra_inference's hidden uq_backend: vllm (a server on the job's GPUs) or api (OpenRouter); its runs and filter files are labelled {teacher}_{backend} (default: shared.teacher_backend).")
     # ── SFT Training ───────────────────────────────────────────-------------
-    parser.add_argument("--belief-student", type=str, default="qwen3.5_4b", help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft_{run} (each finished sft run), {student}_rl, {student}_rl_own_init.")
+    parser.add_argument("--belief-student", type=str, default="qwen3.5_4b", help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft_{run} (each finished sft run), {student}_rl, {student}_rl_own_init (rl from the base student), {student}_sft_{run}_rl, {student}_sft_{run}_rl_own_init (rl from an sft run).")
     parser.add_argument("--lr", type=_positive_float, default=1e-4, help="sft: the learning rate of the run (default: sft.learning_rate, 1e-4, the usual LoRA rate; Agent-BRACE, full fine-tune: 2e-5).")
     parser.add_argument("--seed", type=int, default=0, help="sft: the seed of the run: LoRA init, dropout, sample order (default: sft.seed).")
     parser.add_argument("--epochs", type=_positive_int, default=5, help="sft: the epochs of the run, an upper bound: the epoch with the lowest validation loss is merged; it sets the learning-rate schedule, so it is part of the run's name (default: sft.num_epochs).")
+    parser.add_argument("--fraction", type=_fraction, default=1.0, help="sft: the share of the queries the run uses, in (0, 1]: the same share of each dataset's queries, in the train and the val set alike, a query with all its samples; a shorter run to try settings, named with the share in percent (lr0.0001_s0_ep2_q25); the queries of a smaller share are among those of a larger one and do not depend on --lr or --seed (default: sft.query_fraction, 1 = every query).")
     # ── RL Training ───────────────────────────────────────────--------------
-    parser.add_argument("--init-model", type=str, default=None, help="rl (required): the model RL starts from: a finished sft run of --belief-student (e.g. lr0.0001_s0_ep5, or its served name qwen3.5_4b_sft_lr0.0001_s0_ep5) or the path of a model folder.")
+    parser.add_argument("--init-model", type=str, default=None, help="rl: the model RL starts from: the base --belief-student (the default, or its name, e.g. qwen3.5_4b) or a finished sft run of it (e.g. lr0.0001_s0_ep5, or its served name qwen3.5_4b_sft_lr0.0001_s0_ep5); it names the run (default: rl.init_model).")
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=_non_negative_int, default=None, help="data_relevance: process the next N prepared questions (0 = rewrite the files only); generate, teacher: run N queries.")
@@ -293,7 +307,9 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage filter --dataset infoseek_hard,frames,webshaper,openresearcher --subset sft,val --agent-model oss_20b
 
 # python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 1
+# python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 2 --fraction 0.25
 
+# python experiments/training/train_belief_model.py --stage rl
 # python experiments/training/train_belief_model.py --stage rl --init-model lr0.0001_s0_ep5
 # python experiments/training/train_belief_model.py --stage rl --init-model lr0.0001_s0_ep5 --beliefs own
 

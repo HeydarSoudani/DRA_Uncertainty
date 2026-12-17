@@ -3,7 +3,10 @@
 A run is one (learning rate, seed, epochs) of ``sft.learning_rate``,
 ``sft.seed`` and ``sft.num_epochs`` (the flags --lr, --seed, --epochs),
 named ``lr{lr}_s{seed}_ep{epochs}`` (``lr0.0001_s0_ep5``), in
-``{student}/sft/runs/{name}/``.  Its ``config.json`` holds the settings
+``{student}/sft/runs/{name}/``.  A run on a share of the queries
+(``sft.query_fraction`` below 1, the flag --fraction) is another run, named
+with the share in percent (``lr0.0001_s0_ep2_q25``); its queries are those
+of ``select_queries``.  Its ``config.json`` holds the settings
 that make its model (the fingerprint: the student, the teacher's filter
 files, the hyperparameters; not how the samples share a forward pass,
 which changes no loss, nor ``sft.early_stopping_patience``, which only
@@ -32,6 +35,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from utils.io import read_jsonl
+
 from ..shared.config import RunPaths, TrainingConfig
 
 LOCK_FILE, METRICS_FILE, RUN_CONFIG_FILE = ".lock", "metrics.json", "config.json"
@@ -53,15 +58,36 @@ class RunSpec:
     learning_rate: float
     seed: int
     num_epochs: int
+    query_fraction: float = 1.0
 
     @property
     def name(self) -> str:
-        return f"lr{self.learning_rate:g}_s{self.seed}_ep{self.num_epochs}"
+        share = f"_q{100 * self.query_fraction:g}" if self.query_fraction < 1 else ""
+        return f"lr{self.learning_rate:g}_s{self.seed}_ep{self.num_epochs}{share}"
 
 
 def run_spec(cfg: TrainingConfig) -> RunSpec:
-    """The run of this call (``sft.learning_rate``, ``sft.seed``, ``sft.num_epochs``)."""
-    return RunSpec(cfg.sft.learning_rate, cfg.sft.seed, cfg.sft.num_epochs)
+    """The run of this call (``sft.learning_rate``, ``sft.seed``, ``sft.num_epochs``, ``sft.query_fraction``)."""
+    return RunSpec(cfg.sft.learning_rate, cfg.sft.seed, cfg.sft.num_epochs, cfg.sft.query_fraction)
+
+
+def select_queries(rows: List[Dict[str, Any]], fraction: float, seed: int) -> Dict[str, List[str]]:
+    """The queries of sample *rows* a run on share *fraction* uses, per dataset.
+
+    A query is a (dataset, qid): all its samples (every task, step and
+    agent) are used or none.  Each dataset keeps the same share of its
+    queries (rounded, at least one), the first ones in a fixed order (a hash
+    of *seed*, ``shared.seed``, the dataset and the qid): the queries of a smaller share
+    are among those of a larger one, and they do not depend on the run's
+    learning rate or seed."""
+    qids: Dict[str, set] = {}
+    for row in rows:
+        qids.setdefault(row["dataset"], set()).add(row["qid"])
+    picked = {}
+    for dataset, ids in sorted(qids.items()):
+        ranked = sorted(ids, key=lambda q: (hashlib.sha256(f"{seed}:{dataset}:{q}".encode()).hexdigest(), q))
+        picked[dataset] = ranked if fraction >= 1 else ranked[:max(1, int(fraction * len(ranked) + 0.5))]
+    return picked
 
 
 def _file_digest(path: Path) -> Optional[str]:
@@ -79,16 +105,33 @@ def data_digests(paths: RunPaths) -> Dict[str, Optional[str]]:
     return {split: _file_digest(paths.sft_samples(split)) for split in ("sft", "val")}
 
 
-def fingerprint(cfg: TrainingConfig, digests: Dict[str, Optional[str]]) -> Dict[str, Any]:
-    """What makes the run's model (see the module docstring)."""
+def queries_digest(paths: RunPaths, fraction: float, seed: int) -> Dict[str, Optional[str]]:
+    """The sha256 of the queries a run on share *fraction* uses (``select_queries``), per sample file."""
+    digests = {}
+    for split in ("sft", "val"):
+        path = paths.sft_samples(split)
+        picked = select_queries(read_jsonl(path), fraction, seed) if path.exists() else None
+        digests[split] = picked and hashlib.sha256(json.dumps(picked, sort_keys=True).encode()).hexdigest()
+    return digests
+
+
+def fingerprint(cfg: TrainingConfig, paths: RunPaths, digests: Dict[str, Optional[str]]) -> Dict[str, Any]:
+    """What makes the run's model (see the module docstring).  ``sft.query_fraction``
+    and the queries it picks (``queries_sha256``: they also depend on ``shared.seed``) only below 1
+    (a run on every query keeps the fingerprint it had before the setting)."""
     sft = {k: v for k, v in cfg.to_dict()["sft"].items() if k not in _NOT_IN_FINGERPRINT}
-    return {
+    fp = {
         "student": cfg.shared.belief_student,
         "teacher": cfg.teacher,
         "max_seq_len": cfg.shared.max_seq_len,
         "samples_sha256": digests,
         "sft": sft,
     }
+    if sft["query_fraction"] >= 1:
+        del sft["query_fraction"]
+    else:
+        fp["queries_sha256"] = queries_digest(paths, sft["query_fraction"], cfg.shared.seed)
+    return fp
 
 
 def read_json(path: Path) -> Optional[Dict[str, Any]]:
