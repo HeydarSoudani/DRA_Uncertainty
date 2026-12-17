@@ -13,11 +13,21 @@ loads (``--language-model-only``)."""
 import contextlib
 import io
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Dict, List
 
 import torch
+
+
+def visible_gpus() -> List[str]:
+    """The GPUs of the job (``CUDA_VISIBLE_DEVICES``, else every one torch
+    sees): stage sft trains on the first, stage rl runs one rank on each."""
+    env = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if env is not None:
+        return [g.strip() for g in env.split(",") if g.strip() and g.strip() != "-1"]
+    return [str(i) for i in range(torch.cuda.device_count())]
 
 
 def chat_prompt(tokenizer, messages: List[Dict[str, str]]) -> str:

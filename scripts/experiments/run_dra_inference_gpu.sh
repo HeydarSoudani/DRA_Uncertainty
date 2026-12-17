@@ -26,7 +26,7 @@ LIMIT=                            # empty = all queries; else cap per stage (gen
 UQ_METHOD=belief_model
 UQ_MODEL=qwen3.8_27b              # qwen3.8_27b | qwen3.6_27b | qwen3.5_9b | qwen3.5_4b | trained models
 UQ_BACKEND=auto                   # auto | api | vllm
-BELIEF_SOURCE=silver              # gold | silver (belief_model on trqa_test and the training datasets)
+BELIEF_SOURCE=                    # gold | silver (belief_model on trqa_test and the training datasets); empty = belief_source of the YAML (silver), a trained model: the beliefs it was trained from
 GPUS=2                            # H100s for generate and the vLLM uq methods
 WORKERS_FLAG=(${WORKERS:+--workers "$WORKERS"})  # empty = auto
 
@@ -85,7 +85,7 @@ if [[ "$STAGE" == "generate" || "$STAGE" == "all" ]]; then
 fi
 if [[ "$STAGE" == "uq" || "$STAGE" == "all" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" \
-        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-backend "$UQ_BACKEND" --belief-source "$BELIEF_SOURCE" ${LIMIT:+--limit "$LIMIT"} "${WORKERS_FLAG[@]}"
+        --stage uq --uq-method "$UQ_METHOD" --uq-model "$UQ_MODEL" --uq-backend "$UQ_BACKEND" ${BELIEF_SOURCE:+--belief-source "$BELIEF_SOURCE"} ${LIMIT:+--limit "$LIMIT"} "${WORKERS_FLAG[@]}"
 fi
 if [[ "$STAGE" == "eval" ]]; then
     python experiments/inference/dra_inference.py "${COMMON[@]}" --stage eval

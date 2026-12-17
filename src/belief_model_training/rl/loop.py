@@ -75,6 +75,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from tqdm import tqdm
 
+from utils.models import SFT_DIR
 from utils.progress import StepBar, elapsed_eta
 
 from ..filtering.run import load_selected_episodes, read_filter_stats
@@ -366,14 +367,25 @@ def check_fingerprint(run_dir: Path, expected: Dict[str, Any]) -> None:
 
 
 def _start_model(cfg: TrainingConfig, paths: RunPaths) -> Path:
-    init = Path(cfg.rl.init_model) if cfg.rl.init_model else paths.sft_final
-    if init is None:
-        raise SystemExit(f"{TAG} no start model: no SFT run selected ({paths.sft_selected}); run --stage sft, "
-                         "then --stage sft --select {run} (the sweep run to start from), or pass --init-model")
-    if not init.exists():
-        raise SystemExit(f"{TAG} start model {init} not found: run --stage sft, then --stage sft --select "
-                         "{run} (the sweep run to start from), or pass --init-model")
-    return init
+    """``rl.init_model`` (--init-model): a finished SFT run of the student (its ``final/``), by its run name
+    (``lr0.0001_s0_ep5``) or its served name (``{student}_sft_{run}``), or a model folder."""
+    name = cfg.rl.init_model
+    finished = sorted(p.name for p in paths.sft_runs_dir.glob("*") if (paths.sft_run_final(p.name) / "config.json").exists()) \
+        if paths.sft_runs_dir.exists() else []
+    if not name:
+        raise SystemExit(f"{TAG} no start model: pass --init-model, a finished SFT run of "
+                         f"{cfg.shared.belief_student} ({', '.join(finished) or 'none yet: run --stage sft'}) "
+                         "or a model folder")
+    served = f"{cfg.shared.belief_student}_{SFT_DIR}_"
+    run = name[len(served):] if name.startswith(served) else name
+    final = paths.sft_run_final(run)
+    if (final / "config.json").exists():
+        return final
+    path = Path(name)
+    if (path / "config.json").exists():
+        return path
+    raise SystemExit(f"{TAG} --init-model {name}: neither a finished SFT run of {cfg.shared.belief_student} "
+                     f"(finished: {', '.join(finished) or 'none'}) nor a model folder (no config.json)")
 
 
 # ── One rank ────────────────────────────────────────────────────────────────
@@ -597,7 +609,7 @@ def _rank0_entry(world: int, port: int, cfg: TrainingConfig) -> None:
 
 
 def run_rl(cfg: TrainingConfig) -> None:
-    from ..sft.train import visible_gpus
+    from ..shared.student import visible_gpus
 
     rc, sh = cfg.rl, cfg.shared
     paths = RunPaths(sh.belief_student, cfg.teacher)
@@ -620,7 +632,6 @@ def run_rl(cfg: TrainingConfig) -> None:
         for old in run_dir.glob("step_*"):  # the full checkpoints of the earlier full-parameter trainer
             shutil.rmtree(old, ignore_errors=True)
     _write_json(run_dir / CONFIG_FILE, {"fingerprint": fp, "config": cfg.to_dict(), "init_model": str(init),
-                                        "sft_selected_run": None if rc.init_model else paths.sft_selected_run,
                                         "filter": filter_stats})
 
     gpus = visible_gpus()

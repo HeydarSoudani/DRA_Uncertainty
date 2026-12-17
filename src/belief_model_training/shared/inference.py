@@ -1,8 +1,8 @@
-"""dra_inference calls of the stages generate, teacher and evaluate: the inference pipeline itself, run
+"""dra_inference calls of the stages generate and teacher: the inference pipeline itself, run
 as a child process with the training's settings as its flags (nothing of
 the pipeline is repeated here).
 
-The stages teacher and evaluate run dra_inference's uq stage with the
+Stage teacher runs dra_inference's uq stage with the
 belief model (:data:`UQ_METHOD`), the method training trains, and the
 agent's verbalized confidence (:data:`BASELINE_UQ_METHODS`), a baseline
 with no LLM call, scored in the same ``eval/metrics.md`` for comparison.
@@ -23,10 +23,10 @@ from .config import REPO_ROOT, TrainingConfig
 DRA_INFERENCE = REPO_ROOT / "experiments" / "inference" / "dra_inference.py"
 
 #: The uncertainty method training trains: the belief model (run by the
-#: stages teacher and evaluate, dra_inference ``--uq-method``).
+#: stage teacher, dra_inference ``--uq-method``).
 UQ_METHOD = "belief_model"
 
-#: The baselines the stages teacher and evaluate run next to :data:`UQ_METHOD`
+#: The baselines stage teacher runs next to :data:`UQ_METHOD`
 #: in the same uq call, for comparison (no LLM call; skipped by dra_inference
 #: on a dataset not of their task).  Nothing of training reads their files.
 BASELINE_UQ_METHODS = ("verbalized_confidence",)
@@ -52,28 +52,6 @@ def belief_schema_version() -> int:
     """The schema of the belief model's files (``BeliefModelUQ.schema_version``)."""
     from uncertainty_quantification import method_class
     return method_class(UQ_METHOD).schema_version
-
-
-def check_belief_source(run_dir: Optional[Path], dataset: str, model: str, belief_source: str) -> None:
-    """Stop when the run's belief model files on *model* were made from
-    other beliefs than *belief_source* gives on *dataset* (the effective
-    source: on a dataset without the choice both give its own beliefs):
-    the uq stage would remove them (other settings of a uq run replace its
-    files) and the other source's results would be lost.  Nothing to
-    check without a run or files."""
-    from indexing_corpus_dataset.shared.layout import effective_belief_source
-    from utils.run_files.run_config import read_run_config, uq_config_of
-
-    if run_dir is None:
-        return
-    saved = uq_config_of(read_run_config(run_dir), belief_uq_run(model, dataset, belief_source)) or {}
-    old = saved.get("belief_source_effective")
-    new = effective_belief_source(belief_source, dataset)
-    if old is not None and old != new:
-        raise SystemExit(
-            f"{belief_uq_dir(run_dir, model, dataset, belief_source)}: made from {old} beliefs; a run with {new} beliefs "
-            f"would remove those files (one belief source per model and run). Move or remove the folder "
-            f"and its entry {belief_uq_run(model, dataset, belief_source)!r} in run_config.json uq_methods first.")
 
 
 def run_dra_inference(cfg: TrainingConfig, *, stage: str, dataset: str, subset: Optional[str], agent_model: str,

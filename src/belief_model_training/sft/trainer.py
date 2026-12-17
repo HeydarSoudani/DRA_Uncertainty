@@ -1,4 +1,4 @@
-"""One SFT run of the sweep: LoRA on one GPU, then merged.
+"""One SFT run: LoRA on one GPU, then merged.
 
 The loop is plain PyTorch with the settings of HF Trainer's defaults
 (AdamW, betas 0.9 / 0.999, no weight decay, linear decay after a linear
@@ -10,7 +10,9 @@ After every epoch: the validation loss per task (token mean over the task's
 val samples; their mean ``val_mean_loss``, each task weighing the same),
 the adapter of the best epoch so far (``best_adapter/``), and a checkpoint
 (adapter, optimizer, scheduler, random states; only the latest kept) that
-a later job resumes from.  At the end the best epoch's adapter (without
+a later job resumes from.  After ``sft.early_stopping_patience`` epochs in
+a row without a lower ``val_mean_loss`` the run stops early (the learning
+rate schedule still spans ``sft.num_epochs``).  At the end the best epoch's adapter (without
 validation samples: the last epoch's) is merged into ``final/`` and kept as
 ``adapter/``; the run is then done, and its checkpoints removed.  A loss
 that is not finite stops the run (marked failed).
@@ -19,9 +21,7 @@ Files of a run (``{student}/sft/runs/{name}/``): ``config.json`` (the
 fingerprint, the settings, the filter's stats), ``metrics.json`` (status,
 train loss per logged step, validation per epoch, best epoch, sample and
 reply-token counts per task, tokens per second, peak memory, wall time),
-``adapter/``, ``final/``, ``progress.json`` (the phase, step, smoothed loss
-and ETA, rewritten at every logged step: the sweep table of ``train``);
-``train.log`` when several runs share the job.
+``adapter/``, ``final/``.
 
 Its lines: one every ``sft.logging_steps`` steps (epoch, step and share of
 the run, elapsed time and ETA of this job, the step's loss and its moving
@@ -31,10 +31,8 @@ and merge, each with its time.
 """
 
 import math
-import os
 import random
 import shutil
-import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,9 +48,9 @@ from ..filtering.sample_files import SETS, read_sft_samples
 from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
 from ..shared.student import load_adapter, load_student, save_adapter, text_tokenizer, tokenize_sample
 from . import batching
-from .sweep import (
-    ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, PROGRESS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec,
-    remove_leftovers, write_json,
+from .runs import (
+    ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec, remove_leftovers,
+    write_json,
 )
 
 _STATE_FILE = "trainer_state.pt"
@@ -209,46 +207,33 @@ def evaluate(model, val: Dict[str, List[Dict[str, List[int]]]], budget: int, pac
 
 
 class _Progress:
-    """The run's progress: its lines' elapsed time and ETA (at this job's
-    rate: the steps it trained, its validations and checkpoints included)
-    and ``progress.json``, the sweep table's source."""
+    """The run's progress in its lines: the smoothed train loss, the elapsed
+    time and ETA (at this job's rate: the steps it trained, its validations
+    and checkpoints included)."""
 
-    def __init__(self, run_dir: Path, name: str, total_steps: int, num_epochs: int, start_step: int,
-                 best_epoch: Optional[int], best_val: Optional[float]) -> None:
-        self.path = run_dir / PROGRESS_FILE
-        self.name, self.total_steps, self.num_epochs = name, total_steps, num_epochs
+    def __init__(self, total_steps: int, start_step: int) -> None:
+        self.total_steps = total_steps
         self.start_step = self.step = start_step
-        self.epoch = 0
-        self.best_epoch, self.best_val = best_epoch, best_val
         self.loss_ema: Optional[float] = None
         self.start = time.time()
 
     def elapsed(self) -> float:
         return time.time() - self.start
 
-    def eta_s(self) -> Optional[float]:
-        done = self.step - self.start_step
-        return self.elapsed() / done * (self.total_steps - self.step) if done > 0 else None
-
     def timing(self) -> str:
         """``elapsed<ETA`` of this job's part of the run."""
         return elapsed_eta(self.elapsed(), self.step - self.start_step, self.total_steps - self.start_step)
 
-    def train_step(self, epoch: int, step: int, loss: float) -> None:
-        self.epoch, self.step = epoch, step
+    def train_step(self, step: int, loss: float) -> None:
+        self.step = step
         self.loss_ema = loss if self.loss_ema is None else (1 - LOSS_EMA) * self.loss_ema + LOSS_EMA * loss
 
-    def write(self, phase: str) -> None:
-        """``progress.json``: the phase (train, validation, checkpoint, merge, done) and where the run is."""
-        eta = self.eta_s()
-        write_json(self.path, {
-            "run": self.name, "phase": phase, "epoch": self.epoch, "num_epochs": self.num_epochs,
-            "step": self.step, "total_steps": self.total_steps, "loss_ema": self.loss_ema,
-            "best_epoch": self.best_epoch, "best_val_mean_loss": self.best_val,
-            "elapsed_s": round(self.elapsed(), 1), "eta_s": None if eta is None else round(eta, 1),
-            "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), "host": socket.gethostname(),
-            "job": os.environ.get("SLURM_JOB_ID"), "updated_at": time.time(),
-        })
+
+def _epochs_without_gain(metrics: Dict[str, Any]) -> int:
+    """Epochs trained since the best one (0 without validation: every epoch counts as the best)."""
+    if not metrics["epochs"] or metrics["best_epoch"] is None:
+        return 0
+    return len(metrics["epochs"]) - metrics["best_epoch"]
 
 
 def _peak_memory_gb(device: torch.device) -> Optional[float]:
@@ -314,7 +299,8 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         print(f"{tag} resumed after epoch {len(metrics['epochs'])} ({checkpoint})", flush=True)
     else:
         shutil.rmtree(run_dir / BEST_ADAPTER, ignore_errors=True)
-        metrics = {"run": spec.name, "learning_rate": spec.learning_rate, "seed": spec.seed, "status": RUNNING,
+        metrics = {"run": spec.name, "learning_rate": spec.learning_rate, "seed": spec.seed,
+                   "num_epochs": spec.num_epochs, "status": RUNNING,
                    "samples": sets.counts(), "steps_per_epoch": steps_per_epoch, "total_steps": total_steps,
                    "warmup_steps": warmup_steps, "log": [], "epochs": [], "best_epoch": None,
                    "wall_time_s": 0.0}
@@ -333,6 +319,8 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         f"  optimizer      AdamW lr {spec.learning_rate:g}, linear decay, seed {spec.seed}",
         "  checkpoint     the lowest val_mean_loss (the mean of the tasks' validation losses)" if val
         else "  checkpoint     the last epoch (no validation sample)",
+        f"  early stop     after {sc.early_stopping_patience} epoch(s) without a lower val_mean_loss"
+        if val and sc.early_stopping_patience else "  early stop     off",
     ]), flush=True)
 
     if sc.packing:
@@ -352,10 +340,15 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     best = min((e["val_mean_loss"] for e in metrics["epochs"] if e["val_mean_loss"] is not None), default=math.inf)
-    progress = _Progress(run_dir, spec.name, total_steps, sc.num_epochs, len(metrics["epochs"]) * steps_per_epoch,
-                         metrics["best_epoch"], best if math.isfinite(best) else None)
-    progress.write("train")
+    progress = _Progress(total_steps, len(metrics["epochs"]) * steps_per_epoch)
     for epoch in range(len(metrics["epochs"]), sc.num_epochs):
+        # Checked before each epoch, so a job that stops after the deciding checkpoint stops here too.
+        stale = _epochs_without_gain(metrics)
+        if sc.early_stopping_patience and stale >= sc.early_stopping_patience:
+            metrics["stopped_early_after_epoch"] = epoch
+            print(f"{tag} early stop after epoch {epoch}: {stale} epoch(s) without a lower validation loss "
+                  f"(patience {sc.early_stopping_patience}); best epoch {metrics['best_epoch']}", flush=True)
+            break
         start, tokens, epoch_loss, epoch_replies = time.time(), 0, 0.0, 0
         for i, step in enumerate(batching.step_batches(len(train), sc.global_batch_size, spec.seed, epoch)):
             n_reply = sum(replies[j] for j in step)
@@ -378,7 +371,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
             epoch_loss += step_loss
             epoch_replies += n_reply
             global_step = epoch * steps_per_epoch + i + 1
-            progress.train_step(epoch + 1, global_step, step_loss / n_reply)
+            progress.train_step(global_step, step_loss / n_reply)
             if global_step % sc.logging_steps == 0 or i == steps_per_epoch - 1:
                 entry = {"step": global_step, "epoch": epoch + 1, "loss": step_loss / n_reply,
                          "loss_ema": progress.loss_ema, "lr": scheduler.get_last_lr()[0], "grad_norm": grad_norm,
@@ -390,10 +383,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
                       f"loss {entry['loss']:.4f} (ema {progress.loss_ema:.4f}) lr {entry['lr']:.2e} "
                       f"grad {grad_norm:.3f} tok/s {entry['tokens_per_s']:.0f}"
                       + (f" mem {mem:.1f}GB" if mem is not None else ""), flush=True)
-                progress.write("train")
         train_time = time.time() - start
-        if val:
-            progress.write("validation")
         val_loss = evaluate(model, val, budget, sc.packing, pad_id,
                             desc=f"{tag} validation epoch {epoch + 1}") if val else {}
         val_mean = sum(val_loss.values()) / len(val_loss) if val_loss else None
@@ -414,9 +404,6 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
               + (f", val {', '.join(f'{t} {v:.4f}' for t, v in val_loss.items())}, mean {val_mean:.4f}"
                  if val_loss else "") + f", best epoch {metrics['best_epoch']}"
               + (" (new best)" if improved and val_loss else ""), flush=True)
-        progress.best_epoch = metrics["best_epoch"]
-        progress.best_val = best if math.isfinite(best) else None
-        progress.write("checkpoint")
         # The checkpoint first: a job stopped before the copy of the best adapter resumes from it.
         t0 = time.time()
         _save_checkpoint(run_dir, epoch + 1, model, optimizer, scheduler, metrics)
@@ -433,7 +420,6 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     if not (best_adapter / "adapter_model.safetensors").exists():
         raise RuntimeError(f"no best adapter at {best_adapter} (best epoch {metrics['best_epoch']}): remove "
                            f"{run_dir} to train the run again")
-    progress.write("merge")
     t0 = time.time()
     print(f"{tag} merging the adapter of epoch {metrics['best_epoch']} into the full weights", flush=True)
     load_adapter(model, best_adapter)
@@ -449,6 +435,5 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     metrics["status"] = DONE
     write_json(run_dir / METRICS_FILE, metrics)
     remove_leftovers(run_dir)
-    progress.write("done")
     print(f"{tag} done: epoch {metrics['best_epoch']} merged into {final} in {tqdm.format_interval(time.time() - t0)} "
           f"(served as {sh.belief_student}_sft_{spec.name}); this job {tqdm.format_interval(progress.elapsed())}", flush=True)

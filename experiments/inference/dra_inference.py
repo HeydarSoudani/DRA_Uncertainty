@@ -82,6 +82,7 @@ from utils.paths import OUTPUT_ROOT
 
 from utils.models import (
     AGENT_BACKENDS, DEFAULT_BELIEF_MODEL, AGENT_MODEL_TO_LLM, AGENT_MODEL_ALIAS, UQ_MODEL_ROUTES, resolve_temperature,
+    trained_belief_source,
 )
 from pipeline import (
     STAGES,
@@ -120,6 +121,10 @@ def _resolve_args(args, extras):
         args.subset = cli_subset
     if cli_belief_source is not None:
         args.belief_source = cli_belief_source
+    elif trained_belief_source(args.uq_model) is not None:
+        # A trained belief model runs on the beliefs it was trained from
+        # unless --belief-source says otherwise (the YAML's value does not).
+        args.belief_source = trained_belief_source(args.uq_model)
 
     # ── The uq methods (--uq-method, comma-separated) and their LLM: --uq-model
     # on each method's backend (uq_llm.method_route; the uq stage resolves it
@@ -296,7 +301,7 @@ def parse_args():
     # ── Uncertainty quantification ─────────────────────────────────────────
     parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
     parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(UQ_MODEL_ROUTES), help="The LLM of the uq methods that call one (their runs uq/{method}/{model}_{backend}/, one per model and backend; src/utils/models.py UQ_MODEL_ROUTES): qwen3.8_27b (the default; vllm: Qwen/Qwen3.8-27B-FP8; api: openrouter/qwen/qwen3.8-27b, fp8 hosts), qwen3.6_27b (vllm: Qwen/Qwen3.6-27B-FP8; api: openrouter/qwen/qwen3.6-27b, fp8 hosts), qwen3.5_9b (vllm: Qwen/Qwen3.5-9B; api: openrouter/qwen/qwen3.5-9b, bf16 hosts), qwen3.5_4b and the trained belief models (vllm only). The backend is the method's: vllm (one server for the stage on the job's GPUs, a copy per GPU) for every method that calls it (belief_model, crg, p_true, verb_1s, hedging, dog, sufficient_context); api (OpenRouter, hosts pinned, no GPU) only for the sampling methods' judge calls, or when the model has no vllm route. p_true on api needs an OpenRouter host returning token logprobs (src/utils/models.py LOGPROB_OPENROUTER_PROVIDER: qwen3.8_27b and qwen3.6_27b -> Reka; qwen3.5_9b has none). The inference config's hidden uq_backend (auto | vllm | api) puts every method on one backend, e.g. a short debug run of belief_model on api. The belief model uses the LLM for its three calls: belief init (banked under the LLM id), belief update and final score; every baseline uses it too.")
-    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default: belief_source of the YAML (gold when unset).")
+    parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test and the training datasets; elsewhere the dataset's own source is used. Default: belief_source of the YAML (gold when unset); a trained belief model (--uq-model {student}_sft_{run}, {student}_rl, {student}_rl_own_init): the beliefs it was trained from (silver for rl_own_init, gold for the others).")
     # ── Shared ──────────────────────────────────────────────────────────────
     parser.add_argument("--limit", type=int, default=None, help="Cap the queries each stage runs (for quick tests): the generate stage's queries left to generate, each uq method's trajectories left without a file of its own. The evaluation still scores every finished query of the run (as with --query-ids-file).")
     parser.add_argument("--quiet", type=parse_bool, nargs="?", const=True, default=False, help="Print minimal logs (overrides verbose)")

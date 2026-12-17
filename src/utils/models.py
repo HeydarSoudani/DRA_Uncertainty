@@ -61,41 +61,54 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
 # run, loaded by its path (TRAINED_BELIEF_RUNS: short name -> (student, run
 # folder under ``{BELIEF_TRAINING_ROOT}/{student}``)):
 # ``{student}_rl``, ``{student}_rl_own_init`` (``{run}/final``) and every
-# finished run of the SFT sweep, ``{student}_sft_{name}``
-# (``sft/runs/{name}/final``).  The sweep run chosen with ``--stage sft
-# --select`` is only the RL start: it is evaluated under its own name.
+# finished SFT run, ``{student}_sft_{name}`` (``sft/runs/{name}/final``).
 # A student is a local base belief model below (``--belief-student`` of the training).
 BELIEF_TRAINING_ROOT = TRAINING_OUTPUT_ROOT  # utils.paths: in the project space (large models)
 STUDENT_BELIEF_MODELS: Tuple[str, ...] = ("qwen3.5_4b",)
 #: The RL runs, served as ``{student}_{run}``.
 TRAINED_RUN_NAMES: Tuple[str, ...] = ("rl", "rl_own_init")
-#: The SFT sweep: its folder under ``BELIEF_TRAINING_ROOT/{student}``, its runs' folder in it.
-SFT_DIR, SFT_SWEEP_DIR = "sft", "runs"
+#: The SFT runs: their stage folder under ``BELIEF_TRAINING_ROOT/{student}``, the runs' folder in it.
+SFT_DIR, SFT_RUNS_DIR = "sft", "runs"
 #: The merged model of a training run, in its folder.
 TRAINED_FINAL_DIR = "final"
 
 
-def _sft_sweep_runs() -> Dict[str, Tuple[str, str]]:
-    """The finished SFT sweep runs on disk (``final/`` written), as ``{student}_sft_{name}``."""
+def _sft_runs() -> Dict[str, Tuple[str, str]]:
+    """The finished SFT runs on disk (``final/`` written), as ``{student}_sft_{name}``."""
     runs: Dict[str, Tuple[str, str]] = {}
     for student in STUDENT_BELIEF_MODELS:
-        sweep = BELIEF_TRAINING_ROOT / student / SFT_DIR / SFT_SWEEP_DIR
-        if sweep.is_dir():
-            for run in sorted(sweep.iterdir()):
+        folder = BELIEF_TRAINING_ROOT / student / SFT_DIR / SFT_RUNS_DIR
+        if folder.is_dir():
+            for run in sorted(folder.iterdir()):
                 if (run / TRAINED_FINAL_DIR / "config.json").exists():
-                    runs[f"{student}_{SFT_DIR}_{run.name}"] = (student, f"{SFT_DIR}/{SFT_SWEEP_DIR}/{run.name}")
+                    runs[f"{student}_{SFT_DIR}_{run.name}"] = (student, f"{SFT_DIR}/{SFT_RUNS_DIR}/{run.name}")
     return runs
 
 
 TRAINED_BELIEF_RUNS: Dict[str, Tuple[str, str]] = {
     **{f"{student}_{run}": (student, run) for student in STUDENT_BELIEF_MODELS for run in TRAINED_RUN_NAMES},
-    **_sft_sweep_runs(),
+    **_sft_runs(),
 }
+
+
+#: The training runs whose model starts from its own beliefs (its init call on
+#: the question: silver beliefs); every other trained model starts from gold ones.
+TRAINED_SILVER_RUNS: Tuple[str, ...] = ("rl_own_init",)
+
+
+def trained_belief_source(uq_model: str) -> Optional[str]:
+    """The beliefs the trained belief model *uq_model* was trained from,
+    ``silver`` (:data:`TRAINED_SILVER_RUNS`) or ``gold``: its default
+    ``--belief-source`` in dra_inference.  None: not a trained model."""
+    run = TRAINED_BELIEF_RUNS.get(uq_model)
+    if run is None:
+        return None
+    return "silver" if run[1] in TRAINED_SILVER_RUNS else "gold"
 
 
 def trained_belief_checkpoint(student: str, run: str) -> Path:
     """The served checkpoint of the training run *run* (``rl``,
-    ``rl_own_init``, or a sweep run ``sft/runs/{name}``) of *student*."""
+    ``rl_own_init``, or an SFT run ``sft/runs/{name}``) of *student*."""
     return BELIEF_TRAINING_ROOT / student / run / TRAINED_FINAL_DIR
 
 

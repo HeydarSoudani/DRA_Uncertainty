@@ -40,7 +40,7 @@ from typing import List, Optional
 
 from ..shared.config import TrainingConfig
 from ..shared.inference import (
-    BASELINE_UQ_METHODS, belief_uq_dir, belief_uq_run, check_belief_source, run_dra_inference,
+    BASELINE_UQ_METHODS, belief_uq_dir, belief_uq_run, run_dra_inference,
 )
 from ..shared.runs import dataset_built, find_run, gold_annotated, not_built_message, read_gold_rows, teacher_bank
 
@@ -113,7 +113,6 @@ def _teacher_split(cfg: TrainingConfig, dataset: str, split: str, agent_models: 
         finished = len(set(scan_queries(run_dir)[0]) & set(queries))
         print(f"\n[stage teacher] {dataset}/{split}/{agent_model}: teacher {teacher} over {finished} finished "
               f"trajectories ({len(queries) - finished} of {len(queries)} queries with facts without one)")
-        check_belief_source(run_dir, dataset, teacher, GOLD_BELIEFS)
         # Not with --limit: the uq stage would run only part of the queries removed.
         redo = redo_silver_fallbacks(run_dir, dataset, teacher, queries) if limit is None else []
         if limit is not None:

@@ -184,7 +184,7 @@ def check_loop(args) -> None:
     import os
 
     from belief_model_training.rl import dist
-    from belief_model_training.sft.train import visible_gpus
+    from belief_model_training.shared.student import visible_gpus
 
     out = Path(args.out) / "loop"
     shutil.rmtree(out, ignore_errors=True)

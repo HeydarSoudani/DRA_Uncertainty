@@ -7,15 +7,14 @@ data_relevance), whose sub-sections are those of
 ``indexing_corpus_dataset.training_datasets.config``.  An unknown section
 or key is an error.  The command line's flags overwrite
 their keys (``load_config`` overrides: --belief-teacher, --belief-student,
---init-model, --beliefs).
+--init-model, --beliefs, --lr, --seed, --epochs).
 
 Hyperparameters follow Agent-BRACE (arXiv 2605.11436): SFT LoRA r 64 /
-alpha 128, batch 32, 5 epochs, lr 2e-5 (swept with 1e-4, the usual LoRA rate); RL PPO clip 0.2, dual-clip 3.0,
+alpha 128, batch 32, 5 epochs (lr: 1e-4, the usual LoRA rate; Agent-BRACE, full: 2e-5); RL PPO clip 0.2, dual-clip 3.0,
 no critic, group-normalized advantage, temperature 0.7 (RL lr: a LoRA's, see ``RLConfig``).
 """
 
 import dataclasses
-import json
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +25,7 @@ import yaml
 from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
 from utils.paths import OUTPUT_ROOT, REPO_ROOT
 from utils.models import (
-    AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, SFT_DIR, SFT_SWEEP_DIR, TRAINED_FINAL_DIR,
+    AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, SFT_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
     STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, trained_belief_checkpoint, uq_model_label,
 )
 from utils.yaml_config import load_sectioned
@@ -39,8 +38,6 @@ RL_BELIEFS = (GOLD_INIT, OWN_INIT)
 #: BELIEF_TRAINING_ROOT/{student}, and its served name {student}_{run} in
 #: utils.models.TRAINED_BELIEF_RUNS).
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
-#: The file of the SFT sweep naming the run RL starts from (``--stage sft --select``).
-SFT_SELECTED_FILE = "selected.json"
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
 #: How a PPO mini-batch's token losses are aggregated (veRL's ``loss_agg_mode``).
@@ -54,8 +51,8 @@ class SharedConfig:
     # their sft / rl / val splits feed the stages generate to rl).  Their episodes are pooled: one model
     # for every shape.
     training_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper", "openresearcher"])
-    # The agents an empty --agent-model means (stages generate, teacher, filter,
-    # evaluate); the agents trained on are the ones stage filter took.
+    # The agents an empty --agent-model means (stages generate, teacher,
+    # filter); the agents trained on are the ones stage filter took.
     agent_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
     retriever: str = "qwen3_emb_4b"
     # Where the agents run (dra_inference --agent-backend: vllm | api); names
@@ -67,13 +64,13 @@ class SharedConfig:
     # Where the teacher runs (dra_inference's hidden uq_backend: vllm | api); with its name it labels the teacher's runs and files
     # (TrainingConfig.teacher: uq/belief_model/{label}_gold/, filter/{label}/), which
     # the stages filter, sft and rl read.  vllm: the teacher runs where the
-    # student is served and evaluated (uq_stage.eval_backend).
+    # student is served.
     teacher_backend: str = "vllm"
     # The student: a local base --uq-model of dra_inference
     # (utils.models.STUDENT_BELIEF_MODELS), the SFT start; its runs are
     # under BELIEF_TRAINING_ROOT/{student} and served as {student}_{run} (--belief-student).
     belief_student: str = "qwen3.5_4b"
-    # The inference settings of the stages generate, teacher and evaluate
+    # The inference settings of the stages generate and teacher
     # (agent, retriever, uq stage); its ``output`` is where the runs are
     # (null = OUTPUT_ROOT).
     inference_config: str = "experiments/configs/dra_inference.yaml"
@@ -94,16 +91,11 @@ class GenerateConfig:
 
 @dataclass
 class UQStageConfig:
-    """Stages teacher and evaluate: dra_inference --stage uq --uq-method
-    belief_model over the generated trajectories (teacher: on the sft and
-    val splits; evaluate: the belief model evaluated)."""
+    """Stage teacher: dra_inference --stage uq --uq-method belief_model
+    over the generated trajectories of the sft, rl and val splits."""
     # Queries the uq stage runs at once (dra_inference's workers override); null = auto.
     workers: Optional[int] = None
     quiet: bool = False
-    # Where stage evaluate runs the evaluated belief model (dra_inference's
-    # hidden uq_backend: vllm | api; a trained model: vllm only).
-    # The teacher's is shared.teacher_backend.
-    eval_backend: str = "vllm"
 
 
 @dataclass
@@ -121,8 +113,8 @@ class FilterConfig:
 
 @dataclass
 class SFTConfig:
-    """Stage sft: a sweep of SFT runs of the student on the filtered samples
-    (LoRA, then merged), one run per (learning rate, seed), one GPU each."""
+    """Stage sft: one SFT run of the student per call on the filtered samples
+    (LoRA, then merged), on one GPU."""
     lora_r: int = 64
     lora_alpha: int = 128
     lora_dropout: float = 0.05
@@ -132,13 +124,16 @@ class SFTConfig:
         "q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj",
         "gate_proj", "up_proj", "down_proj",
     ])
-    # The sweep: one run per (learning rate, seed).  2e-5: Agent-BRACE; 1e-4:
-    # the usual LoRA rate (about 10x a full fine-tune's).  The seed sets the
-    # LoRA init, the dropout and the sample order.
-    learning_rates: List[float] = field(default_factory=lambda: [2e-5, 1e-4])
-    seeds: List[int] = field(default_factory=lambda: [0, 1])
+    # The run of a call (the flags --lr, --seed, --epochs): 1e-4, the usual
+    # LoRA rate (about 10x a full fine-tune's; Agent-BRACE: 2e-5, full).  The
+    # seed sets the LoRA init, the dropout and the sample order.
+    learning_rate: float = 1e-4
+    seed: int = 0
     # Upper bound: the epoch with the lowest validation loss is merged.
     num_epochs: int = 5
+    # Stop after this many epochs in a row without a lower validation loss
+    # (0: train every epoch); the best epoch is merged either way.
+    early_stopping_patience: int = 1
     # Samples per optimizer step (Agent-BRACE: 32), whatever the GPUs: a run
     # trains on one GPU.
     global_batch_size: int = 32
@@ -169,7 +164,8 @@ class RLConfig:
     # Starting beliefs: gold (run ``rl``) or own (the student's init call,
     # run ``rl_own_init``) (--beliefs).
     beliefs: str = GOLD_INIT
-    # Start checkpoint; null = the selected SFT sweep run (``--stage sft --select``) (--init-model).
+    # Start model (--init-model; required by stage rl): a finished SFT run of the
+    # student (e.g. lr0.0001_s0_ep5) or the path of a model folder.
     init_model: Optional[str] = None
     num_iterations: int = 200
     # Episodes per iteration (over all GPUs), chains per episode (the GRPO
@@ -298,9 +294,6 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     if sh.teacher_backend not in UQ_BACKENDS:
         raise ValueError(f"shared.teacher_backend: expected one of {list(UQ_BACKENDS)}, got {sh.teacher_backend!r}")
     resolve_uq_model(sh.belief_teacher, sh.teacher_backend)  # a teacher without that route stops
-    if cfg.uq_stage.eval_backend not in UQ_BACKENDS:
-        raise ValueError(f"uq_stage.eval_backend: expected one of {list(UQ_BACKENDS)}, "
-                         f"got {cfg.uq_stage.eval_backend!r}")
     if sh.belief_student not in STUDENT_BELIEF_MODELS:
         raise ValueError(f"shared.belief_student: {sh.belief_student!r} is no student ({list(STUDENT_BELIEF_MODELS)})")
     if cfg.rl.beliefs not in RL_BELIEFS:
@@ -316,14 +309,16 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
         raise ValueError(f"sft.task_repeat: a repeat is an integer >= 1, got {bad}")
     cfg.sft.task_repeat = repeat
     sc = cfg.sft
-    if not sc.learning_rates or any(not isinstance(lr, (int, float)) or lr <= 0 for lr in sc.learning_rates):
-        raise ValueError(f"sft.learning_rates: a non-empty list of positive rates, got {sc.learning_rates!r}")
-    if not sc.seeds or any(not isinstance(s, int) for s in sc.seeds):
-        raise ValueError(f"sft.seeds: a non-empty list of integers, got {sc.seeds!r}")
-    sc.learning_rates = [float(lr) for lr in dict.fromkeys(sc.learning_rates)]
-    sc.seeds = list(dict.fromkeys(sc.seeds))
+    if isinstance(sc.learning_rate, bool) or not isinstance(sc.learning_rate, (int, float)) or sc.learning_rate <= 0:
+        raise ValueError(f"sft.learning_rate: a positive rate, got {sc.learning_rate!r}")
+    if isinstance(sc.seed, bool) or not isinstance(sc.seed, int):
+        raise ValueError(f"sft.seed: an integer, got {sc.seed!r}")
+    sc.learning_rate = float(sc.learning_rate)
     if sc.global_batch_size < 1 or sc.num_epochs < 1:
         raise ValueError("sft.global_batch_size and sft.num_epochs must be >= 1")
+    if isinstance(sc.early_stopping_patience, bool) or not isinstance(sc.early_stopping_patience, int) \
+            or sc.early_stopping_patience < 0:
+        raise ValueError(f"sft.early_stopping_patience: an integer >= 0, got {sc.early_stopping_patience!r}")
     if sc.max_tokens_per_micro_batch is not None and sc.max_tokens_per_micro_batch < 1:
         raise ValueError("sft.max_tokens_per_micro_batch must be >= 1 (or null)")
     if cfg.filter.workers < 1:
@@ -349,7 +344,7 @@ class RunPaths:
     (``utils.models``): ``stats/`` (stage generate statistics),
     ``filter/{teacher}/`` (stage filter with that teacher: what the
     training stages train on, for every student), and per student
-    ``{student}/sft/`` (stage sft: the sweep's runs, the one rl starts from) and ``{student}/rl/`` or
+    ``{student}/sft/`` (stage sft: its runs) and ``{student}/rl/`` or
     ``{student}/rl_own_init/`` (stage rl); the ``final/`` of each run is what
     dra_inference serves (``utils.models.TRAINED_BELIEF_RUNS``)."""
 
@@ -384,33 +379,19 @@ class RunPaths:
 
     @property
     def sft_dir(self) -> Path:
-        """The SFT sweep of the student: ``runs/{name}/``, ``selected.json``, ``sweep.json``."""
+        """The SFT runs of the student: ``runs/{name}/``, ``runs.json``."""
         return self.root / self._student() / SFT_DIR
 
-    def sft_run_dir(self, name: str) -> Path:
-        return self.sft_dir / SFT_SWEEP_DIR / name
-
     @property
-    def sft_selected(self) -> Path:
-        return self.sft_dir / SFT_SELECTED_FILE
+    def sft_runs_dir(self) -> Path:
+        return self.sft_dir / SFT_RUNS_DIR
+
+    def sft_run_dir(self, name: str) -> Path:
+        return self.sft_runs_dir / name
 
     def sft_run_final(self, name: str) -> Path:
-        """The merged model of sweep run *name* (served as ``{student}_sft_{name}``)."""
+        """The merged model of SFT run *name* (served as ``{student}_sft_{name}``)."""
         return self.sft_run_dir(name) / TRAINED_FINAL_DIR
-
-    @property
-    def sft_selected_run(self) -> Optional[str]:
-        """The sweep run RL starts from (``--stage sft --select``), or None."""
-        try:
-            return json.loads(self.sft_selected.read_text())["run"]
-        except FileNotFoundError:
-            return None
-
-    @property
-    def sft_final(self) -> Optional[Path]:
-        """The merged model of the selected sweep run, the RL start (None: no run selected)."""
-        run = self.sft_selected_run
-        return self.sft_run_final(run) if run is not None else None
 
     def rl_dir(self, beliefs: str) -> Path:
         return self.root / self._student() / RL_RUNS[beliefs]

@@ -19,8 +19,9 @@ the init targets; RL: the own-init run).  Eight stages,
     rl              GRPO over belief chains of the filtered episodes, reward =
                     Brier of the final score behind a format gate (rl/,
                     shared/reward.py)
-    evaluate        dra_inference --stage uq --uq-method belief_model with a
-                    belief model, verbalized confidence as baseline (evaluate/)
+
+Evaluation is no stage: dra_inference --stage uq --uq-method belief_model
+--uq-model {trained model} on a generated run (the training README).
 
 Shared across stages (shared/):
     config      settings (experiments/configs/belief_training.yaml), run paths
@@ -34,8 +35,8 @@ Shared across stages (shared/):
 
 The belief model, the agents and dra_inference are used as they are.
 Training uses one uncertainty method only, the belief model
-(``uncertainty_quantification.methods.belief_model``): the stages teacher
-and evaluate run it through dra_inference's uq stage (with the agent's
+(``uncertainty_quantification.methods.belief_model``): stage teacher
+runs it through dra_inference's uq stage (with the agent's
 verbalized confidence as a baseline, read by no training stage), and a chain is the
 same ``BeliefModel``, built by the same ``build_belief_model``, with only
 its LLM client swapped.

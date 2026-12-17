@@ -1,7 +1,7 @@
 # ============================================================================
 # Settings of experiments/training/train_belief_model.py (belief model
 # training, agent frozen; src/belief_model_training).  One section per stage
-# (uq_stage: the stages teacher and evaluate) plus `shared`; `data` holds
+# (uq_stage: stage teacher) plus `shared`; `data` holds
 # the dataset build settings (stages data_prepare and data_relevance).  The keys are the dataclass fields
 # of src/belief_model_training/shared/config.py, and for `data` those of
 # src/indexing_corpus_dataset/training_datasets/config.py.
@@ -10,27 +10,30 @@
 #   dataclass defaults  <  this file  <  the flags --retriever (shared.retriever),
 #   --agent-backend (shared.agent_backend), --belief-teacher (shared.belief_teacher),
 #   --teacher-backend (shared.teacher_backend), --belief-student (shared.belief_student),
-#   --init-model (rl.init_model), --beliefs (rl.beliefs), --eval-backend (uq_stage.eval_backend)
+#   --init-model (rl.init_model), --beliefs (rl.beliefs),
+#   --lr (sft.learning_rate), --seed (sft.seed), --epochs (sft.num_epochs)
 #
 # Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: utils.paths.TRAINING_OUTPUT_ROOT, in the project
 # space, DRA_TRAINING_OUTPUT_ROOT; run_outputs/belief_training links to it):
 # stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
-# {student}/sft/ (stage sft: runs/{run}/, sweep.json, selected.json), {student}/rl/ and {student}/rl_own_init/ (stage
+# {student}/sft/ (stage sft: runs/{run}/, runs.json), {student}/rl/ and {student}/rl_own_init/ (stage
 # rl); each run's final/ is served by dra_inference as {student}_sft_{run} (each
-# finished sweep run), {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
+# finished sft run), {student}_rl, {student}_rl_own_init (e.g. qwen3.5_4b_rl).
+# Evaluation is no stage: dra_inference --stage uq --uq-model {trained model}
+# on a generated run (experiments/training/README.md, "Evaluating a trained model").
 # ============================================================================
 
 # ── Shared ───────────────────────────────────────────────────────────────────
 shared:
   training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper, openresearcher]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
-  agent_models: [oss_20b, glm]       # the agents an empty --agent-model means (generate, teacher, filter, evaluate; the flag's default: oss_20b); sft and rl train on the agents stage filter took
+  agent_models: [oss_20b, glm]       # the agents an empty --agent-model means (generate, teacher, filter; the flag's default: oss_20b); sft and rl train on the agents stage filter took
   retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
   belief_teacher: qwen3.8_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
   teacher_backend: vllm               # vllm | api: where the teacher runs (dra_inference's hidden uq_backend; vllm, the default: its server on the job's GPUs, as the student's; api: OpenRouter); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl; --teacher-backend overrides
   belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
-  inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher / evaluate inference settings; its `output` holds the runs
+  inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher inference settings; its `output` holds the runs
   seed: 0
   max_seq_len: 32768                  # longest student sequence (prompt + reply): longer SFT samples dropped, longer RL prompts get no reply
 
@@ -115,13 +118,12 @@ generate:
   workers: null                       # generate stage: queries at once (dra_inference's workers override; null = auto: 32 per local agent copy, 16 on the API)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
-# ── Stages teacher and evaluate: dra_inference --stage uq --uq-method belief_model,verbalized_confidence (teacher on sft, val; evaluation) ─
+# ── Stage teacher: dra_inference --stage uq --uq-method belief_model,verbalized_confidence (on sft, rl, val) ─
 # The uq methods are fixed: training trains the belief model (shared/inference.py UQ_METHOD); the
 # agent's verbalized confidence (BASELINE_UQ_METHODS, no LLM call) is the baseline in the same eval/metrics.md.
 uq_stage:
   workers: null                       # queries the uq stage runs at once (dra_inference's workers override; null = auto: 64 with a local vLLM uq model, 16 with an OpenRouter one)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
-  eval_backend: vllm                  # vllm | api: where stage evaluate runs the evaluated belief model (dra_inference's hidden uq_backend; a trained model: vllm only); --eval-backend overrides
 
 # ── Stage filter: what is trained on (filter/{teacher}/sft_samples/{sft,val}.jsonl, rl_episodes/{rl,val}.jsonl) ─
 # Input: --dataset (a comma list, pooled: every balance is over all of them; default shared.training_datasets),
@@ -152,30 +154,31 @@ filter:
   rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
   workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs (rl / val)
 
-# ── Stage sft: SFT sweep (LoRA, each run merged into {student}/sft/runs/{run}/final) ─
-# One run per learning rate x seed (named lr{lr}_s{seed}, e.g. lr0.0001_s0), one GPU each: the job
-# starts one worker per GPU (GPUS of the launcher, 1 to 4), each takes the next run no worker holds;
-# several jobs share the sweep, a finished run is skipped, a stopped one resumes from its last epoch,
-# a run of other settings or samples stops the stage (remove its folder).  Each finished run is
-# served as {student}_sft_{run}; compare them with stage evaluate on val, then --stage sft --select
-# {run} makes one the rl start.  A failed run is marked failed and trained again by the next job.  Optimizer: AdamW, no weight decay, linear decay
+# ── Stage sft: one SFT run per call (LoRA, merged into {student}/sft/runs/{run}/final) ─
+# The run is learning_rate, seed and num_epochs below (the flags --lr, --seed, --epochs overwrite them),
+# named lr{lr}_s{seed}_ep{epochs} (e.g. lr0.0001_s0_ep5), on one GPU.  A finished run is not trained
+# again, a stopped or failed one resumes from its last epoch, a run of other settings or samples stops
+# the stage (remove its folder).  Each finished run is served as {student}_sft_{run}; compare them
+# with dra_inference's uq stage on val; stage rl starts from one with --init-model {run}.  Optimizer: AdamW, no weight decay, linear decay
 # after the warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults).
 sft:
   lora_r: 64
   lora_alpha: 128
   lora_dropout: 0.05
   lora_target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]  # attention, Gated DeltaNet, MLP
-  learning_rates: [2.0e-5, 1.0e-4]    # 2e-5 Agent-BRACE; 1e-4 the usual LoRA rate (about 10x a full fine-tune's)
-  seeds: [0, 1]                       # LoRA init, dropout and sample order
-  num_epochs: 5                       # upper bound; the epoch with the lowest mean validation loss is merged
+  learning_rate: 1.0e-4               # --lr; the usual LoRA rate, about 10x a full fine-tune's (Agent-BRACE, full: 2e-5)
+  seed: 0                             # --seed; LoRA init, dropout and sample order
+  num_epochs: 5                       # --epochs; upper bound: the epoch with the lowest mean validation loss is merged
+  early_stopping_patience: 1          # stop after this many epochs in a row without a lower validation loss (0: every epoch)
   global_batch_size: 32               # samples per optimizer step (Agent-BRACE), whatever the GPUs (a run uses one)
   warmup_ratio: 0.03
   logging_steps: 5
   # One model for the three tasks (init, update, score); validation loss per task (token mean), the epoch
   # with the lowest mean of them is merged.  {task: n}: each train sample of the task used n times
   # per epoch (not listed: 1); set from the reply tokens per task ({student}/sft/samples.json, written before training):
-  # the loss is a token mean, so a task weighs by its reply tokens.
-  task_repeat: {}
+  # the loss is a token mean, so a task weighs by its reply tokens.  Filter qwen3.8_27b_vllm (2026-12-17), reply
+  # tokens at repeat 1: update 93%, init 5%, score 2%; with these repeats about 84%, 9%, 7%.
+  task_repeat: {init: 2, score: 4}
   # How the samples of a step share a forward pass (the loss is the same either way):
   # false: padded rows of similar length; true: packed into one row (each sample its own sequence;
   # checked against one row per sample at the start of every run, which stops on a difference).
@@ -194,7 +197,7 @@ sft:
 # a run of other settings or episodes stops the stage (remove its folder).
 rl:
   beliefs: gold                       # gold (run rl) | own (the student's init call, run rl_own_init)
-  init_model: null                    # null = the selected sft run (--stage sft --select)
+  init_model: null                    # --init-model, required: a finished sft run of the student (e.g. lr0.0001_s0_ep5 or {student}_sft_lr0.0001_s0_ep5) or a model folder
   num_iterations: 200
   episodes_per_batch: 8               # episodes per iteration, over all GPUs
   group_size: 8                       # chains per episode (GRPO group, same fixed trajectory)

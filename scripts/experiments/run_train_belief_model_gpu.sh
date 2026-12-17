@@ -11,39 +11,38 @@
 
 # Belief model training (experiments/training/train_belief_model.py), one stage per run. Run it directly (not through
 # sbatch), from any folder: it asks SLURM for what the stage needs and runs in that job, named after the run, from the
-# repo root. GPUs: GPUS H100s for a stage whose model runs on vllm (sft: one sweep run per GPU, any of 1-4; SELECT set:
-# no GPU, rome); rl: one rank per GPU, any of 1-4 (each GPU its own rollout engine and LoRA copy; a run resumes with any
+# repo root. GPUs: GPUS H100s for a stage whose model runs on vllm (sft: always one GPU, one run per job); rl: one rank per GPU, any of 1-4 (each GPU its own rollout engine and LoRA copy; a run resumes with any
 # number); data_relevance: only frames, webshaper, openresearcher call the fact LLM
 # (the others: no GPU, rome).
-# Inside a job (interactive node) it runs in place. Fixed here: every model on vllm (agents, teacher, evaluated
-# model, fact LLM), the retriever, the fact LLM (qwen3.8_27b) and the judge, rl from gold beliefs (the defaults of
+# Inside a job (interactive node) it runs in place. Fixed here: every model on vllm (agents, teacher,
+# fact LLM), the retriever, the fact LLM (qwen3.8_27b) and the judge, rl from gold beliefs (the defaults of
 # train_belief_model.py and its YAML). data_prepare and the api runs: run_train_belief_model_cpu.sh. Each stage gets
 # only the settings it takes (STAGE_FLAGS of train_belief_model.py).
 
 SCRIPT=$(realpath "$0")
 [[ -f scripts/_activate.sh ]] || cd "$(dirname "$SCRIPT")/../.." || exit 1
 
-DATASET=infoseek_hard             # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; filter: a comma list (pooled), empty = shared.training_datasets; evaluate: any dra_inference dataset
-SUBSET=sft,val                    # sft | rl | val, or a comma list run in order (teacher: sft | val); filter: empty = all; evaluate on a training dataset: empty = val
+DATASET=infoseek_hard             # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; filter: a comma list (pooled), empty = shared.training_datasets
+SUBSET=sft,val                    # sft | rl | val, or a comma list run in order (teacher: sft | val); filter: empty = all
 AGENT_MODEL=oss_20b               # oss_20b | glm | oss_120b, or a comma list (filter: pooled); empty = every agent of the YAML
-STAGE=teacher                     # data_relevance | generate | teacher | filter | sft | rl | evaluate
-LIMIT=                            # empty = all; data_relevance: next N prepared questions; generate, teacher, evaluate: N queries
+STAGE=teacher                     # data_relevance | generate | teacher | filter | sft | rl
+LIMIT=                            # empty = all; data_relevance: next N prepared questions; generate, teacher: N queries
 BELIEF_TEACHER=qwen3.8_27b        # teacher, filter, sft, rl
 BELIEF_STUDENT=qwen3.5_4b         # sft, rl
-SELECT=                           # sft: empty = train the sweep; a finished run (e.g. lr0.0001_s0) = make it the rl start (no training)
-INIT_MODEL=                       # rl: empty = the selected sft run (STAGE=sft SELECT=...)
-BELIEF_MODEL=qwen3.5_4b_sft_lr0.0001_s0   # evaluate: qwen3.5_4b_sft_{run} | qwen3.5_4b_rl | qwen3.5_4b_rl_own_init | qwen3.8_27b | ...
-GPUS=1                            # H100s for the stages that use GPUs; glm, oss_120b, all agents on vllm: 2 or more
+LR=1e-4                           # sft: learning rate of the run
+SEED=0                            # sft: seed of the run
+EPOCHS=5                          # sft: epochs of the run (upper bound: the best validation epoch is merged)
+INIT_MODEL=lr0.0001_s0_ep5        # rl (required): a finished sft run of BELIEF_STUDENT (run or served name) or a model folder
+GPUS=1                            # H100s for the stages that use GPUs (sft: always 1); glm, oss_120b, all agents on vllm: 2 or more
 
 case "$STAGE" in                  # flags per stage (STAGE_FLAGS of train_belief_model.py)
     data_relevance) FLAGS="dataset limit" ;;
     generate) FLAGS="dataset subset agent_model limit quiet" ;;
     teacher)  FLAGS="dataset subset agent_model belief_teacher limit quiet" ;;
     filter)   FLAGS="dataset subset agent_model belief_teacher" ;;
-    sft)      FLAGS="belief_teacher belief_student select" ;;
+    sft)      FLAGS="belief_teacher belief_student lr seed epochs" ;;
     rl)       FLAGS="belief_teacher belief_student init_model" ;;
-    evaluate) FLAGS="dataset subset agent_model belief_model limit quiet" ;;
-    *) echo "STAGE=$STAGE: data_relevance, generate, teacher, filter, sft, rl or evaluate (data_prepare: _cpu.sh)" >&2; exit 1 ;;
+    *) echo "STAGE=$STAGE: data_relevance, generate, teacher, filter, sft or rl (data_prepare: _cpu.sh)" >&2; exit 1 ;;
 esac
 
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
@@ -56,11 +55,12 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
             if [[ -z "$AGENT_MODEL" || "$AGENT_MODEL" == glm || "$AGENT_MODEL" == oss_120b ]] && (( GPUS < 2 )); then
                 echo "GPUS=$GPUS: ${AGENT_MODEL:-every agent (glm)} on vllm needs GPUS >= 2" >&2; exit 1
             fi ;;
-        sft)      if [[ -n "$SELECT" ]]; then N=0; else N=$GPUS; fi ;;
-        *)        N=$GPUS ;;    # teacher, filter, rl, evaluate
+        sft)      N=1 ;;
+        *)        N=$GPUS ;;    # teacher, filter, rl
     esac
     case "$STAGE" in sft|rl) TIME=24:00:00 ;; *) TIME=08:00:00 ;; esac
-    case "$STAGE" in sft|rl)         JOB="train_${STAGE}_${BELIEF_STUDENT}${SELECT:+_select}" ;;
+    case "$STAGE" in sft)            JOB="train_sft_${BELIEF_STUDENT}_$(printf 'lr%g_s%s_ep%s' "$LR" "$SEED" "$EPOCHS")" ;;  # the run's name (Python's :g)
+                     rl)             JOB="train_rl_${BELIEF_STUDENT}" ;;
                      filter)         JOB="train_filter_${BELIEF_TEACHER}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_${AGENT_MODEL//,/-}}" ;;
                      data_relevance) JOB="train_data_relevance_${DATASET}" ;;
                      *)              JOB="train_${STAGE}_${DATASET}${SUBSET:+_${SUBSET//,/-}}${AGENT_MODEL:+_${AGENT_MODEL//,/-}}" ;;
@@ -90,4 +90,4 @@ for f in $FLAGS; do
     if [[ $f == quiet ]]; then ARGS+=(--quiet); else ARGS+=("--${f//_/-}" "${!v}"); fi
 done
 
-python experiments/training/train_belief_model.py "${ARGS[@]}"    # sft: one worker per GPU of the job; rl: one rank per GPU
+python experiments/training/train_belief_model.py "${ARGS[@]}"    # sft: one run on one GPU; rl: one rank per GPU
