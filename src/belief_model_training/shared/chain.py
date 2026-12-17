@@ -29,11 +29,13 @@ settings are its own: the temperature the belief model passes is ignored.
 
 A chain stops where the uq stage would leave the query unsaved
 (``call_failed``: a call that raised before any reply; the init call's
-failure, ``beliefs_call_failed``): its ``error`` names the call.
+failure, ``beliefs_call_failed``): its ``error`` names the call.  An RL
+training chain also stops at the step its caller's *stop* names (its first
+failed gate, ``rl.rollout.gate_failed``).
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS, extraction_kind
 
@@ -186,10 +188,12 @@ class ChainResult:
         return self.final.get("certainty")
 
 
-def run_chain(episode: Episode, client: ChainClient, store: DocumentStore, beliefs: str = GOLD_INIT) -> ChainResult:
+def run_chain(episode: Episode, client: ChainClient, store: DocumentStore, beliefs: str = GOLD_INIT,
+              stop: Optional[Callable[[ChainClient, Dict[str, Any]], bool]] = None) -> ChainResult:
     """The belief model over *episode* with *client* (see the module
-    docstring).  An exception, or a call that failed as the uq stage
-    counts it (``call_failed``), stops the chain (``error``)."""
+    docstring).  An exception, a call that failed as the uq stage counts
+    it (``call_failed``), or a step record *stop* is true of, stops the
+    chain (``error``)."""
     from uncertainty_quantification.methods.belief_model import beliefs_call_failed
 
     result = ChainResult(episode, client)
@@ -205,7 +209,7 @@ def run_chain(episode: Episode, client: ChainClient, store: DocumentStore, belie
         elif not result.beliefs:
             result.error = "no beliefs"
         else:
-            result.error = _observe_all(episode, client, store, model)
+            result.error = _observe_all(episode, client, store, model, stop)
     except Exception as e:  # noqa: BLE001 - one chain, reported by the caller
         result.error = f"{type(e).__name__}: {e}"
     if model is not None:
@@ -214,9 +218,11 @@ def run_chain(episode: Episode, client: ChainClient, store: DocumentStore, belie
     return result
 
 
-def _observe_all(episode: Episode, client: ChainClient, store: DocumentStore, model: Any) -> Optional[str]:
+def _observe_all(episode: Episode, client: ChainClient, store: DocumentStore, model: Any,
+                 stop: Optional[Callable[[ChainClient, Dict[str, Any]], bool]] = None) -> Optional[str]:
     """One update per search iteration, then the final update and score
-    (``finish_answer``); the failed call that stopped it, None when none."""
+    (``finish_answer``); the failed call (or the step *stop* named) that
+    stopped it, None when none."""
     from uncertainty_quantification.methods.belief_model import call_failed
 
     for k, it in enumerate(episode.saved.iterations, 1):
@@ -225,6 +231,8 @@ def _observe_all(episode: Episode, client: ChainClient, store: DocumentStore, mo
                                iter_num=it.agent_iteration, agent_turn=it.agent_turn)
         if call_failed(record):
             return f"belief update call at iteration {it.agent_iteration}"
+        if stop is not None and stop(client, record):
+            return f"stopped: failed gate at iteration {it.agent_iteration}"
     client.at_step(len(episode.saved.iterations) + 1)
     n_before = len(model.steps)
     model.finish_answer(episode.saved.answer_reasoning, episode.saved.answer)

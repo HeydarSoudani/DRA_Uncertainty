@@ -1,4 +1,6 @@
-"""Belief model training (agent frozen), following Agent-BRACE (arXiv 2605.11436).
+"""Belief model training (agent frozen): SFT on a teacher's calls as Agent-BRACE
+(arXiv 2605.11436), then outcome training of our own (Agent-BRACE trains an
+agent's belief module, not a predictor of the answer's correctness).
 
 One student model (``shared.belief_student``, Qwen3.5-4B) learns the belief model's
 calls with the inference prompts: belief update, final score, and belief
@@ -16,9 +18,11 @@ the init targets; RL: the own-init run).  Eight stages,
     filter          what is trained on: SFT samples from the teacher's gated
                     replies, RL episodes (filtering/)
     sft             LoRA SFT on the filtered samples, merged (sft/)
-    rl              GRPO over belief chains of the filtered episodes, reward =
-                    Brier of the final score behind a format gate (rl/,
-                    shared/reward.py)
+    rl              outcome training on belief chains of the filtered
+                    episodes: a Brier loss on the final score's word and a
+                    group policy gradient (GRPO without the std
+                    normalization) on the sampled text, reward = 1 - that
+                    Brier score behind a format gate (rl/, shared/reward.py)
 
 Evaluation is no stage: dra_inference --stage uq --uq-method belief_model
 --uq-model {trained model} on a generated run (the training README).

@@ -7,9 +7,11 @@ uncertainty quantification method (`--uq-method belief_model` of dra_inference),
 
 ## Setup
 
-The deep research agent is frozen; only the belief model is trained. The recipe follows Agent-BRACE
-(arXiv 2605.11436): SFT on a teacher's transitions, then RL of the belief model with a group-normalized advantage and
-the PPO clip.
+The deep research agent is frozen; only the belief model is trained: SFT on a teacher's transitions, as Agent-BRACE
+(arXiv 2605.11436), then outcome training (stage rl) with a Brier loss on the final score's word and a group policy
+gradient on the sampled text. Agent-BRACE trains the belief module of an acting agent with per-step judge rewards, not
+a predictor of the answer's correctness, so stage rl's reward, advantage and label loss are ours; its PPO clip is
+Agent-BRACE's.
 
 | | |
 |---|---|
@@ -58,7 +60,7 @@ lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stage
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft, rl or val split for each agent | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
 | `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief never made is missing; one that failed for good is left out) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--agent-model` (comma list, pooled; default `oss_20b`), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
 | `sft` | one LoRA SFT run of the student on the filtered samples (one GPU), merged | `--lr`, `--seed`, `--epochs` (the run), `--fraction` (a shorter run on a share of the queries), `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/runs/{run}/final`, `runs.json` |
-| `rl` | GRPO over belief chains of the filtered episodes, a LoRA on `--init-model` (the base student, the default, or a finished SFT run of it), one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | from the base student `{student}/rl/final` or `{student}/rl_own_init/final`; from an SFT run `{student}/sft/runs/{run}/rl/final` or `.../rl_own_init/final` |
+| `rl` | Outcome training on belief chains of the filtered episodes (Brier loss on the final score's word, group policy gradient on the sampled text), a LoRA on `--init-model` (the base student, the default, or a finished SFT run of it), one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | from the base student `{student}/rl/final` or `{student}/rl_own_init/final`; from an SFT run `{student}/sft/runs/{run}/rl/final` or `.../rl_own_init/final` |
 
 A stage refuses the flags it does not take. `--limit` means the next N prepared questions in `data_relevance` and the queries the
 dra_inference stage runs in `generate` and `teacher`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset or agent flag: they train on
@@ -591,10 +593,23 @@ checkpointed layers or more tokens per pass run out of memory; packed ~2.1k toke
 their mean (`val_mean_loss`, each task weighing the same); the epoch with the lowest mean (no val sample: the last) is
 merged into `runs/{run}/final/`, its LoRA kept as `adapter/`; then the run is marked done. During the run
 `checkpoints/` holds the latest epoch (adapter, optimizer, scheduler, random states) to resume from; it is removed once
-the run is done (a job stopped before that merges again from it). `metrics.json`: status, the
-train loss per logged step (lr, gradient norm, tokens per second), per epoch the train and validation losses, tokens
-per second and peak memory, the best epoch, the samples, dropped samples and reply tokens per task, the packing check,
-the wall time. `config.json`: the fingerprint, the settings, the filter's `stats.json`.
+the run is done (a job stopped before that merges again from it).
+
+**Score check** (`sft/score_check.py`), before training (epoch 0) and after every epoch: on each val score sample whose
+teacher reply writes a word, the student's distribution q over the 7 words where that reply writes it, read as stage
+rl reads it (`shared/labels.py`), and its mean probability p = sum_k q_k p_k. Logged only (the best epoch is still
+the lowest `val_mean_loss`): p against y (Brier, AUROC per dataset and their mean, pooled; mean p per outcome), the
+expected Brier score (stage rl's label loss) and how often the most probable word is the teacher's.
+
+Files: `metrics.json`: status, per epoch the train loss (and per task, `train_loss_by_task`), the validation loss per
+task and per dataset and task (`val_loss_by_dataset`), the score check (`score_check`, with its seconds), tokens per
+second and peak memory; the score check before training (`score_check_start`), the best epoch, the samples, dropped
+samples and reply tokens per task, the packing check, the wall time. `config.json`: the fingerprint, the settings, the
+filter's `stats.json`. `train_log/steps.jsonl`: one row per logged step (step, epoch, loss and its moving average,
+lr, gradient norm, tokens per second, the run's seconds so far), written as it trains. `train_log/val_scores.jsonl`:
+one row per val score sample and check (epoch, dataset, qid, agent, y, q, the words' probability together, p, the
+expected Brier score, the most probable and the teacher's word). A resumed run drops the rows of `train_log/` after
+its checkpoint.
 
 **Choosing a run.** Each finished run is served as `{student}_sft_{run}`: compare the runs with dra_inference's uq stage on the
 val split ([Evaluating a trained model](#evaluating-a-trained-model)) (s_T AUROC, the format failures, the component metrics), then start stage rl from one with
@@ -603,75 +618,130 @@ alone and SFT then RL can be compared. The start names the RL run: `{student}/rl
 base student, `{student}/sft/runs/{run}/rl` (served as `{student}_sft_{run}_rl`) from an SFT run, and the same with
 `rl_own_init`. Stage rl records its start model in its `config.json`.
 
-## Stage rl: RL
+## Stage rl: outcome training
+
+Stage rl trains the student on the outcome y (the agent's answer is correct or not) with two losses in one update: a
+supervised Brier loss on the final score's word, and a policy gradient on the text the student samples before it. This
+section gives the chains, the word's distribution, the reward, the two losses, the GPU layout and the validation.
 
 **Chains.** A chain is the inference belief model over one filtered rl episode with the student's sampled replies
 (`rl/rollout.py`): from the gold beliefs (`rl.beliefs: gold`, run `rl`) or from the student's own init call
 (`rl.beliefs: own`, run `rl_own_init`), one update call per search iteration with a passage, then the final score.
-Each iteration draws `episodes_per_batch` episodes (a new shuffled order every epoch) and runs `group_size` chains per
-episode (the GRPO group), all on the same fixed trajectory, at temperature 0.7. All chains run at once, each in its own
-thread, on vLLM's async engine: a chain's next call goes out as soon as its last reply is back (continuous batching, no
-waiting for the other chains), and the call of the chain with the most search steps left goes first (vLLM priority
-scheduling), so the longest chains, which bound the rollout's time, never queue behind short ones. Each chain's
-final-score call gets `scorer_samples - 1` more replies on the same prompt. The episodes are stage filter's (`filter/{teacher}_{backend}/rl_episodes/{rl,val}.jsonl`).
+Each iteration draws `episodes_per_batch` episodes (16; a new shuffled order every epoch) and runs `group_size` chains
+per episode (4, the group), all on the same fixed trajectory, at temperature 0.7. The chains of a group share one y, so
+more episodes, not more chains, average the outcome noise out. All chains run at once, each in its own thread, on
+vLLM's async engine: a chain's next call goes out as soon as its last reply is back (continuous batching, no waiting
+for the other chains), and the call of the chain with the most search steps left goes first (vLLM priority
+scheduling), so the longest chains, which bound the rollout's time, never queue behind short ones. Only a call's
+final output is asked for (no output per token), with the log-probs of the sampling distribution (vLLM's
+`processed_logprobs`: after the temperature, as the trainer computes them). The episodes are
+stage filter's (`filter/{teacher}_{backend}/rl_episodes/{rl,val}.jsonl`).
 
-**Reward** (`shared/reward.py`). Per final-score reply $j$, with $p_j$ the probability of its WEP and $y$ the correctness of
-the agent's answer:
+A rollout lasts as long as its longest chain, so three settings bound a chain. `filter.rl_max_chain_steps` (50) leaves
+the longest episodes out of the train set. `rl.max_reply_tokens` (4096) cuts a sampled reply, in rollouts and in
+validation: it is above every clean reply of the teacher (update: mean 434, p99 1474, max 3046 tokens), so it cuts
+runaway replies only (the update call's own budget is 12288 tokens). With `rl.stop_failed_chains` (on) a training
+chain stops at its first failed gate (a reply that does not parse, is cut off or has a gate issue): its reward is 0
+already, so the calls after it would only cost time. Such a chain asks no parse retry, its calls up to the failed one
+are trained by the policy gradient, and it has no final score (no label loss). Validation chains always run as at
+inference (retries, every call).
+
+**The word's distribution** (`shared/labels.py`). A final-score reply writes its reason, then its word:
+`{"reason": "...", "wep": "<word>"}`. The word is not sampled for training. After the reply's own tokens up to the
+word, the trainer scores the 7 words of the scale (one row per word; a word's log-probability is the sum over its
+tokens, at temperature 1) and takes their softmax $q$. No word of the scale starts another, so the rows are disjoint
+events. A reply that does not parse or was cut off has no distribution.
+
+**Reward** (`shared/reward.py`). With $p_k$ the probability of word $k$ and $y$ the correctness of the agent's answer:
 
 $$
-r_j = g_j \left(1 - (p_j - y)^2\right), \qquad R = g_{\mathrm{chain}} \cdot \frac{1}{K} \sum_{j=1}^{K} r_j
+R = g_{\mathrm{chain}} \sum_{k=1}^{7} q_k \left(1 - (p_k - y)^2\right)
 $$
 
-$g_j$ is 1 when the reply parses and was not cut off. $g_{\mathrm{chain}}$ is Agent-BRACE's format gate over the
-chain's belief calls: 1 when every call parsed at its first attempt, was not cut off and has no issue of
-`GATE_ISSUES`, and the chain has beliefs. $K$ = `scorer_samples` (the chain's own reply and the extra ones).
+and $R = 0$ without a distribution. $g_{\mathrm{chain}}$ is Agent-BRACE's format gate over the chain's belief calls: 1
+when every call parsed at its first attempt, was not cut off and has no issue of `GATE_ISSUES`, and the chain has
+beliefs. $1 - \sum_k q_k (1 - (p_k - y)^2)$ is ConfTuner's tokenized Brier score (arXiv 2508.18847), a proper scoring
+rule over the words.
 
-**Advantage.** Within the group (the chains of one episode): every init and update call of chain $c$ gets
-$(R_c - \mathrm{mean}\,R) / \mathrm{std}\,R$; every final-score reply gets $(r_j - \mathrm{mean}\,r) / \mathrm{std}\,r$
-over the group's replies. Since the trajectory is the same for the whole group, differences in reward come from the
-belief model only. A group whose rewards are all equal gives no gradient and is replaced by a new episode, up to
-`refill_rounds` more rollouts.
+**Label loss.** Every chain with a distribution minimizes $\sum_k q_k (p_k - y)^2$ at the word's position, by
+backpropagation through the 7 rows. It is exact: every word gets a gradient on every chain, whichever word the reply
+wrote, and no word has to be sampled to learn. The estimators outside the answering model in the literature are
+trained this way (ConfTuner, Generalized Correctness Models); a policy gradient on a sampled word only moves the words
+the student already samples (arXiv 2609.32470).
+
+**Policy gradient** (`rl.train_belief_text`, on by default). The sampled text has no label, so it is trained by the
+reward: every init and update call of chain $c$ (its first attempts: a parse retry answers another prompt) and its
+final-score reply up to the word get the advantage $R_c - \mathrm{mean}\,R$ over the group's chains. With
+`rl.text_calls_per_chain` only a random pick of that many init and update calls per chain is trained each iteration,
+their advantage scaled by calls / picked: the same expected gradient for less compute (null: every call). Since the trajectory is the same for the whole group, differences in
+reward come from the belief model only. The advantage is not divided by the group's standard deviation (standard GRPO
+does): with a scoring-rule reward on a binary outcome that division weighs the correct and the wrong case by different,
+policy-dependent factors and pushes toward overconfidence (arXiv 2508.11800); RLCR (arXiv 2507.16806) and Turtel et al.
+(arXiv 2505.17989) train without it (Dr. GRPO, arXiv 2503.20783). A group whose rewards are all equal gives no policy
+gradient; its label losses stay. With `train_belief_text: false` only the label loss is trained, on the chains the
+student samples: the comparison that shows what the outcome adds to the belief text, and the run to start with (its
+update costs about a tenth of the compute: the final-score calls only).
 
 **GPUs** (`rl/loop.py`, `rl/dist.py`). One process (rank) per GPU of the job (1 to 4), each with its own vLLM engine
 (`vllm_gpu_memory_utilization` of the GPU, no sleep) and its own copy of the trainer; the standard colocated layout
 (veRL's hybrid engine), synchronous and on-policy. Every rank draws the same episodes; they are dealt to the ranks by
-their search steps so the ranks finish together, a group stays on one rank (its advantages need no exchange), the
-refill counts are summed over the ranks. The per-iteration batch is set over all GPUs, so the settings mean the same
-whatever the GPU count.
+their search steps so the ranks finish together, and a group stays on one rank (its advantages need no exchange). The
+per-iteration batch is set over all GPUs, so the settings mean the same whatever the GPU count.
 
-**Update** (`rl/trainer.py`, Agent-BRACE's BeliefStateLMTrainer): a fresh LoRA (`lora_r` 64, `lora_alpha` 128 on
-`sft.lora_target_modules`, no dropout) on the start model, AdamW lr 1e-4 (a LoRA's rate, about 10x Agent-BRACE's
-full-parameter 1e-5), PPO clip 0.2, dual-clip 3.0, no critic, no KL (`use_kl_loss`: KL to the start model, the LoRA
-switched off), one epoch over the batch in mini-batches of about `ppo_mini_batch_chains` chains over all GPUs (all the
-calls of a chain together), token-mean loss over the mini-batch's reply tokens on every GPU. Forward passes take
-several calls at once (padded rows of similar length, `max_tokens_per_micro_batch` tokens, the LM head on the reply
-tokens only, as stage sft); `log pi_old` is recomputed before the update (or vLLM's, `use_rollout_log_probs`). Each
-rank's loss is scaled by the mini-batch's global counts and the LoRA gradients are summed over the ranks, so the
-replicas take identical steps. After the update each rank writes the merged weights (start + LoRA, bf16) into its own
-engine through vLLM's CUDA IPC weight transfer (same GPU, no disk).
+**Update** (`rl/trainer.py`): a fresh LoRA (`lora_r` 64, `lora_alpha` 128 on `sft.lora_target_modules`, no dropout) on
+the start model, AdamW lr 1e-5 (LoRA RL and label-token tuning in the literature: 1e-6 to 3e-5), one epoch over the
+batch in mini-batches of about `ppo_mini_batch_chains` chains over all GPUs (all the calls of a chain together). The
+policy loss is the PPO clipped objective of Agent-BRACE's BeliefStateLMTrainer (clip 0.2, dual-clip 3.0, no critic, no
+KL), summed over a call's tokens. The policy loss and the
+label loss are both divided by the mini-batch's chains, so their sum is the gradient of the chains' mean expected
+reward. The policy gradient sums over every sampled token of a chain and the label loss is one term per chain, so the
+norms of the two gradients are logged apart (`pg_grad_norm`, `label_grad_norm`, before the clip);
+`rl.label_loss_coef` (1.0) weighs the label loss's gradient. Forward passes take several calls at once (padded rows of similar length, `max_tokens_per_micro_batch` tokens,
+the LM head on the reply tokens only, as stage sft); `log pi_old` is recomputed before the update (or vLLM's,
+`use_rollout_log_probs`: one forward pass less, to set once `rollout_logprob_gap` is small on a GPU). The 7 rows of a word may fall in several forward passes: the loss's derivative by each row's
+log-probability is taken first, without gradient, then each row is backpropagated with it. The LoRA gradients are
+summed over the ranks, so the replicas take identical steps. After the update each rank writes the merged weights
+(start + LoRA, bf16) into its own engine through vLLM's CUDA IPC weight transfer (same GPU, no disk).
 
-**Validation**, before training and every `val_every` iterations: one greedy chain per val episode; s_T against y
-(AUROC, Brier), the mean reward and the gate rate (`validation.jsonl`), on at most `val_max_episodes` (120, a seeded
-pick), dealt to the ranks. `best_adapter/` holds the LoRA with the best AUROC (Brier on a tie; the start model's, a zero
-LoRA, when none beats it); at the end it is merged into `final/`; with no val episodes (or `val_max_episodes` 0), the
-last iteration's LoRA.
+**Validation**, before training and every `val_every` iterations: one greedy chain per val episode; s_T (the
+probability of the word the reply wrote) against y: the AUROC of each dataset and their mean, the pooled AUROC, the
+Brier score, the mean reward of the written word and the gate rate (`validation.jsonl`), on at most `val_max_episodes`
+(120, a seeded pick), dealt to the ranks. Each validation keeps its LoRA (`adapters/step_{n}/`); the one with the best
+mean per-dataset AUROC (Brier on a tie; the start model's, a zero LoRA at step 0, when none beats it) is merged into
+`final/` at the end: the datasets' shares of correct answers differ, so the
+pooled AUROC also pays for telling the datasets apart. With no val episodes (or
+`val_max_episodes` 0), the last iteration's LoRA is merged.
 
-**Resume.** Every `save_every` iterations `checkpoint/` holds the LoRA, the optimizer, the episode sampler and the best
-validation; the next `--stage rl` (any GPU count) goes on from it, so a run may span several 24 h jobs. A run made with
+**Resume.** Every `save_every` iterations (1: an iteration takes many minutes) `checkpoint/` holds the LoRA, the
+optimizer, the episode sampler and the best validation; the next `--stage rl` (any GPU count) goes on from it, so a
+run may span several 24 h jobs (the rows of `metrics.jsonl`, `validation.jsonl` and `train_log/` after the checkpoint are dropped). A run made with
 other settings or episodes (`config.json`'s fingerprint) stops the stage: remove its folder. A finished run
 (`status.json`) is not trained again.
 
-Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with spread, PPO statistics, the log-prob
-gap to vLLM, entropy, rollout / update / sync seconds, generated tokens per second), `validation.jsonl`,
-`adapters/step_{n}/`, `best_adapter/`, `checkpoint/`, `status.json`, `final/`, `config.json`; `logs/rank{r}.log` of the
+Outputs: `metrics.jsonl` (one line per iteration: reward, gate rate, groups with spread, the words' distributions
+(`label_mean_p` against `y_rate`, `label_entropy`, `label_ends`: the share on the two end words, `label_mass`: the
+probability the student gives the 7 words together, `label_top`: how many distributions have each word on top), the
+label loss, PPO statistics, the gradient's norm and those of its policy and label parts, the log-prob gap to vLLM,
+entropy, the chains stopped at a failed gate, rollout / score / update / sync seconds, generated
+tokens per second; from the chain rows: the reward's std, min and max, the mean absolute advantage, the reward and
+`label_mean_p` per outcome (`_y1`, `_y0`), the reward per dataset, calls and reply tokens per call kind, beliefs per
+chain, the share of each final belief status, the update calls' issues by code; the run's totals so far:
+`chains_total`, `generated_tokens_total`, `elapsed_seconds` (every job's iterations, validations and checkpoints)),
+`validation.jsonl` (one line per validation, also the Brier per dataset, mean s_T per outcome, `chains_total` and
+`elapsed_seconds`), `train_log/` (`rl/chain_log.py`): `chains.jsonl` (one row per training chain: episode, rank and
+group, reward, advantage, gate, error, q, p, the written word, s_T, calls and reply tokens per kind, prompt tokens,
+truncated calls, beliefs, final statuses, issues), `validation_rows.jsonl` (one row per val chain and validation, the
+same text fields), `validation_samples.jsonl` (the replies of the first 8 val episodes' chains at every validation),
+`adapters/step_{n}/` (one per validation), `checkpoint/`, `status.json`, `final/`, `config.json`; `logs/rank{r}.log` of the
 ranks after the first.
 
-**Progress lines** (rank 0 in the job's log, the other ranks in theirs): a bar over the rank's chains of each rollout,
-refill and validation (off a terminal a line per quarter); per iteration one line: iteration and share, this job's
-elapsed time and ETA, reward, gate rate, parsed final scores, groups with spread, trained samples, PPO KL, clip
-fraction, entropy, gradient norm, mean reply tokens, truncated share, chain errors, seconds of rollout / update /
-sync; a line per refill round; per validation AUROC, Brier, reward and gate against the best so far; per checkpoint
-its time.
+**Progress lines** (rank 0 in the job's log, the other ranks in theirs): a bar over the rank's chains of each rollout
+and validation (off a terminal a line per quarter); per iteration one line: iteration and share, this job's
+elapsed time and ETA, reward, gate rate, parsed final scores, groups with spread, the words' distribution (mean
+probability against the share of correct answers, entropy, share on the two end words, probability of the 7 words
+together), the label loss, trained calls, PPO KL, clip fraction, entropy, gradient norm (and those of its policy and
+label parts), mean reply tokens, truncated share, chains stopped at a failed gate, chain errors, seconds of rollout / score / update / sync; per validation the mean per-dataset AUROC, each
+dataset's and the pooled AUROC, Brier, reward and gate against the best so far; per checkpoint its time.
 
 ## Evaluating a trained model
 

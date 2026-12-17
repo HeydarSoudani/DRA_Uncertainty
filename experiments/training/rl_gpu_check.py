@@ -4,13 +4,17 @@
 Uses real episodes (the val split of --dataset with the teacher's gold
 beliefs, no filter files needed) and writes only under --out.
 
-  --check engine   one GPU: the async vLLM engine (rollout throughput at
-                   the chain counts of --episodes), the trainer (a PPO update
-                   on the last rollouts at each --budgets token budget, then
-                   one with vLLM's log-probs: tokens/s, peak memory), the IPC
-                   weight sync (time, and that vLLM serves the LoRA's weights
-                   afterwards), the kernels in use; asserts: a reply ends with
-                   the end-of-turn token, the first PPO ratio is 1, the
+  --check engine   one GPU, in this order (the short tests first): the async
+                   vLLM engine on the first chain count of --episodes; the
+                   trainer (the words' distributions of those rollouts' final
+                   scores, then an update on them at each --budgets token
+                   budget, then one with vLLM's log-probs: tokens/s, peak
+                   memory); the IPC weight sync (time, and that vLLM serves
+                   the LoRA's weights afterwards); then the rollout throughput
+                   at the other chain counts of --episodes, the trainer
+                   loaded next to the engine as in training; the kernels in
+                   use; asserts: a reply ends with the end-of-turn token, the
+                   words hold the mass, the first PPO ratio is 1, the
                    vLLM / trainer log-prob gap, the sync
   --check loop     every GPU of the job: stage rl's rank_main for --iterations
                    iterations (then once more to test the resume), on those
@@ -132,43 +136,39 @@ class GpuMonitor:
 
 
 def _all_samples(groups, fallback_rng):
-    """The trained samples of *groups* and each chain's sample indices; without
-    reward spread every call gets a random advantage, to time the update anyway."""
-    from belief_model_training.rl.trainer import Sample
-
+    """The trained calls of the scored *groups* and each chain's unit; when no
+    group has reward spread every call gets a random advantage, to time the
+    update anyway."""
     samples, units = [], []
     for g in groups:
-        s, u = g.samples()
-        units += [[i + len(samples) for i in unit] for unit in u]
+        s, u = g.samples(True)  # every call (no rl.text_calls_per_chain pick)
+        for unit in u:
+            unit.samples = [i + len(samples) for i in unit.samples]
+        units += u
         samples += s
-    if samples:
-        return samples, units, True
-    for g in groups:
-        for ch in g.chains:
-            unit = []
-            for c in ch.calls:
-                if c.response_ids:
-                    unit.append(len(samples))
-                    samples.append(Sample(c.prompt_ids, c.response_ids, c.logprobs, fallback_rng.choice([-1.0, 1.0])))
-            units.append(unit)
-    return samples, units, False
+    real = any(s.advantage != 0.0 for s in samples)
+    if not real:
+        for s in samples:
+            s.advantage = fallback_rng.choice([-0.1, 0.1])
+    return samples, units, real
 
 
 def check_engine(args, cfg) -> None:
     import torch
 
     from belief_model_training.rl import dist
-    from belief_model_training.rl.loop import rollout_groups
+    from belief_model_training.rl.loop import rollout_groups, rollout_stats, rollout_sums, score_groups
     from belief_model_training.rl.rollout import AsyncRolloutEngine
     from belief_model_training.rl.trainer import BeliefPPOTrainer, Sample
     from belief_model_training.shared.runs import DocumentStore
-    from belief_model_training.shared.student import end_of_turn_id, load_processor
+    from belief_model_training.shared.student import end_of_turn_id, load_processor, text_tokenizer
 
     out_dir = Path(args.out)
     rc = cfg.rl
     report = {"kernels": kernels(), "model": args.model, "settings": {
         "vllm_gpu_memory_utilization": rc.vllm_gpu_memory_utilization, "vllm_max_num_seqs": rc.vllm_max_num_seqs,
-        "group_size": rc.group_size, "scorer_samples": rc.scorer_samples, "temperature": rc.temperature,
+        "group_size": rc.group_size, "train_belief_text": rc.train_belief_text, "temperature": rc.temperature,
+        "max_reply_tokens": rc.max_reply_tokens, "stop_failed_chains": rc.stop_failed_chains,
         "gradient_checkpointing": rc.gradient_checkpointing, "lora_r": rc.lora_r,
         "ppo_mini_batch_chains": rc.ppo_mini_batch_chains, "max_seq_len": cfg.shared.max_seq_len}}
     print(json.dumps(report["kernels"]), flush=True)
@@ -188,6 +188,8 @@ def check_engine(args, cfg) -> None:
         report["engine_start_s"] = round(time.time() - t, 1)
     report["memory_after_engine_gb"] = used_gb()
     store = DocumentStore()
+    processor = load_processor(args.model)
+    tokenizer = text_tokenizer(processor)
     eps = episodes(cfg, args.dataset, max(args.episodes))
     print(f"[check] engine ready in {report['engine_start_s']}s, {report['memory_after_engine_gb']} GB used; "
           f"{len(eps)} episodes", flush=True)
@@ -195,17 +197,17 @@ def check_engine(args, cfg) -> None:
     # T1: rollout throughput (group_size chains per episode; the prefix cache emptied before each,
     # as after a weight sync, so a rollout does not reuse the prompts of the one before).
     rollouts = {}
-    groups = None
-    for n_ep in args.episodes:
+    report["rollout"] = rollouts
+
+    def timed_rollout(n_ep: int):
         batch = eps[:n_ep]
         n_chains = len(batch) * rc.group_size
         engine._run(engine.llm.reset_prefix_cache())
         with monitor.phase(f"rollout_{n_chains}_chains"):
             t = time.time()
-            groups = rollout_groups(batch, engine, store, cfg)
+            groups = rollout_groups(batch, engine, store, cfg, tokenizer)
             dt = time.time() - t
         calls = [c for g in groups for ch in g.chains for c in ch.calls]
-        calls += [c for g in groups for rs in g.score_replies for c in rs[1:]]  # the extra final scores
         gen = sum(len(c.response_ids) for c in calls)
         prompt = sum(len(c.prompt_ids) for c in calls)
         chains = [ch for g in groups for ch in g.chains]
@@ -214,16 +216,17 @@ def check_engine(args, cfg) -> None:
             "prompt_tokens_per_s": round(prompt / dt), "mean_prompt": round(prompt / max(len(calls), 1)),
             "mean_reply": round(gen / max(len(calls), 1)),
             "truncated": sum(c.finish_reason == "length" for c in calls),
-            "chain_errors": sum(ch.error is not None for ch in chains),
+            "chains_stopped": sum(bool(ch.error) and ch.error.startswith("stopped") for ch in chains),
+            "chain_errors": sum(ch.error is not None and not ch.error.startswith("stopped") for ch in chains),
             "gate_rate": round(sum(float(x) for g in groups for x in g.gates) / max(len(chains), 1), 3),
-            "mean_reward": round(sum(r for g in groups for r in g.rewards) / max(len(chains), 1), 4),
-            "groups_with_spread": f"{sum(g.has_spread for g in groups)}/{len(groups)}"}
+            "final_scores_with_rows": f"{sum(lab is not None for g in groups for lab in g.labels)}/{len(chains)}"}
         print(f"[check] rollout {n_chains} chains: {json.dumps(rollouts[n_chains])}", flush=True)
-    report["rollout"] = rollouts
+        return groups
+
+    groups = timed_rollout(args.episodes[0])
     report["memory_after_rollouts_gb"] = used_gb()
 
     # A1: a reply that ended by itself ends with the end-of-turn token (the stop decision is trained, as in SFT).
-    processor = load_processor(args.model)
     eot = end_of_turn_id(processor)
     stopped = [c for g in groups for ch in g.chains for c in ch.calls if c.finish_reason == "stop" and c.response_ids]
     with_eot = sum(c.response_ids[-1] == eot for c in stopped)
@@ -234,17 +237,37 @@ def check_engine(args, cfg) -> None:
     # T3: the trainer next to the engine; PPO updates on the last rollouts.
     with monitor.phase("trainer_load"):
         trainer = BeliefPPOTrainer(args.model, cfg, dist.Ranks(), torch.device("cuda"), seed=0)
-        trainer.set_pad_id(processor)
+        trainer.set_tokenizer(processor)
     report["memory_after_trainer_gb"] = used_gb()
+
+    # The words' distributions of the last rollouts' final scores (7 rows each, no gradient), then the rewards.
+    labels = [lab for g in groups for lab in g.labels if lab is not None]
+    torch.cuda.reset_peak_memory_stats()
+    with monitor.phase("score_words"):
+        t = time.time()
+        score_groups(groups, trainer)
+        dt = time.time() - t
+    stats = rollout_stats([rollout_sums(groups)])
+    report["score_words"] = {
+        "final_scores": len(labels), "seconds": round(dt, 1),
+        "tokens_per_s": round(sum(len(lab) * len(lab.endings) for lab in labels) / max(dt, 1e-6)),
+        "peak_trainer_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1),
+        **{k: stats[k] for k in ("reward", "groups_with_spread", "groups", "label_mean_p", "y_rate", "label_entropy",
+                                 "label_ends", "label_mass", "label_top")}}
+    print(f"[check] words' distributions: {json.dumps(report['score_words'])}", flush=True)
+    # The 7 words should hold nearly all the probability after "wep": " (a low mass: the rows miss what the student writes).
+    asserts["words_hold_the_mass"] = {"ok": bool(labels) and stats["label_mass"] > 0.9, "mean_mass": stats["label_mass"]}
+    print(f"[check] A0 words' mass: {json.dumps(asserts['words_hold_the_mass'])}", flush=True)
     samples, units, real = _all_samples(groups, random.Random(0))
     tokens = sum(len(s) for s in samples)
+    label_tokens = sum(len(u.label) * len(u.label.endings) for u in units if u.label is not None)
     report["update_samples"] = {"samples": len(samples), "chains": len(units), "tokens": tokens,
-                                "real_advantages": real}
+                                "label_rows_tokens": label_tokens, "real_advantages": real}
     print(f"[check] update samples: {json.dumps(report['update_samples'])}", flush=True)
 
     # A2: before any step, the training forward gives the old log-probs (the first PPO ratio is 1).
     probe = trainer._groups(samples, list(range(len(samples))))[-1][:4]  # the shortest rows
-    old, _ = trainer._no_grad_log_probs(samples, probe, adapter=True, entropy=False)
+    old, _ = trainer._no_grad_log_probs(samples, probe)
     trainer.model.train()
     new, _ = trainer._forward([samples[i] for i in probe], grad=True)
     diff = max(float((new[k].detach() - old[i]).abs().max()) for k, i in enumerate(probe))
@@ -266,7 +289,8 @@ def check_engine(args, cfg) -> None:
                 stats = trainer.update(samples, units, iteration=len(updates) + 1)
                 dt = time.time() - t
             passes = 1 if rollout_lps else 2  # the old log-probs' pass and the training pass
-            row.update(seconds=round(dt, 1), tokens_per_s=round(tokens * passes / dt),
+            # the words' rows: a pass without gradient and the training pass
+            row.update(seconds=round(dt, 1), tokens_per_s=round((tokens * passes + label_tokens * 2) / dt),
                        peak_trainer_gb=round(torch.cuda.max_memory_allocated() / 1e9, 1), gpu_used_gb=used_gb(), **stats)
         except torch.OutOfMemoryError:
             trainer.optimizer.zero_grad(set_to_none=True)
@@ -289,13 +313,14 @@ def check_engine(args, cfg) -> None:
         report["sync_seconds"] = round(time.time() - t, 1)
     probe = [c for g in groups for ch in g.chains for c in ch.calls if c.response_ids][:8]
     gens = engine.generate_many([(c.messages, 256) for c in probe], temperature=1.0)
-    fresh = [Sample(g[0].prompt_ids, g[0].response_ids, g[0].logprobs, 0.0) for g in gens if g[0].response_ids]
+    fresh = [Sample(g.prompt_ids, g.response_ids, g.logprobs, 0.0) for g in gens if g.response_ids]
     # vLLM sampled at temperature 1: the trainer's log-probs at 1 too.
     temperature, rc.temperature = rc.temperature, 1.0
-    lps, _ = trainer._no_grad_log_probs(fresh, list(range(len(fresh))), adapter=True, entropy=False)
+    lps, _ = trainer._no_grad_log_probs(fresh, list(range(len(fresh))))
     gap_lora = sum(float((torch.tensor(s.rollout_log_probs, device="cuda") - lps[i]).abs().mean())
                    for i, s in enumerate(fresh)) / max(len(fresh), 1)
-    lps0, _ = trainer._no_grad_log_probs(fresh, list(range(len(fresh))), adapter=False, entropy=False)
+    with trainer.model.disable_adapter():  # the start model
+        lps0, _ = trainer._no_grad_log_probs(fresh, list(range(len(fresh))))
     gap_base = sum(float((torch.tensor(s.rollout_log_probs, device="cuda") - lps0[i]).abs().mean())
                    for i, s in enumerate(fresh)) / max(len(fresh), 1)
     rc.temperature = temperature
@@ -303,6 +328,10 @@ def check_engine(args, cfg) -> None:
                        "ok": gap_lora < gap_base or gap_base < 1e-3}
     print(f"[check] sync: {report['sync_seconds']}s; {json.dumps(asserts['sync'])} (the gap to the trained "
           "weights should be the smaller one)", flush=True)
+
+    # T1, the other chain counts: the trainer stays loaded next to the engine, as in training.
+    for n_ep in args.episodes[1:]:
+        timed_rollout(n_ep)
     report["peak_gpu_gb_total"] = used_gb()
     report["asserts"] = asserts
     report["gpu_by_phase"] = monitor.close()
@@ -359,9 +388,10 @@ def _loop_summary(out: Path) -> None:
     numbers) and the log-prob gap over them (the sampler must follow the trainer)."""
     path = out / "run" / "metrics.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
-    keys = ("iteration", "chains", "generated_tokens_per_s", "rollout_seconds", "update_seconds", "sync_seconds",
-            "seconds", "gate_rate", "score_parse_rate", "groups_with_spread", "groups", "n_samples", "ppo_kl",
-            "pg_clipfrac", "grad_norm", "rollout_logprob_gap")
+    keys = ("iteration", "chains", "chains_stopped", "generated_tokens_per_s", "rollout_seconds", "update_seconds", "sync_seconds",
+            "score_seconds", "seconds", "reward", "gate_rate", "score_parse_rate", "groups_with_spread", "groups",
+            "label_mean_p", "y_rate", "label_entropy", "label_ends", "label_mass", "label_loss", "n_labels",
+            "n_samples", "ppo_kl", "pg_clipfrac", "grad_norm", "pg_grad_norm", "label_grad_norm", "rollout_logprob_gap")
     for r in rows:
         print(f"[check] {json.dumps({k: r.get(k) for k in keys})}", flush=True)
     gaps = [r["rollout_logprob_gap"] for r in rows if r.get("rollout_logprob_gap") is not None]
@@ -369,6 +399,24 @@ def _loop_summary(out: Path) -> None:
         ok = max(gaps) <= 2 * gaps[0] + 0.01
         print(f"[check] log-prob gap per iteration {[round(g, 4) for g in gaps]}: "
               f"{'flat' if ok else 'GROWING (the engine does not follow the trainer)'}", flush=True)
+    _train_log_summary(out / "run", [r["iteration"] for r in rows])
+
+
+def _train_log_summary(run: Path, iterations) -> None:
+    """The run's per-chain logs (``shared.train_log``): rows per iteration of
+    each file, and that the resume wrote no iteration twice."""
+    from belief_model_training.shared.train_log import RL_FILES, log_path
+
+    unique = len(iterations) == len(set(iterations))
+    print(f"[check] metrics.jsonl iterations {iterations}: {'each once' if unique else 'DUPLICATED'}", flush=True)
+    for name in RL_FILES:
+        path = log_path(run, name)
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+        per_iteration = {}
+        for r in rows:
+            per_iteration[r["iteration"]] = per_iteration.get(r["iteration"], 0) + 1
+        print(f"[check] {path}: {len(rows)} rows, per iteration {per_iteration}"
+              + ("" if rows else " (MISSING)"), flush=True)
 
 
 def check_loop(args) -> None:

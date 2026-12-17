@@ -382,4 +382,6 @@ if __name__ == "__main__":
 #   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset browsecomp_plus --quiet --limit 200 
 #   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset trqa_test --subset wiki2 --quiet --limit 70
 
+#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --uq-model qwen3.5_4b_sft_lr0.0001_s0_ep2_q5 --dataset browsecomp_plus --quiet --limit 200   # an SFT-trained belief model: --uq-model qwen3.5_4b_sft_{run} (local vLLM, needs a GPU)
+
 #   python experiments/inference/dra_inference.py --stage eval --dataset browsecomp_plus --quiet

@@ -129,6 +129,11 @@ def loss_sums(model, batch: Dict[str, object]) -> torch.Tensor:
     return torch.zeros(batch["input_ids"].shape[0], device=loss.device).index_add_(0, rows, loss)
 
 
+def sample_loss_sums(model, batch: Dict[str, object], packing: bool) -> torch.Tensor:
+    """The reply loss summed per sample of a micro-batch from :func:`collate`, in its order."""
+    return packed_sample_losses(model, batch) if packing else loss_sums(model, batch)
+
+
 def reply_tokens(sample: Dict[str, List[int]]) -> int:
     return sum(t != IGNORE for t in sample["labels"])
 

@@ -13,7 +13,8 @@
 #   --init-model (rl.init_model), --beliefs (rl.beliefs),
 #   --lr (sft.learning_rate), --seed (sft.seed), --epochs (sft.num_epochs), --fraction (sft.query_fraction)
 #
-# Hyperparameters follow Agent-BRACE (arXiv 2605.11436).  Every training run
+# The SFT hyperparameters and stage rl's PPO clip follow Agent-BRACE (arXiv 2605.11436); stage rl's reward,
+# advantage and label loss are ours.  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: utils.paths.TRAINING_OUTPUT_ROOT, in the project
 # space, DRA_TRAINING_OUTPUT_ROOT; run_outputs/belief_training links to it):
 # stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
@@ -152,7 +153,7 @@ uq_stage:
 #      not balanced.  No teacher rule selects an RL episode (the rl split is not replayed).
 #   Random picks use shared.seed.  stats.json counts each rule per split, in total and per dataset.
 filter:
-  rl_max_chain_steps: null            # rl split: leave out episodes with more search iterations (with a document); set from stage generate stats
+  rl_max_chain_steps: 50              # rl split: leave out episodes with more search iterations (with a document); null = none.  A rollout lasts as long as its longest chain; 50 is about the p90 of infoseek_hard and webshaper (stage generate stats, sft / val splits: p90 27-53, max 58-82)
   workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs (rl / val)
 
 # ── Stage sft: one SFT run per call (LoRA, merged into {student}/sft/runs/{run}/final) ─
@@ -194,7 +195,8 @@ sft:
   max_tokens_per_micro_batch: 16384   # tokens per forward pass (training); null = shared.max_seq_len
   gradient_checkpointing: 0.5         # share of the decoder layers recomputed in the backward pass (0-1; true = 1)
 
-# ── Stage rl: RL (reward = gate x Brier of the final score; no transition reward) ─
+# ── Stage rl: outcome training (Brier loss on the final score's word; policy gradient on the
+#    sampled text, reward = gate x (1 - expected Brier); no transition reward) ─
 # On every GPU of the job (GPUS 1-4, the same settings and results whatever the number): one process
 # per GPU with its own vLLM engine (continuous batching, the chains with the most steps left first)
 # and its own copy of the LoRA; an iteration's episodes are dealt to the GPUs by length, each
@@ -205,30 +207,29 @@ rl:
   beliefs: gold                       # gold (run rl) | own (the student's init call, run rl_own_init)
   init_model: null                    # --init-model: null or the student's name = the base student; or a finished sft run of it (e.g. lr0.0001_s0_ep5 or {student}_sft_lr0.0001_s0_ep5); it names the run
   num_iterations: 200
-  episodes_per_batch: 8               # episodes per iteration, over all GPUs
-  group_size: 8                       # chains per episode (GRPO group, same fixed trajectory)
-  scorer_samples: 4                   # final-score replies per chain; the chain's reward is their mean
-  temperature: 0.7                    # Agent-BRACE rollout temperature (validation: greedy)
-  refill_rounds: 2                    # rollouts to replace groups without reward spread
+  episodes_per_batch: 16              # episodes per iteration, over all GPUs
+  group_size: 4                       # chains per episode (the group, same fixed trajectory: advantage = reward - the group's mean, no std division)
+  temperature: 0.7                    # rollout temperature (Agent-BRACE, RLCR; validation: greedy)
+  max_reply_tokens: 4096              # most tokens of a sampled reply (rollout and validation); null = the call's own budget (update: 12288).  Above the teacher's longest clean reply (update: mean 434, p99 1474, max 3046 tokens): cuts runaway replies only
+  stop_failed_chains: true            # a training chain stops at its first failed gate (reward 0 already) and asks no parse retry; false: every chain runs to its final score
+  train_belief_text: true             # policy gradient on the init / update calls and the final score's reason; false: only the final score's word is trained (about a tenth of the update's compute: the run to start with)
+  text_calls_per_chain: null          # init / update calls per chain the policy gradient is taken on (a random pick, advantage scaled by calls / picked); null = all
+  label_loss_coef: 1.0                # weight of the label loss's gradient next to the policy gradient's (their norms: pg_grad_norm, label_grad_norm in metrics.jsonl)
   lora_r: 64                          # a fresh LoRA on the start model (targets: sft.lora_target_modules), no dropout
   lora_alpha: 128
-  learning_rate: 1.0e-4               # a LoRA's rate, ~10x a full fine-tune's (Agent-BRACE, full: 1e-5)
+  learning_rate: 1.0e-5               # LoRA RL and label-token tuning in the literature: 1e-6 to 3e-5 (Agent-BRACE's belief RL: 1e-5)
   ppo_epochs: 1
   ppo_mini_batch_chains: 16           # chains per optimizer step, over all GPUs (64 chains: 4 steps per iteration)
   clip_ratio_low: 0.2                 # PPO clip 0.2
   clip_ratio_high: 0.2
   clip_ratio_c: 3.0                   # dual-clip
-  loss_agg_mode: token-mean           # over a mini-batch's reply tokens on every GPU
   grad_clip: 1.0
-  use_kl_loss: false                  # KL to the start model (the LoRA switched off)
-  kl_loss_coef: 0.001
-  kl_loss_type: low_var_kl
-  use_rollout_log_probs: false        # log pi_old: false = recomputed by the trainer (veRL); true = vLLM's
+  use_rollout_log_probs: false        # log pi_old: false = recomputed by the trainer (veRL); true = vLLM's (one forward pass less; once rollout_logprob_gap is small on a GPU)
   max_tokens_per_micro_batch: 16384   # tokens per forward pass (padded rows x the longest); null = shared.max_seq_len
   gradient_checkpointing: true
-  val_every: 10                       # validation (greedy chains on the val episodes; selects the merged LoRA by s_T AUROC)
+  val_every: 10                       # validation (greedy chains on the val episodes; selects the merged LoRA by the mean per-dataset AUROC of s_T)
   val_max_episodes: 120               # a seeded pick of the val episodes; null = all
   vllm_gpu_memory_utilization: 0.45   # each GPU's vLLM share (the trainer uses the rest; no sleep)
   vllm_max_num_seqs: 256
   vllm_enable_prefix_caching: true
-  save_every: 10                      # checkpoint/ (resume) and adapters/step_{n}/
+  save_every: 1                       # checkpoint/ (resume); adapters/step_{n}/ at every validation

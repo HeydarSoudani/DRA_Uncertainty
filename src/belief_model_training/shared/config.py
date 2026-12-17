@@ -9,9 +9,10 @@ or key is an error.  The command line's flags overwrite
 their keys (``load_config`` overrides: --belief-teacher, --belief-student,
 --init-model, --beliefs, --lr, --seed, --epochs).
 
-Hyperparameters follow Agent-BRACE (arXiv 2605.11436): SFT LoRA r 64 /
-alpha 128, batch 32, 5 epochs (lr: 1e-4, the usual LoRA rate; Agent-BRACE, full: 2e-5); RL PPO clip 0.2, dual-clip 3.0,
-no critic, group-normalized advantage, temperature 0.7 (RL lr: a LoRA's, see ``RLConfig``).
+SFT hyperparameters follow Agent-BRACE (arXiv 2605.11436): LoRA r 64 /
+alpha 128, batch 32, 5 epochs (lr: 1e-4, the usual LoRA rate; Agent-BRACE, full: 2e-5).  Stage rl keeps its PPO clip
+0.2, dual-clip 3.0, no critic and temperature 0.7; the reward, the advantage (no std normalization) and the label
+loss are ours (``RLConfig``, ``rl.loop``).
 """
 
 import dataclasses
@@ -42,8 +43,6 @@ RL_BELIEFS = (GOLD_INIT, OWN_INIT)
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
-#: How a PPO mini-batch's token losses are aggregated (veRL's ``loss_agg_mode``).
-LOSS_AGG_MODES = ("token-mean", "seq-mean-token-sum", "seq-mean-token-mean")
 assert set(RL_RUNS.values()) == set(TRAINED_RUN_NAMES)
 
 
@@ -167,8 +166,10 @@ class SFTConfig:
 
 @dataclass
 class RLConfig:
-    """Stage rl: GRPO over belief chains, reward = Brier of the final score;
-    a LoRA on the start model, on every GPU of the job (``rl.loop``)."""
+    """Stage rl: outcome training on belief chains, a LoRA on the start
+    model, on every GPU of the job (``rl.loop``): the expected Brier score
+    of the final score's word (a supervised loss) and a group policy
+    gradient on the sampled text, reward = 1 - that Brier score."""
     # Starting beliefs: gold (run ``rl``) or own (the student's init call,
     # run ``rl_own_init``) (--beliefs).
     beliefs: str = GOLD_INIT
@@ -176,41 +177,53 @@ class RLConfig:
     # or a finished SFT run of the student (e.g. lr0.0001_s0_ep5).  It names the run.
     init_model: Optional[str] = None
     num_iterations: int = 200
-    # Episodes per iteration (over all GPUs), chains per episode (the GRPO
-    # group), and final-score replies per chain (each scored; their mean is the chain's reward).
-    episodes_per_batch: int = 8
-    group_size: int = 8
-    scorer_samples: int = 4
+    # Episodes per iteration (over all GPUs) and chains per episode (the group:
+    # the baseline of a chain's reward is its group's mean).  The chains of a
+    # group share one outcome y, so more episodes, not more chains, average
+    # the outcome noise out.
+    episodes_per_batch: int = 16
+    group_size: int = 4
     temperature: float = 0.7
-    # Rollouts per iteration to replace groups whose chains all have the same reward.
-    refill_rounds: int = 2
+    # The most tokens of a sampled reply (rollout and validation); null = the call's own budget
+    # (the update call's: 12288).  Above every reply of the teacher (its longest clean update
+    # reply: 3046 tokens), so it cuts runaway replies only, which fail the gate anyway.
+    max_reply_tokens: Optional[int] = 4096
+    # A training chain stops at its first failed gate (its reward is 0 already) and asks no
+    # parse retry (never trained): its calls up to there are trained, it has no final score.
+    # false: every chain runs to its final score.  Validation chains always run as at inference.
+    stop_failed_chains: bool = True
+    # The sampled text (the init and update calls, the final-score reply up to
+    # its word) is trained by the policy gradient; false: only the final
+    # score's word is trained (the label loss), on the chains the student samples.
+    train_belief_text: bool = True
+    # The init / update calls of a chain the policy gradient is taken on: a random pick of this
+    # many per chain per iteration, their advantage scaled by calls / picked (the same expected
+    # gradient, less compute); null = every call.
+    text_calls_per_chain: Optional[int] = None
+    # The weight of the label loss's gradient next to the policy gradient's.
+    label_loss_coef: float = 1.0
     # A fresh LoRA on the start model (its target modules: sft.lora_target_modules), no dropout
-    # (the PPO ratio compares the same network); the usual LoRA rate, about 10x a full fine-tune's
-    # (Agent-BRACE, full: 1e-5).
+    # (the PPO ratio compares the same network).  The rate of LoRA RL and of label-token tuning
+    # in the literature: 1e-6 to 3e-5 (Agent-BRACE's belief RL: 1e-5).
     lora_r: int = 64
     lora_alpha: int = 128
-    learning_rate: float = 1e-4
+    learning_rate: float = 1e-5
     ppo_epochs: int = 1
     # Chains per optimizer step, over all GPUs (all the calls of a chain in one mini-batch).
     ppo_mini_batch_chains: int = 16
     clip_ratio_low: float = 0.2
     clip_ratio_high: float = 0.2
     clip_ratio_c: float = 3.0
-    # token-mean | seq-mean-token-sum | seq-mean-token-mean, over a mini-batch of every GPU.
-    loss_agg_mode: str = "token-mean"
     grad_clip: float = 1.0
-    # KL to the start model (the LoRA switched off: no second model).
-    use_kl_loss: bool = False
-    kl_loss_coef: float = 0.001
-    kl_loss_type: str = "low_var_kl"
     # log pi_old: false = recomputed by the trainer before the update (veRL's default); true =
-    # vLLM's sampling log-probs (one forward pass less; the gap is logged as rollout_logprob_gap).
+    # vLLM's sampling log-probs (one forward pass less; set it once the gap, logged as
+    # rollout_logprob_gap with false, is small on a GPU).
     use_rollout_log_probs: bool = False
     # Tokens of one forward pass (rows x the longest, padded); null = shared.max_seq_len.
     max_tokens_per_micro_batch: Optional[int] = 16384
     gradient_checkpointing: float = 1.0                # the share of the decoder layers (as sft's)
     # Validation (greedy chains on the val episodes; selects the merged model
-    # by s_T AUROC) before training and every val_every iterations, on at most
+    # by the mean per-dataset AUROC of s_T) before training and every val_every iterations, on at most
     # val_max_episodes episodes (a seeded pick; null = all).
     val_every: int = 10
     val_max_episodes: Optional[int] = 120
@@ -218,9 +231,9 @@ class RLConfig:
     vllm_gpu_memory_utilization: float = 0.45
     vllm_max_num_seqs: int = 256
     vllm_enable_prefix_caching: bool = True
-    # Resume checkpoint (adapter, optimizer, sampler, best validation) and a
-    # copy of the adapter (adapters/step_{n}) every save_every iterations.
-    save_every: int = 10
+    # Resume checkpoint (adapter, optimizer, sampler, best validation) every save_every
+    # iterations; a copy of the adapter (adapters/step_{n}) at every validation.
+    save_every: int = 1
 
 
 SECTIONS = {
@@ -347,11 +360,12 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
                                                 f"{'sft' if section is sc else 'rl'}.gradient_checkpointing")
     if cfg.filter.workers < 1:
         raise ValueError("filter.workers must be >= 1")
-    if cfg.rl.group_size < 2 or cfg.rl.scorer_samples < 1:
-        raise ValueError("rl.group_size must be >= 2 and rl.scorer_samples >= 1")
     rc = cfg.rl
-    if rc.loss_agg_mode not in LOSS_AGG_MODES:
-        raise ValueError(f"rl.loss_agg_mode: expected one of {list(LOSS_AGG_MODES)}, got {rc.loss_agg_mode!r}")
+    if not isinstance(rc.train_belief_text, bool):
+        raise ValueError(f"rl.train_belief_text: true or false, got {rc.train_belief_text!r}")
+    if rc.group_size < (2 if rc.train_belief_text else 1):
+        raise ValueError("rl.group_size must be >= 2 (the group's mean is the baseline of a chain's reward; "
+                         ">= 1 with rl.train_belief_text false)")
     if min(rc.num_iterations, rc.episodes_per_batch, rc.ppo_epochs, rc.ppo_mini_batch_chains, rc.lora_r,
            rc.val_every, rc.save_every) < 1:
         raise ValueError("rl.num_iterations, episodes_per_batch, ppo_epochs, ppo_mini_batch_chains, lora_r, "

@@ -43,7 +43,8 @@
               dataset, train and val alike, named ..._q{percent}; merged into
               {BELIEF_TRAINING_ROOT}/{student}/sft/runs/{run}/final and served as
               {student}_sft_{run}
-    rl        GRPO over belief chains of the filtered episodes (a LoRA on
+    rl        outcome training on belief chains of the filtered episodes: a Brier loss on
+              the final score's word and a group policy gradient on the sampled text (a LoRA on
               --init-model: the base --belief-student (the default) or a finished sft run of
               it; one rank per GPU of the job, each its own vLLM engine; resumes from its
               checkpoint); --beliefs gold (run rl) or own (run rl_own_init); the run is
@@ -307,7 +308,7 @@ if __name__ == "__main__":
 # python experiments/training/train_belief_model.py --stage filter --dataset infoseek_hard,frames,webshaper,openresearcher --subset sft,val --agent-model oss_20b
 
 # python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 1
-# python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 2 --fraction 0.25
+# python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 2 --fraction 0.2
 
 # python experiments/training/train_belief_model.py --stage rl
 # python experiments/training/train_belief_model.py --stage rl --init-model lr0.0001_s0_ep5

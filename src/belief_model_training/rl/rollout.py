@@ -9,7 +9,17 @@ soon as its last reply is back, never waiting for the other chains
 (``run_chains``: one thread per chain, each the inference belief model with
 a ``SampledClient``).  The engine schedules by priority: a call of the
 chain with the most search steps left goes first, so the longest chains,
-which bound the rollout's time, do not queue behind short ones.
+which bound the rollout's time, do not queue behind short ones (it matters
+only with more chains than ``max_num_seqs`` or a full KV cache).  Only a
+call's final output is asked for (no output per token), and its log-probs
+are those of the sampling distribution (``processed_logprobs``: after the
+temperature, as the trainer computes them).
+
+A reply is cut at ``rl.max_reply_tokens``.  A training chain
+(``run_chains`` with *stop_failed*) stops at its first failed gate (a reply
+that does not parse, is cut off or has a gate issue: its reward is 0 already)
+and asks no parse retry (never trained); a validation chain runs as at
+inference.
 
 The prompts are token ids made here with the student's chat template (the
 same as the trainer's and SFT's tokenization), text only: the vision
@@ -30,7 +40,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 import torch
 
-from ..shared.chain import SCORE, CallRecord, ChainClient, ChainResult, run_chain
+from ..shared.chain import CallRecord, ChainClient, ChainResult, run_chain
+from ..shared.reward import TRUNCATED, step_passes
 from ..shared.runs import DocumentStore, Episode
 from ..shared.student import chat_prompt, text_tokenizer
 
@@ -38,6 +49,8 @@ from ..shared.student import chat_prompt, text_tokenizer
 SYNC_BUFFER_BYTES = 1 << 30
 #: The finish reason of a prompt that leaves no room to generate (no reply).
 PROMPT_TOO_LONG = "prompt_too_long"
+#: The finish reason of a parse retry a training chain does not ask (no reply).
+NO_RETRY = "no_retry"
 
 Messages = List[Dict[str, str]]
 
@@ -137,6 +150,7 @@ class AsyncRolloutEngine:
                 max_model_len=max_model_len, max_num_seqs=max_num_seqs, language_model_only=True,
                 enable_prefix_caching=enable_prefix_caching, scheduling_policy="priority",
                 weight_transfer_config={"backend": "ipc"}, disable_log_stats=True,
+                logprobs_mode="processed_logprobs",
             )
             return AsyncLLM.from_engine_args(args)
 
@@ -148,48 +162,47 @@ class AsyncRolloutEngine:
     def prompt_ids(self, messages: Messages) -> List[int]:
         return self._text_tokenizer(chat_prompt(self.tokenizer, messages), add_special_tokens=False)["input_ids"]
 
-    async def _generate(self, ids: List[int], *, temperature: float, max_tokens: int, n: int,
-                        priority: int) -> List[Generation]:
+    async def _generate(self, ids: List[int], *, temperature: float, max_tokens: int, priority: int) -> Generation:
         from vllm import SamplingParams
+        from vllm.sampling_params import RequestOutputKind
 
-        params = SamplingParams(n=n, temperature=temperature, top_p=1.0, logprobs=0,
-                                max_tokens=min(max_tokens, self.max_model_len - len(ids)))
+        params = SamplingParams(temperature=temperature, top_p=1.0, logprobs=0,
+                                max_tokens=min(max_tokens, self.max_model_len - len(ids)),
+                                output_kind=RequestOutputKind.FINAL_ONLY)
         final = None
         async for out in self.llm.generate({"prompt_token_ids": ids}, params, request_id=f"r{next(self._ids)}",
                                            priority=priority):
             final = out
-        gens = []
-        for seq in sorted(final.outputs, key=lambda s: s.index):
-            tokens = [int(t) for t in seq.token_ids]
-            lps = [float(step[tok].logprob) for step, tok in zip(seq.logprobs or [], tokens)]
-            if len(lps) != len(tokens):
-                raise RuntimeError("vLLM returned no log-prob for some sampled tokens")
-            gens.append(Generation(ids, tokens, lps, seq.text, seq.finish_reason))
-        return gens
+        seq = final.outputs[0]
+        tokens = [int(t) for t in seq.token_ids]
+        lps = [float(step[tok].logprob) for step, tok in zip(seq.logprobs or [], tokens)]
+        if len(lps) != len(tokens):
+            raise RuntimeError("vLLM returned no log-prob for some sampled tokens")
+        return Generation(ids, tokens, lps, seq.text, seq.finish_reason)
 
-    def generate_many(self, requests: Sequence[Tuple[Messages, int]], *, temperature: float, n: int = 1,
-                      priority: int = 0) -> List[List[Generation]]:
-        """*n* sampled replies to each ``(messages, max_tokens)`` of
+    def generate_many(self, requests: Sequence[Tuple[Messages, int]], *, temperature: float,
+                      priority: int = 0) -> List[Generation]:
+        """One sampled reply to each ``(messages, max_tokens)`` of
         *requests*, all submitted at once.  A prompt that leaves no room to
-        generate in ``max_model_len`` gets *n* empty replies (finish reason
+        generate in ``max_model_len`` gets an empty reply (finish reason
         ``prompt_too_long``)."""
         ids = [self.prompt_ids(m) for m, _ in requests]
-        out = [[Generation(p, [], [], "", PROMPT_TOO_LONG) for _ in range(n)] for p in ids]
+        out = [Generation(p, [], [], "", PROMPT_TOO_LONG) for p in ids]
         fits = [i for i, p in enumerate(ids) if len(p) < self.max_model_len]
 
         async def run_all():
             return await asyncio.gather(*(self._generate(ids[i], temperature=temperature, max_tokens=requests[i][1],
-                                                         n=n, priority=priority) for i in fits))
+                                                         priority=priority) for i in fits))
 
         if fits:
-            for i, gens in zip(fits, self._run(run_all())):
-                out[i] = gens
+            for i, gen in zip(fits, self._run(run_all())):
+                out[i] = gen
         return out
 
     def generate(self, messages: Messages, *, temperature: float, max_tokens: int,
                  priority: int = 0) -> Generation:
         """One sampled reply (any thread; waits for this call only)."""
-        return self.generate_many([(messages, max_tokens)], temperature=temperature, priority=priority)[0][0]
+        return self.generate_many([(messages, max_tokens)], temperature=temperature, priority=priority)[0]
 
     def update_weights(self, named_tensors) -> None:
         """The trainer's weights (``trainer.merged_weights()``) into the
@@ -208,15 +221,26 @@ class AsyncRolloutEngine:
 class SampledClient(ChainClient):
     """A chain's client whose replies are sampled from the engine; a call's
     priority is the number of the episode's search steps after it (vLLM:
-    the lower value first, so the chain with more steps left goes first)."""
+    the lower value first, so the chain with more steps left goes first).
+    A reply has at most *max_reply_tokens* tokens (None: the call's own
+    budget); with not *retries*, a parse retry gets an empty reply without
+    a call (finish reason ``no_retry``)."""
 
-    def __init__(self, engine, episode: Episode, temperature: float) -> None:
+    def __init__(self, engine, episode: Episode, temperature: float, max_reply_tokens: Optional[int] = None,
+                 retries: bool = True) -> None:
         super().__init__()
         self._engine = engine
         self._temperature = temperature
+        self._max_reply_tokens = max_reply_tokens
+        self._retries = retries
         self._steps = max(episode.doc_steps, len(episode.saved.iterations))
 
     def _reply(self, record: CallRecord, max_tokens: int) -> None:
+        if record.attempt > 1 and not self._retries:
+            record.finish_reason = NO_RETRY
+            return
+        if self._max_reply_tokens is not None:
+            max_tokens = min(max_tokens, self._max_reply_tokens)
         left = self._steps + 1 - (record.step or 0)
         gen = self._engine.generate(record.messages, temperature=self._temperature, max_tokens=max_tokens,
                                     priority=-left)
@@ -227,35 +251,27 @@ class SampledClient(ChainClient):
         record.finish_reason = gen.finish_reason
 
 
+def gate_failed(client: ChainClient, record: Dict[str, Any]) -> bool:
+    """The step *record* just made fails the chain's gate (``reward.chain_gate``):
+    its call did not pass, or the chain's last reply was cut off."""
+    return not step_passes(record) or bool(client.calls and client.calls[-1].finish_reason == TRUNCATED)
+
+
 def run_chains(jobs: List[Tuple[Episode, str]], engine, store: DocumentStore, temperature: float,
-               on_done: Optional[Callable[[], None]] = None) -> List[ChainResult]:
+               on_done: Optional[Callable[[], None]] = None, max_reply_tokens: Optional[int] = None,
+               stop_failed: bool = False) -> List[ChainResult]:
     """One chain per ``(episode, beliefs)`` of *jobs*, all at once, each in
     its own thread; in the order of *jobs*.  *on_done*: called as each chain
-    ends (a progress bar's update; any thread)."""
+    ends (a progress bar's update; any thread).  *stop_failed*: a training
+    chain (see the module docstring)."""
     if not jobs:
         return []
+    stop = gate_failed if stop_failed else None
     with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="chain") as pool:
-        futures = [pool.submit(run_chain, ep, SampledClient(engine, ep, temperature), store, beliefs)
+        futures = [pool.submit(run_chain, ep, SampledClient(engine, ep, temperature, max_reply_tokens,
+                                                            retries=not stop_failed), store, beliefs, stop)
                    for ep, beliefs in jobs]
         if on_done is not None:
             for f in futures:
                 f.add_done_callback(lambda _: on_done())
         return [f.result() for f in futures]
-
-
-def extra_score_replies(chains: List[ChainResult], engine, n: int, temperature: float) -> List[List[CallRecord]]:
-    """*n* more replies to each chain's final-score call (its first attempt's
-    messages and budget), sampled together; none for a chain without that call."""
-    firsts = [next((c for c in r.calls if c.kind == SCORE and c.attempt == 1), None) for r in chains]
-    asked = [k for k, c in enumerate(firsts) if c is not None]
-    out: List[List[CallRecord]] = [[] for _ in chains]
-    if n <= 0 or not asked:
-        return out
-    gens = engine.generate_many([(firsts[k].messages, firsts[k].max_tokens) for k in asked],
-                                temperature=temperature, n=n)
-    for k, group in zip(asked, gens):
-        f = firsts[k]
-        for g in group:
-            out[k].append(CallRecord(SCORE, f.step, 1, f.messages, g.text or "", f.max_tokens,
-                                     g.prompt_ids, g.response_ids, g.logprobs, g.finish_reason))
-    return out

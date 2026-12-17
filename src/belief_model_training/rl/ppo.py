@@ -1,12 +1,11 @@
-# The loss functions below are adapted from veRL (verl/trainer/ppo/core_algos.py,
+# The loss function below is adapted from veRL (verl/trainer/ppo/core_algos.py,
 # Copyright 2024 Bytedance Ltd. and/or its affiliates), as vendored by Agent-BRACE
 # (meow_tea_train/verl), licensed under the Apache License, Version 2.0
 # (http://www.apache.org/licenses/LICENSE-2.0).
-"""PPO losses of the belief model update: the ``vanilla`` dual-clip
-policy loss and the KL penalty that Agent-BRACE's BeliefStateLMTrainer
-takes from veRL, per token: the trainer weighs each sample's token losses
-so a mini-batch's loss is ``rl.loss_agg_mode`` over the reply tokens of the
-mini-batch on every GPU (``trainer.sample_weight``).  The ratio is clipped
+"""PPO loss of the belief model update: the ``vanilla`` dual-clip
+policy loss that Agent-BRACE's BeliefStateLMTrainer takes from veRL, per
+token: the trainer sums a call's token losses and
+divides by the mini-batch's chains on every GPU.  The ratio is clipped
 to ``[1 - clip_ratio_low, 1 + clip_ratio_high]`` (veRL's ``cliprange_low``
 / ``cliprange_high``; DAPO's clip-higher when high > low)."""
 
@@ -41,16 +40,3 @@ def policy_token_losses(
         losses = clip_pg_losses1
     return losses, clipped, -negative_approx_kl
 
-
-def kl_penalty(log_prob: torch.Tensor, ref_log_prob: torch.Tensor, kind: str) -> torch.Tensor:
-    """Per-token KL estimate to the reference policy (http://joschu.net/blog/kl-approx.html)."""
-    if kind in ("kl", "k1"):
-        return log_prob - ref_log_prob
-    if kind == "abs":
-        return (log_prob - ref_log_prob).abs()
-    if kind in ("mse", "k2"):
-        return 0.5 * (log_prob - ref_log_prob).square()
-    if kind in ("low_var_kl", "k3"):
-        kl = torch.clamp(ref_log_prob - log_prob, min=-20, max=20)
-        return torch.clamp(torch.exp(kl) - kl - 1, min=-10, max=10)
-    raise ValueError(f"unknown kl penalty {kind!r}")
