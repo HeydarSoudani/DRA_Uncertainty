@@ -5,7 +5,7 @@
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=16
 #SBATCH --partition=gpu_h100
-#SBATCH --time=03:30:00
+#SBATCH --time=10:00:00
 #SBATCH --mem=160GB
 #SBATCH --output=script_logging/%x_%j.out
 
@@ -25,7 +25,7 @@ SCRIPT=$(realpath "$0")
 DATASET=infoseek_hard             # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; filter: a comma list (pooled), empty = shared.training_datasets
 SUBSET=sft,val                    # sft | rl | val, or a comma list run in order (teacher: sft | val); filter: empty = all
 AGENT_MODEL=oss_20b               # oss_20b | glm | oss_120b, or a comma list (filter: pooled); empty = every agent of the YAML
-STAGE=teacher                     # data_relevance | generate | teacher | filter | sft | rl
+STAGE=sft                         # data_relevance | generate | teacher | filter | sft | rl
 LIMIT=                            # empty = all; data_relevance: next N prepared questions; generate, teacher: N queries
 BELIEF_TEACHER=qwen3.8_27b        # teacher, filter, sft, rl
 BELIEF_STUDENT=qwen3.5_4b         # sft, rl

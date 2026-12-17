@@ -292,7 +292,7 @@ if __name__ == "__main__":
 
 # python experiments/training/train_belief_model.py --stage filter --dataset infoseek_hard,frames,webshaper,openresearcher --subset sft,val --agent-model oss_20b
 
-# python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 5
+# python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 1
 
 # python experiments/training/train_belief_model.py --stage rl --init-model lr0.0001_s0_ep5
 # python experiments/training/train_belief_model.py --stage rl --init-model lr0.0001_s0_ep5 --beliefs own

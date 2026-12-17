@@ -20,8 +20,12 @@ Two ways of putting a micro-batch through the model, with the same loss
   causal convolution before it gets no boundaries from transformers (the
   ``causal_conv1d`` kernel and the torch fallback alike), so
   :func:`enable_packing` runs it once per sample;
-* padded: one row per sample, right-padded (a causal model's padding comes
-  after every real token, so it changes no loss).
+* padded: one row per sample, right-padded, without an attention mask: a
+  causal model's padding comes after every real token, so no real token
+  sees it (the attention, the convolution and the DeltaNet state run
+  forward only) and the loss is the same as with the mask; without one the
+  full-attention layers take sdpa's causal flash kernel (a padding mask
+  rules it out).
 
 :func:`check_packing` compares the two on a few samples at the start of a
 run and stops on a difference beyond bf16 noise.
@@ -91,13 +95,11 @@ def collate(samples: Sequence[Dict[str, List[int]]], packing: bool, pad_id: int)
     n = max(len(s["input_ids"]) for s in samples)
     ids = torch.full((len(samples), n), pad_id, dtype=torch.long)
     labels = torch.full((len(samples), n), IGNORE, dtype=torch.long)
-    mask = torch.zeros((len(samples), n), dtype=torch.long)
     for i, s in enumerate(samples):
         L = len(s["input_ids"])
         ids[i, :L] = torch.tensor(s["input_ids"])
         labels[i, :L] = torch.tensor(s["labels"])
-        mask[i, :L] = 1
-    return {"input_ids": ids, "labels": labels, "attention_mask": mask}
+    return {"input_ids": ids, "labels": labels}
 
 
 def to_device(batch: Dict[str, object], device: torch.device) -> Dict[str, object]:

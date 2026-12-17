@@ -180,13 +180,16 @@ sft:
   # tokens at repeat 1: update 93%, init 5%, score 2%; with these repeats about 84%, 9%, 7%.
   task_repeat: {init: 2, score: 4}
   # How the samples of a step share a forward pass (the loss is the same either way):
-  # false: padded rows of similar length; true: packed into one row (each sample its own sequence;
-  # checked against one row per sample at the start of every run, which stops on a difference).
-  # 1 x H100, Qwen3.5-4B (2026-12-16, before the causal_conv1d kernel was installed): padded ~4.9k tok/s,
-  # 29 GB; packed ~2.1k tok/s (the packed attention mask rules out the flash kernel).
+  # false: padded rows of similar length, no attention mask (sdpa's causal flash kernel); true: packed
+  # into one row (each sample its own sequence; checked against one row per sample at the start of every
+  # run, which stops on a difference; the packed attention mask rules out the flash kernel: ~2.1k tok/s).
   packing: false
-  max_tokens_per_micro_batch: null    # tokens per forward pass; null = shared.max_seq_len
-  gradient_checkpointing: true        # off: ~40% faster but out of memory above ~8k tokens per pass
+  # 1 x H100, Qwen3.5-4B, padded (2026-12-17; tok/s, peak memory):
+  # all 32 layers checkpointed, 32768 tokens: 6.2k, 32 GB (5.5k with the padding mask); half, 16384:
+  # 7.1k, 76 GB; half at 32768, a quarter at 16384 or 32768, none at 12288 or 16384: out of memory.
+  # Validation (no gradient) runs passes of shared.max_seq_len tokens: ~20k tok/s.
+  max_tokens_per_micro_batch: 16384   # tokens per forward pass (training); null = shared.max_seq_len
+  gradient_checkpointing: 0.5         # share of the decoder layers recomputed in the backward pass (0-1; true = 1)
 
 # ── Stage rl: RL (reward = gate x Brier of the final score; no transition reward) ─
 # On every GPU of the job (GPUS 1-4, the same settings and results whatever the number): one process

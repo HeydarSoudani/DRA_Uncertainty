@@ -152,9 +152,10 @@ class SFTConfig:
     # Tokens of one forward pass (packed: the sum of the lengths; padded:
     # rows x the longest); null = shared.max_seq_len.  A longer sample goes alone.
     max_tokens_per_micro_batch: Optional[int] = None
-    # Recompute the activations in the backward pass (less memory, about a
-    # third more compute; off, Qwen3.5-4B runs out of memory above ~8k tokens per pass).
-    gradient_checkpointing: bool = True
+    # The share of the decoder layers whose activations are recomputed in the
+    # backward pass (0-1, evenly spread; true = 1, false = 0): less memory,
+    # about a third more compute per checkpointed layer.
+    gradient_checkpointing: float = 1.0
 
 
 @dataclass
@@ -200,7 +201,7 @@ class RLConfig:
     use_rollout_log_probs: bool = False
     # Tokens of one forward pass (rows x the longest, padded); null = shared.max_seq_len.
     max_tokens_per_micro_batch: Optional[int] = 16384
-    gradient_checkpointing: bool = True
+    gradient_checkpointing: float = 1.0                # the share of the decoder layers (as sft's)
     # Validation (greedy chains on the val episodes; selects the merged model
     # by s_T AUROC) before training and every val_every iterations, on at most
     # val_max_episodes episodes (a seeded pick; null = all).
@@ -271,6 +272,15 @@ class TrainingConfig:
             return load_build_config(f.name)
 
 
+def _share(value: Any, key: str) -> float:
+    """A share in [0, 1]; true = 1, false = 0."""
+    if isinstance(value, bool):
+        return float(value)
+    if not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError(f"{key}: a share in [0, 1] (or true / false), got {value!r}")
+    return float(value)
+
+
 def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None) -> TrainingConfig:
     """The config of *path* (YAML; None = the defaults), then *overrides*
     (``{"section.key": value}``, the command line's flags)."""
@@ -321,6 +331,9 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
         raise ValueError(f"sft.early_stopping_patience: an integer >= 0, got {sc.early_stopping_patience!r}")
     if sc.max_tokens_per_micro_batch is not None and sc.max_tokens_per_micro_batch < 1:
         raise ValueError("sft.max_tokens_per_micro_batch must be >= 1 (or null)")
+    for section in (sc, cfg.rl):
+        section.gradient_checkpointing = _share(section.gradient_checkpointing,
+                                                f"{'sft' if section is sc else 'rl'}.gradient_checkpointing")
     if cfg.filter.workers < 1:
         raise ValueError("filter.workers must be >= 1")
     if cfg.rl.group_size < 2 or cfg.rl.scorer_samples < 1:

@@ -8,7 +8,7 @@ computed by the caller, ``rl.loop``).
   LoRA weights and AdamW in fp32, bf16 autocast (as stage sft).  A
   vision-language student (Qwen3.5) keeps its vision encoder frozen and unused.
 - Forward passes take several samples at once: right-padded rows of
-  similar length, at most ``rl.max_tokens_per_micro_batch`` tokens (rows x
+  similar length (no attention mask), at most ``rl.max_tokens_per_micro_batch`` tokens (rows x
   the longest), the LM head on the reply tokens only (``sft.batching``).
 - ``log pi_old``: recomputed before the first optimizer step (veRL), so the
   first ratio is 1, or vLLM's (``rl.use_rollout_log_probs``); the gap
@@ -34,7 +34,7 @@ import torch
 
 from ..sft import batching
 from ..shared.config import TrainingConfig
-from ..shared.student import load_adapter, load_student, save_adapter, text_tokenizer
+from ..shared.student import load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer
 from .dist import Ranks, all_reduce_grads, gather, sum_floats
 from .ppo import kl_penalty, policy_token_losses
 
@@ -107,9 +107,7 @@ class BeliefPPOTrainer:
         self.budget = rc.max_tokens_per_micro_batch or cfg.shared.max_seq_len
         torch.manual_seed(seed)  # the LoRA init: the same on every rank
         model = load_student(model_path)
-        if rc.gradient_checkpointing:
-            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-            model.enable_input_require_grads()
+        set_gradient_checkpointing(model, rc.gradient_checkpointing)
         model.config.use_cache = False
         self.model = get_peft_model(model, LoraConfig(
             r=rc.lora_r, lora_alpha=rc.lora_alpha, lora_dropout=0.0, bias="none", task_type=TaskType.CAUSAL_LM,
@@ -185,12 +183,10 @@ class BeliefPPOTrainer:
         ctx = torch.enable_grad() if grad else torch.no_grad()
         with ctx, torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
             if adapter:
-                hidden = base.model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"],
-                                    use_cache=False).last_hidden_state[:, :-1]
+                hidden = base.model(input_ids=batch["input_ids"], use_cache=False).last_hidden_state[:, :-1]
             else:
                 with self.model.disable_adapter():
-                    hidden = base.model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"],
-                                        use_cache=False).last_hidden_state[:, :-1]
+                    hidden = base.model(input_ids=batch["input_ids"], use_cache=False).last_hidden_state[:, :-1]
             lps, ents = _chunked_log_probs(base.lm_head, hidden[keep], targets[keep], self.rc.temperature, entropy)
         counts = keep.sum(1).tolist()
         return list(lps.split(counts)), (list(ents.split(counts)) if entropy else None)

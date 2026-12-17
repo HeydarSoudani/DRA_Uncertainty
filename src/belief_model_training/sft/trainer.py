@@ -36,7 +36,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 from tqdm import tqdm
@@ -46,7 +46,9 @@ from utils.progress import StepBar, elapsed_eta
 
 from ..filtering.sample_files import SETS, read_sft_samples
 from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
-from ..shared.student import load_adapter, load_student, save_adapter, text_tokenizer, tokenize_sample
+from ..shared.student import (
+    load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer, tokenize_sample,
+)
 from . import batching
 from .runs import (
     ADAPTER, BEST_ADAPTER, CHECKPOINTS, DONE, METRICS_FILE, RUN_CONFIG_FILE, RUNNING, RunSpec, remove_leftovers,
@@ -229,6 +231,23 @@ class _Progress:
         self.loss_ema = loss if self.loss_ema is None else (1 - LOSS_EMA) * self.loss_ema + LOSS_EMA * loss
 
 
+def accumulate_gradients(model, samples: List[Dict[str, List[int]]], lengths: List[int], step: List[int],
+                         n_reply: int, budget: int, packing: bool, pad_id: int,
+                         device: torch.device) -> Tuple[float, int]:
+    """The forward and backward passes of one optimizer step (the samples *step* of *samples*, in
+    micro-batches of *budget* tokens), each micro-batch's reply loss divided by *n_reply*; its
+    summed reply loss and its tokens are returned."""
+    step_loss, tokens = 0.0, 0
+    for group in batching.micro_batches(lengths, step, budget, packing):
+        batch = batching.to_device(batching.collate([samples[j] for j in group], packing, pad_id), device)
+        with _autocast(device):
+            loss = batching.loss_sums(model, batch).sum()
+        (loss / n_reply).backward()
+        step_loss += loss.item()
+        tokens += sum(lengths[j] for j in group)
+    return step_loss, tokens
+
+
 def _epochs_without_gain(metrics: Dict[str, Any]) -> int:
     """Epochs trained since the best one (0 without validation: every epoch counts as the best)."""
     if not metrics["epochs"] or metrics["best_epoch"] is None:
@@ -269,9 +288,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     random.seed(spec.seed)
     weights = student_weights(sh.belief_student)
     model = load_student(weights)
-    if sc.gradient_checkpointing:
-        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        model.enable_input_require_grads()
+    checkpointed = set_gradient_checkpointing(model, sc.gradient_checkpointing)
     model = get_peft_model(model, LoraConfig(
         r=sc.lora_r, lora_alpha=sc.lora_alpha, lora_dropout=sc.lora_dropout, bias="none",
         task_type=TaskType.CAUSAL_LM, target_modules=list(sc.lora_target_modules),
@@ -314,7 +331,8 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
         *describe(sets, sh.max_seq_len, sc.task_repeat),
         f"  step           {sc.global_batch_size} samples, micro-batches of at most {budget} tokens "
-        f"({'packed' if sc.packing else 'padded'}), gradient checkpointing {'on' if sc.gradient_checkpointing else 'off'}",
+        f"({'packed' if sc.packing else 'padded'}), gradient checkpointing on {checkpointed} of "
+        f"{len(model.get_base_model().get_decoder().layers)} layers",
         f"  steps          {total_steps} ({steps_per_epoch} per epoch, {sc.num_epochs} epochs), warmup {warmup_steps}",
         f"  optimizer      AdamW lr {spec.learning_rate:g}, linear decay, seed {spec.seed}",
         "  checkpoint     the lowest val_mean_loss (the mean of the tasks' validation losses)" if val
@@ -352,14 +370,9 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         start, tokens, epoch_loss, epoch_replies = time.time(), 0, 0.0, 0
         for i, step in enumerate(batching.step_batches(len(train), sc.global_batch_size, spec.seed, epoch)):
             n_reply = sum(replies[j] for j in step)
-            step_loss = 0.0
-            for group in batching.micro_batches(lengths, step, budget, sc.packing):
-                batch = batching.to_device(batching.collate([train[j] for j in group], sc.packing, pad_id), device)
-                with _autocast(device):
-                    loss = batching.loss_sums(model, batch).sum()
-                (loss / n_reply).backward()
-                step_loss += loss.item()
-                tokens += sum(lengths[j] for j in group)
+            step_loss, step_tokens = accumulate_gradients(model, train, lengths, step, n_reply, budget, sc.packing,
+                                                          pad_id, device)
+            tokens += step_tokens
             grad_norm = float(torch.nn.utils.clip_grad_norm_(params, MAX_GRAD_NORM))
             if not (math.isfinite(step_loss) and math.isfinite(grad_norm)):
                 raise RuntimeError(f"non-finite loss {step_loss / n_reply} or gradient norm {grad_norm} at step "
@@ -384,7 +397,8 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
                       f"grad {grad_norm:.3f} tok/s {entry['tokens_per_s']:.0f}"
                       + (f" mem {mem:.1f}GB" if mem is not None else ""), flush=True)
         train_time = time.time() - start
-        val_loss = evaluate(model, val, budget, sc.packing, pad_id,
+        # No gradient: memory is not the limit, so passes of shared.max_seq_len tokens (the fastest).
+        val_loss = evaluate(model, val, sh.max_seq_len, sc.packing, pad_id,
                             desc=f"{tag} validation epoch {epoch + 1}") if val else {}
         val_mean = sum(val_loss.values()) / len(val_loss) if val_loss else None
         if val_mean is not None and not math.isfinite(val_mean):

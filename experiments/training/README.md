@@ -562,17 +562,20 @@ task, not the sample counts: `{student}/sft/samples.json` (and the log) has them
 the replies of the qwen3.8_27b_vllm filter weigh update 93%, init 5%, score 2% of the loss; with it about 84%, 9%, 7%.
 
 **GPU use.** A step's samples are split into micro-batches of at most `sft.max_tokens_per_micro_batch` tokens
-(default `shared.max_seq_len`), longest first, one forward and backward pass each; the loss is the same however they
-are split. By default (`sft.packing: false`) a micro-batch is padded rows of samples of similar length; the LM head
-runs only at each row's reply tokens (the vocabulary is ~250k). With `sft.packing: true` a micro-batch is one row of
-flattened samples: the position ids restart at every sample, so attention stays within a sample, and the sequence
-bounds stop the Gated DeltaNet state at its end (FLA's kernel); the short convolution before it is run once per
-sample (`batching.enable_packing`: transformers gives the convolution no bounds, with the `causal_conv1d` kernel as
-with its torch fallback). A packed run first compares the packed loss with one row per sample on a few samples
-and stops beyond 0.02 nats (and when no convolution could be patched). Measured on one H100 (Qwen3.5-4B, LoRA r 64, gradient checkpointing, 2026-12-16, before the `causal_conv1d` kernel was installed):
-padded ~4.9k tokens/s at 29 GB peak; packed ~2.1k tokens/s (the packed attention mask rules out the flash kernel),
-the same losses. `sft.gradient_checkpointing` (default on): off is ~40% faster but runs out of memory above ~8k
-tokens per pass.
+(16384; null = `shared.max_seq_len`), longest first, one forward and backward pass each; the loss is the same however
+they are split. By default (`sft.packing: false`) a micro-batch is padded rows of samples of similar length, without an
+attention mask: the padding comes after every real token of a causal model, so the loss is that of the masked rows,
+and the full-attention layers take sdpa's causal flash kernel. The LM head runs only at each row's reply tokens (the
+vocabulary is ~250k). With `sft.packing: true` a micro-batch is one row of flattened samples: the position ids restart
+at every sample, so attention stays within a sample, and the sequence bounds stop the Gated DeltaNet state at its end
+(FLA's kernel); the short convolution before it is run once per sample (`batching.enable_packing`: transformers gives
+the convolution no bounds, with the `causal_conv1d` kernel as with its torch fallback). A packed run first compares
+the packed loss with one row per sample on a few samples and stops beyond 0.02 nats (and when no convolution could be
+patched). `sft.gradient_checkpointing` is the share of the decoder layers whose activations are recomputed in the
+backward pass (0-1, evenly spread; true = 1). Validation (no gradient) runs passes of `shared.max_seq_len` tokens.
+Measured on one H100 (Qwen3.5-4B, LoRA r 64, 16-sample steps, 2026-12-17): every layer checkpointed at 32768
+tokens 6.2k tokens/s, 32 GB (5.5k with the padding mask); half at 16384 (the YAML) 7.1k tokens/s, 76 GB; fewer
+checkpointed layers or more tokens per pass run out of memory; packed ~2.1k tokens/s; validation ~20k tokens/s.
 
 **Validation and outputs.** After every epoch the validation loss per task (token mean over its val samples) and
 their mean (`val_mean_loss`, each task weighing the same); the epoch with the lowest mean (no val sample: the last) is

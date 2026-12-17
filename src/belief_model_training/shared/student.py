@@ -98,6 +98,25 @@ def load_student(path: str):
     return model
 
 
+def set_gradient_checkpointing(model, share: float) -> int:
+    """Recomputes the activations of *share* of the decoder layers of *model*
+    in the backward pass (0: none, 1: every one; the checkpointed ones
+    evenly spread): less memory for about a third more compute per
+    checkpointed layer.  Call it before the LoRA is added.  The number of
+    checkpointed layers is returned."""
+    model.gradient_checkpointing_disable()
+    layers = list(model.get_decoder().layers)
+    n = round(share * len(layers))
+    if n == 0:
+        return 0
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
+    chosen = {i * len(layers) // n for i in range(n)}
+    for i, layer in enumerate(layers):
+        layer.gradient_checkpointing = i in chosen
+    return n
+
+
 def save_adapter(model, target: Path) -> None:
     """The LoRA weights of the PEFT *model* to *target* (replaced whole, never half written)."""
     target = Path(target)
