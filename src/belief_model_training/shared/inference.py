@@ -1,6 +1,6 @@
 """The dra_inference call of stage teacher: the inference pipeline itself,
 run as a child process with the training's settings as its flags
-(``training_data.inference.run_dra_inference``; nothing of the pipeline is
+(``data_component.training_runs.inference.run_dra_inference``; nothing of the pipeline is
 repeated here).
 
 Stage teacher runs dra_inference's uq stage with the
@@ -16,7 +16,7 @@ on its backend, ``utils.models.uq_model_label``, e.g. ``qwen3.8_27b_vllm``;
 from pathlib import Path
 from typing import List, Optional
 
-from training_data.inference import run_dra_inference
+from data_component.training_runs.inference import run_dra_inference
 
 from .config import TrainingConfig
 

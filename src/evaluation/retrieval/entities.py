@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Union
 
-from indexing_corpus_dataset.shared.layout import (
+from data_component.layout import (
     DATASET_SPECS, ENTITY_ALIAS_SPLITS, annotations_path, entity_aliases_path,
 )
 
@@ -74,7 +74,7 @@ def load_entity_aliases(dataset: str, data_path: Optional[Union[str, Path]],
     path = entity_aliases_path(dataset, data_path)
     if not path.is_file():
         print(f"No entity aliases at {path}: entities match by name only "
-              "(src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py)")
+              "(src/data_component/trqa_test/build_entity_aliases.py)")
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
     return {entity: list(v.get("aliases") or []) for entity, v in data.items()}

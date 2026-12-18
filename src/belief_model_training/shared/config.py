@@ -9,7 +9,7 @@ overrides: --belief-teacher, --teacher-backend, --belief-student,
 The generated runs training reads (the datasets, the agents, the retriever,
 the agent backend, the inference config) are not settings of this file:
 they are the ``runs`` section of the training data config
-(``training_data.config``, ``experiments/configs/training_data.yaml``,
+(``data_component.training_runs.config``, ``experiments/configs/training_data.yaml``,
 named by ``shared.training_data_config``), read into
 ``TrainingConfig.runs``, so stage generate and training cannot disagree on
 them.  The flags --retriever and --agent-backend overwrite its keys.
@@ -27,8 +27,8 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
-from indexing_corpus_dataset.shared.layout import TRAINING_SPLITS
-from training_data.config import RunsConfig, load_config as load_data_config
+from data_component.layout import TRAINING_SPLITS
+from data_component.training_runs.config import RunsConfig, load_config as load_data_config
 from utils.models import (
     BELIEF_TRAINING_ROOT, SFT_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
     STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, rl_run_folder, rl_served_name,
@@ -54,7 +54,7 @@ assert set(RL_RUNS.values()) == set(TRAINED_RUN_NAMES)
 
 @dataclass
 class SharedConfig:
-    # The training data config (training_data.config; relative to the repo
+    # The training data config (data_component.training_runs.config; relative to the repo
     # root): its ``runs`` section names the generated runs training reads
     # (TrainingConfig.runs).
     training_data_config: str = "experiments/configs/training_data.yaml"

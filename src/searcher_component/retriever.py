@@ -31,8 +31,8 @@ from tqdm import tqdm
 from typing import List
 from sentence_transformers import CrossEncoder
 
-from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
-from indexing_corpus_dataset.shared.layout import index_path
+from data_component.doc_lookup import CorpusLookup
+from data_component.layout import index_path
 from searcher_component.shared.batched_search import MAX_BATCH, BatchedIndexSearch, BatchThread
 from searcher_component.shared.models import MODEL2PATH, MODEL2POOLING, left_padded
 from searcher_component.shared.pooling import pooling

@@ -1,5 +1,5 @@
 """The episodes of belief model training: those of the generated runs
-(``training_data.runs``: one finished, judged query of a run) with their
+(``data_component.training_runs.runs``: one finished, judged query of a run) with their
 gold beliefs.
 
 The gold beliefs of a query are the teacher's banked ones (``read_gold_rows``),
@@ -18,10 +18,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from indexing_corpus_dataset.shared.layout import (
+from data_component.layout import (
     ALL_SPLIT, DATASET_SPECS, GOLD_BELIEFS, belief_bank_path, gold_beliefs_path,
 )
-from training_data.runs import Episode, dataset_built, find_run, load_run_episodes, not_built_message, query_rows
+from data_component.training_runs.runs import Episode, dataset_built, find_run, load_run_episodes, not_built_message, query_rows
 from utils.io import iter_jsonl
 
 
@@ -44,8 +44,8 @@ def gold_annotated(dataset: str) -> Set[str]:
     """The queries of *dataset* whose annotation line has facts (the TRQA
     datasets: their members), the only ones gold beliefs can be made
     for; a query without them gets silver ones in a uq run."""
-    from indexing_corpus_dataset.shared.layout import annotations_path
-    from indexing_corpus_dataset.training_datasets.annotation.facts import read
+    from data_component.layout import annotations_path
+    from data_component.annotation.facts import read
 
     return {qid for qid, item in read(annotations_path(dataset)).items() if item.get("facts")}
 
@@ -105,7 +105,7 @@ def read_gold_rows(dataset: str, teacher: Optional[str]) -> Dict[str, Dict[str, 
     gold beliefs in ``beliefs`` (id, text, kind): the *teacher*'s
     banked ones (``teacher_bank``); a query not banked yet, or without
     them, is left out.  *teacher* None: every row, its ``beliefs`` empty
-    (``training_data.runs.query_rows``).  Read once per process (cached;
+    (``data_component.training_runs.runs.query_rows``).  Read once per process (cached;
     ``bank_teacher_beliefs`` clears the cache): the callers do not change
     the rows."""
     if teacher is None:

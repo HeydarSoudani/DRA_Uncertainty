@@ -6,7 +6,7 @@ Two shapes of config file:
   create_training_data, train_belief_model, the dataset build): :func:`load_sectioned`;
 * flat, merged onto the argparse namespace with ad-hoc ``--key value``
   overrides (the inference CLI, ``pipeline.cli``; the index builder,
-  ``indexing_corpus_dataset.indexing.index_config``):
+  ``data_component.indexing.index_config``):
   :func:`parse_cli_overrides` + :func:`apply_config_to_args`.
 """
 

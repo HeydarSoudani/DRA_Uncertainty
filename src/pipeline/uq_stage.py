@@ -62,7 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-from indexing_corpus_dataset.shared.layout import DATASET_SPECS
+from data_component.layout import DATASET_SPECS
 from utils.progress import WorkerBars
 from utils.run_files import compact_uq_queries, save_uq_query, scan_queries, uq_dir, uq_done_queries
 from utils.run_files.run_config import read_run_config
@@ -339,7 +339,7 @@ def run_uq_method(run_dir: Path, run: str, method, qids: List[str], *, retriever
     compact_uq_queries(run_dir, run)
     docs_of: Optional[Callable[[List[str]], List[Dict[str, Any]]]] = None
     if method.reads_documents:
-        from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
+        from data_component.doc_lookup import CorpusLookup
         lookup = CorpusLookup(method.ctx.corpus_path)
         lookup.ensure_index()
 

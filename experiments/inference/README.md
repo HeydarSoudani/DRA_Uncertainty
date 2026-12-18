@@ -483,7 +483,7 @@ One bank per kind and belief model (`layout.belief_bank_path`): a folder per `be
 - trqa_test's gold beliefs, in `belief_bank/gold/{model}/` next to its silver ones (key: the belief model, the query
   shape, the hash of its prompt, the checks' version and a hash of the query's facts). Code gives the member beliefs, one "<member>: <property>" per member of the query's annotation
   line with TRQA's property label (`annotations/annotations_{subset}.jsonl`, written by
-  `src/indexing_corpus_dataset/trqa_test/build_trqa_test.py` from TRQA's intermediate info in `trqa_raw`, the
+  `src/data_component/trqa_test/build_trqa_test.py` from TRQA's intermediate info in `trqa_raw`, the
   members named by the page title of their first document in the subset's corpus, HTML entities unescaped);
   `belief_model` reads them with the multi-member init prompt with facts (the `---*_with_facts---` sections of
   `prompts/belief_init/multi_member.txt`), copies them, adds the query's qualifiers (a year, a unit) to the property
@@ -720,7 +720,7 @@ count as a no-evidence document.
   member list loses precision). Per query, as for list answers (QAMPARI): a gold entity's **names** are its name and
   its aliases (Wikipedia redirects, Wikidata English label and aliases; one file for trqa_test and trqa_wiki12_val,
   trqa_test's `annotations/entity_aliases.json`, built from `trqa_raw` by
-  `src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py`; matched by name only without the file), all normalized (accents dropped, casefolded, punctuation as spaces), each also without its parenthetical
+  `src/data_component/trqa_test/build_entity_aliases.py`; matched by name only without the file), all normalized (accents dropped, casefolded, punctuation as spaces), each also without its parenthetical
   ("Mike Dunleavy (politician)": "Mike Dunleavy"); a name two gold entities of the query share is left out but
   for their own full names ("Scream (1996 film)" and "Scream (2022 film)" stay two golds, "Scream" names
   neither). A predicted member matches by its name or its name without the parenthetical. Some redirects are not names of the entity (a related

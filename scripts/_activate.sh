@@ -49,7 +49,7 @@ fi
 
 # ── Make the project packages importable ──────────────────────────────────────
 # One source root (see pyproject.toml): src/ (utils.*, pipeline.*,
-# indexing_corpus_dataset.*, deep_research_agents.*, ...). The project is NOT
+# data_component.*, deep_research_agents.*, ...). The project is NOT
 # pip-installed into the venv, so put it on PYTHONPATH. Anchored on the script
 # location, so it is correct regardless of the caller's CWD.
 _DRA_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

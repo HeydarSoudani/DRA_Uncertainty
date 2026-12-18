@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 import torch
 
-from training_data.runs import DocumentStore, Episode
+from data_component.training_runs.runs import DocumentStore, Episode
 
 from ..shared.chain import CallRecord, ChainClient, ChainResult, run_chain
 from ..shared.reward import TRUNCATED, step_passes

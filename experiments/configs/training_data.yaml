@@ -1,12 +1,12 @@
 # ============================================================================
 # Settings of experiments/training/create_training_data.py (training data
-# creation; src/training_data): what every training pipeline starts from
+# creation; src/data_component/training_runs): what every training pipeline starts from
 # (belief model training: train_belief_model.py, belief_training.yaml).
 # Sections: `runs` (the generated runs: what stage generate runs and the
 # training pipelines read), `data` (the dataset build, stages data_prepare
 # and data_relevance) and `generate`.  The keys are the dataclass fields of
-# src/training_data/config.py, and for `data` those of
-# src/indexing_corpus_dataset/training_datasets/config.py.
+# src/data_component/training_runs/config.py, and for `data` those of
+# src/data_component/training_datasets/config.py.
 #
 # Precedence (lowest -> highest):
 #   dataclass defaults  <  this file  <  the flags --retriever (runs.retriever),
@@ -19,7 +19,7 @@
 
 # ── Runs: the generated runs (stage generate makes them, the training pipelines read them) ─
 runs:
-  training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper, openresearcher]   # their train / val splits; a pipeline pools their episodes (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
+  training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper, openresearcher]   # their train / val splits; a pipeline pools their episodes (one model); one not built yet is skipped with a warning
   agent_models: [oss_20b, glm]       # the agents an empty --agent-model means (the flag's default: oss_20b)
   retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories; --retriever overrides
   agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories; --agent-backend overrides
@@ -31,9 +31,8 @@ runs:
 # over one corpus file (corpus_wiki_web: InfoSeek's wiki-25-512, then the web gold pages of webshaper and openresearcher;
 # DATA_ROOT/wiki_web, with its index), trqa_wiki12_val (the TRQA wiki1 + wiki2
 # validation files) and trqa_ecommerce_val (the ecommerce ones), both over
-# trqa_test's corpus (trqa_ecommerce_val needs the ecommerce corpus, added
-# later; skipped by the other stages until built).  The sources and the checks of data_prepare are fixed
-# in code (src/indexing_corpus_dataset/training_datasets/datasets/).  The
+# trqa_test's corpus (a dataset not built yet is skipped by the other stages).  The sources and the checks of data_prepare are fixed
+# in code (src/data_component/training_datasets/datasets/).  The
 # source as loaded and every build file are kept in
 # data_raw/training_datasets_raw/{dataset}, the dataset in data/training_datasets
 # (queries/{dataset}.jsonl, qrels/{dataset}.txt) of the repo.  data_prepare uses `web` only

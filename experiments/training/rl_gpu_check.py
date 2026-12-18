@@ -160,7 +160,7 @@ def check_engine(args, cfg) -> None:
     from belief_model_training.rl.loop import rollout_groups, rollout_stats, rollout_sums, score_groups
     from belief_model_training.rl.rollout import AsyncRolloutEngine
     from belief_model_training.rl.trainer import BeliefPPOTrainer, Sample
-    from training_data.runs import DocumentStore
+    from data_component.training_runs.runs import DocumentStore
     from belief_model_training.shared.student import end_of_turn_id, load_processor, text_tokenizer
 
     out_dir = Path(args.out)

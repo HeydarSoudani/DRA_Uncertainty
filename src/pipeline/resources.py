@@ -235,7 +235,7 @@ def index_gpu_gb(args) -> Optional[float]:
     index that is not flat or not built."""
     if getattr(args, "faiss_device", "auto") != "auto" or not dense_retriever(args.retriever):
         return None
-    from indexing_corpus_dataset.shared.layout import index_path
+    from data_component.layout import index_path
     path = index_path(args.retriever, args.index_dir, args.corpus_path)
     if not path.name.endswith("_Flat.index") or not path.exists():
         return None

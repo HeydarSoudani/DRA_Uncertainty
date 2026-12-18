@@ -1,7 +1,7 @@
 """Deep research agent training: a placeholder, not written yet.
 
 It will train the agent on the training data of create_training_data.py
-(``src/training_data``), as train_belief_model.py trains the belief model:
+(``src/data_component/training_runs``), as train_belief_model.py trains the belief model:
 the training datasets with their train / val split (the same hold-out as
 belief model training) and the frozen agents' generated runs on them.
 """

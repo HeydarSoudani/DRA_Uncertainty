@@ -1,4 +1,4 @@
-"""Training data creation, one stage per call (``src/training_data``): what
+"""Training data creation, one stage per call (``src/data_component``): what
 every training pipeline starts from (the belief model's,
 train_belief_model.py; the deep research agent's, train_dra_model.py).
 
@@ -26,8 +26,8 @@ The train / val split is made by data_relevance, so every training
 pipeline holds out the same queries: a pipeline trains on train in each of
 its phases (belief model training: SFT and RL both) and validates on val.
 
-A training dataset not built yet (no queries file, e.g. trqa_ecommerce_val
-until its corpus is added) is skipped by stage generate, with a warning.
+A training dataset not built yet (no queries file) is skipped by stage
+generate, with a warning.
 
 Settings: --config (YAML; sections runs, data (stages data_prepare and
 data_relevance), generate); to change one, edit the YAML or pass another
@@ -46,11 +46,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from indexing_corpus_dataset.training_datasets.config import (
+from data_component.training_datasets.config import (
     DEFAULT_FACT_BACKEND, DEFAULT_FACT_MODEL, DEFAULT_JUDGE_MODEL,
 )
-from training_data.cli import agents_arg, config_overrides, given_flags, non_negative_int, splits_arg
-from training_data.config import DEFAULT_CONFIG, load_config
+from data_component.training_runs.cli import agents_arg, config_overrides, given_flags, non_negative_int, splits_arg
+from data_component.training_runs.config import DEFAULT_CONFIG, load_config
 from utils.models import AGENT_BACKENDS, TRAINED_BELIEF_RUNS, UQ_BACKENDS, UQ_MODEL_ROUTES
 
 STAGES = ("data_prepare", "data_relevance", "generate")
@@ -85,16 +85,39 @@ def main() -> None:
         raise SystemExit(f"--stage {stage}: {e}")
 
     if stage == "data_prepare":
-        from training_data.build import prepare_dataset
-        prepare_dataset(cfg, args.dataset)
+        from data_component.training_datasets import prepare
+        prepare(_build_config(cfg), _dataset_paths(args.dataset))
     elif stage == "data_relevance":
-        from training_data.build import relevance_dataset
-        relevance_dataset(cfg, args.dataset, args.limit, args.judge_model, args.fact_model, args.fact_backend)
+        from data_component.training_datasets import build_relevance
+        build = _build_config(cfg)
+        build.gold_passages.model = args.judge_model
+        build.facts.model = args.fact_model
+        build.facts.backend = args.fact_backend
+        build_relevance(build, _dataset_paths(args.dataset), args.limit)
     else:
         if args.limit == 0:
             raise SystemExit("--stage generate: --limit must be >= 1 (leave it out to run every query)")
-        from training_data.generate import run_generate
+        from data_component.training_runs.generate import run_generate
         run_generate(cfg, args.dataset, args.subset, args.agent_model or list(cfg.runs.agent_models), args.limit)
+
+
+def _build_config(cfg):
+    """The dataset build settings: the ``data`` section of the YAML."""
+    from data_component.training_datasets import load_config as load_build_config
+
+    try:
+        return load_build_config(cfg.data)
+    except ValueError as e:
+        raise SystemExit(f"--config, section data: {e}")
+
+
+def _dataset_paths(dataset: str):
+    from data_component.training_datasets import DatasetPaths
+
+    try:
+        return DatasetPaths(dataset)
+    except ValueError as e:
+        raise SystemExit(f"--dataset {dataset}: {e}")
 
 
 def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:

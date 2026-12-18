@@ -75,13 +75,13 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from indexing_corpus_dataset.shared.layout import (
+from data_component.layout import (
     ALL_SPLIT, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, annotations_path, dataset_root, queries_base,
 )
-from indexing_corpus_dataset.training_datasets.annotation.facts import read as read_facts
-from indexing_corpus_dataset.training_datasets.annotation.names import entity_names, mentions, normalize
-from indexing_corpus_dataset.training_datasets.annotation.rows import value_texts
-from indexing_corpus_dataset.training_datasets.llm import JsonWriter
+from data_component.annotation.facts import read as read_facts
+from data_component.annotation.names import entity_names, mentions, normalize
+from data_component.annotation.rows import value_texts
+from data_component.llm import JsonWriter
 from utils.io import iter_jsonl
 from utils.json_parse import parse_json_object
 

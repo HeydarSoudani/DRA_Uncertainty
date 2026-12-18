@@ -5,7 +5,7 @@ This file describes how the training data is made and how the belief model is tr
 
 | Script | Stages | Settings | Code |
 |---|---|---|---|
-| `create_training_data.py` | `data_prepare`, `data_relevance`, `generate` | `experiments/configs/training_data.yaml` | `src/training_data`, `src/indexing_corpus_dataset/training_datasets` |
+| `create_training_data.py` | `data_prepare`, `data_relevance`, `generate` | `experiments/configs/training_data.yaml` | `src/data_component/training_runs`, `src/data_component/training_datasets` |
 | `train_belief_model.py` | `teacher`, `samples_prepare`, `sft`, `rl` | `experiments/configs/belief_training.yaml` | `src/belief_model_training` |
 | `train_dra_model.py` | none yet (a placeholder: deep research agent training is not written) | | |
 
@@ -102,8 +102,7 @@ A stage refuses the flags it does not take. `--limit` means the next N prepared 
 dra_inference stage runs in `generate` and `teacher`. The queries dra_inference runs at once are its auto value (by backend and GPUs; see the inference README); the YAML keys `generate.workers` (training data config) and `uq_stage.workers` override it (`null` = auto), with no flag. `sft` and `rl` take no dataset or agent flag: they train on
 the datasets and agents stage samples_prepare pooled, on the train split (val validates), from the prepared samples of the teacher `shared.belief_teacher`. `--subset` takes several splits, comma-separated like dra_inference's `--uq-method` (`--subset train,val`): the stage runs them in one job, one after the other in the given order, each with the same output as its own call; every split is checked before any runs. `--agent-model` takes several agents the same way (`--agent-model oss_20b,glm`; default `oss_20b`, empty: every agent of `runs.agent_models`): generate and teacher run each in turn, samples_prepare pools them.
 
-A training dataset of `runs.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`; today
-`trqa_ecommerce_val`, until its corpus is added) does not stop a stage: generate and teacher skip it with a
+A training dataset of `runs.training_datasets` that is not built yet (no `queries/{dataset}.jsonl`) does not stop a stage: generate and teacher skip it with a
 warning, samples_prepare without `--dataset` leaves it out and records it (`not_built` and a warning per split of
 `stats.json`), and sft and rl print the warning (and stop when it has been built since stage samples_prepare ran: run samples_prepare
 again). data_prepare and data_relevance on it fail as long as its source or corpus is missing.
@@ -185,11 +184,11 @@ where the relevant passages of the gold pages come from (judged or chunk 1).
 | `webshaper` | WebShaper | corpus_wiki_web | train / val |
 | `openresearcher` | OpenResearcher Gold-Doc (MiroVerse Voyager1.0 + WebDancer) | corpus_wiki_web | train / val |
 | `trqa_wiki12_val` | TRQA wiki1 + wiki2 validation | trqa_test's `wiki_partial` | train / val |
-| `trqa_ecommerce_val` | TRQA ecommerce validation (not built yet: needs the ecommerce corpus, added later) | trqa_test's `ecommerce` | train / val |
+| `trqa_ecommerce_val` | TRQA ecommerce validation | trqa_test's `ecommerce` | train / val |
 
 corpus_wiki_web is one corpus file, `DATA_ROOT/wiki_web/corpus/corpus_wiki_web.jsonl`, with its index in
 `DATA_ROOT/wiki_web/indices/` (`corpus_wiki_web_qwen3_emb_4b_Flat.index`), like an inference dataset's
-(`src/indexing_corpus_dataset/training_datasets/corpus/corpus_file.py`). Its rows: the original release's
+(`src/data_component/training_datasets/corpus/corpus_file.py`). Its rows: the original release's
 `wiki-25-512.jsonl` (Wikipedia 2025 in chunks of 512 tokens), then corpus_web, WebShaper's web gold pages (a build
 file of webshaper, `web_pages/corpus_web.jsonl` of its raw folder). Every id is a string. When corpus_web changes,
 webshaper's data_prepare writes the corpus again and its index must be built again
@@ -389,14 +388,14 @@ The TRQA datasets are built from the validation files of TRQA's release as downl
 queries, intermediate info, qrels): trqa_wiki12_val merges wiki1 and wiki2, trqa_ecommerce_val takes ecommerce. A
 query becomes one row of `queries/{dataset}.jsonl` and its members (values and documents), `property` (the label) and
 `aggregation` one line of `annotations/{dataset}.jsonl`; the qrels are TRQA's. Both search trqa_test's corpus
-(`wiki_partial`, `ecommerce`). The shared code is `training_datasets/trqa_val/`; its `files.annotation_line`
-also writes trqa_test's annotations (`src/indexing_corpus_dataset/trqa_test/build_trqa_test.py`), so the gold beliefs
+(`wiki_partial`, `ecommerce`). The shared code is `training_datasets/datasets/trqa_val/`; `annotation/trqa_files.annotation_line`
+also writes trqa_test's annotations (`src/data_component/trqa_test/build_trqa_test.py`), so the gold beliefs
 of training and inference are made from the same lines (`trqa_gold.MemberGoldBeliefs`; the member beliefs are
 given, the belief model adds the query's qualifiers to the property and the aggregate, `fact_gold.member_beliefs`). The members are named by
 the page titles of their documents (HTML entities unescaped), so trqa_ecommerce_val needs the ecommerce corpus on disk.
 The aliases of trqa_wiki12_val's members (Wikipedia redirects, Wikidata names), read by the belief init's entity
 precision / recall (`evaluation/uq/belief_model/init.py`), are in trqa_test's `annotations/entity_aliases.json`,
-built from `trqa_raw` (test and validation) by `src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py`, so
+built from `trqa_raw` (test and validation) by `src/data_component/trqa_test/build_entity_aliases.py`, so
 they need no build of the dataset; trqa_ecommerce_val is synthetic and has none.
 
 Left out of trqa_wiki12_val by data_prepare: the one query whose text is also a TRQA test query, and the 14 wiki2 ids that each name two
@@ -408,7 +407,7 @@ Its rows have the keys of the other training datasets' (source `trqa_wiki1` / `t
 
 ### Rows
 
-Each training dataset has one row per query (`training_datasets/annotation/rows.py`): the question, its answer, its
+Each training dataset has one row per query (`data_component/annotation/rows.py`): the question, its answer, its
 split and its gold passages. The rows hold no beliefs: the belief model's gold beliefs are made by stage teacher, as
 trqa_test's at inference (`gold_beliefs: annotation`, `belief_choice: true`; silver beliefs are the init on the question
 alone). On infoseek_hard and frames (multi-hop) and webshaper (multi-clue) the teacher writes them from the query's
@@ -448,13 +447,13 @@ generated in steps). The runs are dra_inference's
 so the documents and agent turns of every step are fixed, and the student's chains are run over the saved
 trajectories in belief model training. The runs are common to every training pipeline: nothing in them is the belief model's.
 
-**Episodes** (`src/training_data/runs.py`; with their gold beliefs: `src/belief_model_training/shared/runs.py`). An episode is a finished query of a run with a judged answer (a query whose judge failed is
+**Episodes** (`src/data_component/training_runs/runs.py`; with their gold beliefs: `src/belief_model_training/shared/runs.py`). An episode is a finished query of a run with a judged answer (a query whose judge failed is
 left out) and a final answer; belief model training adds its gold beliefs (`runs.read_gold_rows`: the teacher's banked ones, see stages teacher and samples_prepare): its search
 iterations and the
 answer turn's reasoning and answer as the uq stage reads them (`uncertainty_quantification.shared.read_saved_query`), y, its gold beliefs, and the run's corpus,
 retriever and passage cut. Documents are read from the corpus by id, as in the uq stage.
 
-**Statistics** (`src/training_data/stats.py`), printed and written to `stats/{dataset}_{split}_{retriever}_{agent}_{backend}.json`: episodes
+**Statistics** (`src/data_component/training_runs/stats.py`), printed and written to `stats/{dataset}_{split}_{retriever}_{agent}_{backend}.json`: episodes
 and the queries left out (gold beliefs not counted: they are banked by belief model training's stages teacher and samples_prepare), the agent's accuracy, the search iterations with a document per episode (mean, median,
 90th percentile, max; they set `samples_prepare.rl_max_chain_steps`).
 

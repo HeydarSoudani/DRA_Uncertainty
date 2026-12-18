@@ -54,7 +54,7 @@ case "$RETRIEVER" in
     *)                 ARGS=(--use_fp16 --max_length 512 --batch_size 512 --faiss_type Flat --save_embedding) ;;
 esac
 
-python -m indexing_corpus_dataset.indexing.index_builder \
+python -m data_component.indexing.index_builder \
     --retriever "$RETRIEVER" \
     --dataset "$DATASET" \
     "${ARGS[@]}"

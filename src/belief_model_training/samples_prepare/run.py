@@ -13,7 +13,7 @@ trained on together.  The agents prepared are the ones stages sft and rl
 train on (``runs.agent_models`` is only what an empty --agent-model
 means).
 
-A split's episodes (``training_data.runs``: finished, judged, answered) are
+A split's episodes (``data_component.training_runs.runs``: finished, judged, answered) are
 read once, without beliefs, and serve both phases of training, whose
 inputs differ:
 
@@ -70,8 +70,8 @@ import shutil
 from collections import Counter
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, TRAINING_SPLITS
-from training_data.runs import DocumentStore, Episode, built_datasets, dataset_built, find_run, not_built_message
+from data_component.layout import BUILT_DATASETS, TRAINING_SPLITS
+from data_component.training_runs.runs import DocumentStore, Episode, built_datasets, dataset_built, find_run, not_built_message
 from utils.io import read_jsonl, write_jsonl
 
 from ..shared.config import TRAIN, VAL, RunPaths, TrainingConfig

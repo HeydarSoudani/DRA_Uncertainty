@@ -1,5 +1,5 @@
 # ============================================================================
-# Default config for src/indexing_corpus_dataset/indexing/index_builder_test.py
+# Default config for src/data_component/indexing/index_builder_test.py
 # ============================================================================
 # Builds a small corpus (gold passages + distractors), indexes it, runs
 # retrieval, and reports entity recall — a smoke test for the index pipeline.

@@ -10,11 +10,11 @@ banked (the producer of a ``BankedBeliefSource`` over the gold bank,
                         dataset: ``layout.gold_beliefs_path``) with its
                         members, property and aggregation from its
                         annotation line (``layout.annotations_path``,
-                        ``training_datasets/annotation/facts.member_rows``)
+                        ``data_component/annotation/facts.member_rows``)
 
 The annotation lines of trqa_test and of the training datasets are made
 the same way from TRQA's intermediate info
-(``training_datasets/trqa_val/files.annotation_line``): one fact per
+(``data_component/annotation/trqa_files.annotation_line``): one fact per
 member, named by the page title of its first document.  Each member is
 one fact, "the <property> of <member> is [___]" with its value, a list
 value with its items (``member_facts``; the annotation line keeps no
@@ -37,8 +37,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from indexing_corpus_dataset.training_datasets.annotation.facts import read_member_rows
-from indexing_corpus_dataset.training_datasets.annotation.rows import value_texts
+from data_component.annotation.facts import read_member_rows
+from data_component.annotation.rows import value_texts
 
 from ..core.types import MULTI_MEMBER
 from .fact_gold import GoldFromFacts, gold_inputs, require_inputs

@@ -39,7 +39,7 @@ reached are made by stage samples_prepare, for the RL episodes it selects
 
 from typing import List, Optional
 
-from training_data.runs import dataset_built, find_run, not_built_message
+from data_component.training_runs.runs import dataset_built, find_run, not_built_message
 
 from ..shared.config import TrainingConfig
 from ..shared.inference import BASELINE_UQ_METHODS, belief_uq_dir, belief_uq_run, run_uq_stage
@@ -48,7 +48,7 @@ from ..shared.runs import gold_annotated, read_gold_rows, teacher_bank
 
 def run_teacher(cfg: TrainingConfig, dataset: str, splits: List[str], agent_models: List[str],
                 limit: Optional[int]) -> None:
-    from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, TRAINING_SPLITS
+    from data_component.layout import BUILT_DATASETS, TRAINING_SPLITS
 
     if dataset not in BUILT_DATASETS:
         raise SystemExit(f"--dataset {dataset}: stage teacher runs on a training dataset ({sorted(BUILT_DATASETS)})")
@@ -69,7 +69,7 @@ def redo_silver_fallbacks(run_dir, dataset: str, teacher: str, queries: List[str
     banked with fewer calls than the writer now makes (asked again,
     ``BankedBeliefSource``).  The uq stage then runs them again on gold
     beliefs.  Returns the queries removed."""
-    from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
+    from data_component.layout import GOLD_BELIEFS
     from utils.run_files import drop_uq_queries, load_uq_queries
 
     run = belief_uq_run(teacher, dataset, GOLD_BELIEFS)
@@ -87,8 +87,8 @@ def redo_silver_fallbacks(run_dir, dataset: str, teacher: str, queries: List[str
 def _teacher_split(cfg: TrainingConfig, dataset: str, split: str, agent_models: List[str],
                    limit: Optional[int]) -> None:
     """The teacher on one split, for each agent."""
-    from indexing_corpus_dataset.shared.dataset_loaders import load_queries
-    from indexing_corpus_dataset.shared.layout import DATASET_SPECS, GOLD_BELIEFS, dataset_root
+    from data_component.dataset_loaders import load_queries
+    from data_component.layout import DATASET_SPECS, GOLD_BELIEFS, dataset_root
     from utils.run_files import scan_queries
     from evaluation.shared.files import METRICS_FILE
 

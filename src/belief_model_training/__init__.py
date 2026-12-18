@@ -6,7 +6,7 @@ One student model (``shared.belief_student``, Qwen3.5-4B) learns the belief mode
 calls with the inference prompts: belief update, final score, and belief
 init (SFT: the teacher's good update and score calls, the gold beliefs as
 the init targets; RL: the own-init run).  It trains on the training data
-every pipeline shares (``training_data``, ``experiments/training/create_training_data.py``:
+every pipeline shares (``data_component``, ``experiments/training/create_training_data.py``:
 the training datasets with their train / val split, and the frozen agents'
 generated runs on them).  Four stages,
 ``experiments/training/train_belief_model.py --stage NAME``:

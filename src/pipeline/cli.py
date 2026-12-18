@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from indexing_corpus_dataset.shared.layout import (
+from data_component.layout import (
     apply_dataset_defaults, check_subset, dataset_root, default_corpus_path, default_index_dir,
 )
 from utils.documents import MAX_PASSAGE_TOKENS
@@ -163,7 +163,7 @@ def resolve_dataset_defaults(args) -> None:
     """Auto-select dataset-related CLI arguments that were left as None.
 
     Split, query key, relevance threshold and belief cap come from the
-    dataset's :data:`~indexing_corpus_dataset.shared.layout.DATASET_SPECS` entry.
+    dataset's :data:`~data_component.layout.DATASET_SPECS` entry.
     A subset that is not one of the dataset's (trqa_test, the training
     datasets: ``layout.valid_subsets``) stops the run.
     """

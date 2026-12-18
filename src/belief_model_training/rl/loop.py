@@ -83,6 +83,7 @@ seconds of every job's iterations, validations and checkpoints),
 ranks after the first.
 """
 
+import contextlib
 import hashlib
 import json
 import math
@@ -90,6 +91,7 @@ import multiprocessing
 import os
 import random
 import shutil
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -98,7 +100,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from tqdm import tqdm
 
-from training_data.runs import DocumentStore, Episode
+from data_component.training_runs.runs import DocumentStore, Episode
 from utils.models import SFT_DIR, student_weights
 from utils.progress import StepBar, elapsed_eta
 
@@ -678,9 +680,27 @@ def _finish(run_dir: Path, trainer, processor, paths: RunPaths, cfg: TrainingCon
 
 # ── The stage ───────────────────────────────────────────────────────────────
 
-def _spawned_rank(rank: int, world: int, port: int, cfg: TrainingConfig, log: str) -> None:
-    from ..sft.train import _run_log
+@contextlib.contextmanager
+def _run_log(path):
+    """stdout and stderr (the process's, libraries' included) appended to *path*."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        yield
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        for f in (fd, *saved):
+            os.close(f)
 
+
+def _spawned_rank(rank: int, world: int, port: int, cfg: TrainingConfig, log: str) -> None:
     try:
         with _run_log(log):
             try:

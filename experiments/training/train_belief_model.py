@@ -52,8 +52,7 @@ model's files only.
 
 The train split feeds both phases (SFT: the queries the teacher ran on;
 RL: every generated query), the val split validates both and is trained on
-by neither.  A training dataset not built yet (no queries file, e.g.
-trqa_ecommerce_val until its corpus is added) is skipped by the stages
+by neither.  A training dataset not built yet (no queries file) is skipped by the stages
 teacher and samples_prepare, with a warning.
 
 Settings: --config (YAML; sections shared, uq_stage, samples_prepare, sft,
@@ -86,7 +85,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from belief_model_training.shared.config import RL_BELIEFS, load_config
-from training_data.cli import agents_arg, config_overrides, given_flags, splits_arg
+from data_component.training_runs.cli import agents_arg, config_overrides, given_flags, splits_arg
 from utils.models import AGENT_BACKENDS, UQ_BACKENDS
 
 _CONFIG_DEFAULT = str(Path(__file__).resolve().parents[1] / "configs" / "belief_training.yaml")

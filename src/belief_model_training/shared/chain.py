@@ -37,8 +37,8 @@ failed gate, ``rl.rollout.gate_failed``).
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from indexing_corpus_dataset.shared.layout import DATASET_SPECS, extraction_kind
-from training_data.runs import DocumentStore, Episode
+from data_component.layout import DATASET_SPECS, extraction_kind
+from data_component.training_runs.runs import DocumentStore, Episode
 
 from .config import GOLD_INIT, SFT_TASKS
 

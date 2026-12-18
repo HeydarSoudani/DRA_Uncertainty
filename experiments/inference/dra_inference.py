@@ -76,7 +76,7 @@ warnings.filterwarnings("ignore", category=ResourceWarning, message=".*unclosed.
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 logging.getLogger("asyncio.sslproto").setLevel(logging.CRITICAL)
 
-from indexing_corpus_dataset.shared.layout import BELIEF_SOURCES, GOLD_BELIEFS, DATASETS
+from data_component.layout import BELIEF_SOURCES, DATASETS
 from uncertainty_quantification import UQ_METHODS, parse_methods
 from utils.paths import OUTPUT_ROOT
 

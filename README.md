@@ -43,12 +43,12 @@ src/
 ├── uncertainty_quantification/  uncertainty methods (registry UQ_METHODS: 20 methods in 16 folders of methods/,
 │                             e.g. methods/belief_model/ (beliefs, belief state, signals, judges),
 │                             methods/verbalized_confidence/, methods/white_box/ (4 methods)); shared/ (the saved run)
-├── training_data/            training data creation, common to the training pipelines: dataset build stages,
-│                             generated runs (dra_inference --stage generate), their episodes
 ├── belief_model_training/    teacher runs, sample preparation, SFT and RL of the belief model (teacher and
 │                             evaluation run dra_inference --stage uq)
 ├── evaluation/               scoring of a run, one package per metrics.md group
-├── indexing_corpus_dataset/  dataset download and index building
+├── data_component/           datasets on disk: layout, loaders, doc lookup, annotation rows; one folder per job:
+│                             download/, trqa_test/, indexing/, training_datasets/ (dataset build stages),
+│                             training_runs/ (generated runs, dra_inference --stage generate, their episodes)
 └── utils/                    shared leaf helpers (imports no other package): paths, models, documents,
                               citations, JSON/JSONL I/O, YAML configs, progress bars, run_files/ (the run directory)
 experiments/
@@ -92,24 +92,24 @@ Inference and training both read the datasets and indices built here.
 # copy them into trqa_raw/queries by hand (the downloader names each missing one; copies are in the repo's
 # data_raw/trqa_raw/queries). --out-dir / --corpus-dir move the release and the corpus. A subset whose corpus is not
 # on disk gets queries and qrels only (no annotations; the ecommerce corpus is not available yet).
-python src/indexing_corpus_dataset/download/download_datasets.py trqa --subset wiki1
-python src/indexing_corpus_dataset/trqa_test/build_trqa_test.py
+python src/data_component/download/download_datasets.py trqa --subset wiki1
+python src/data_component/trqa_test/build_trqa_test.py
 # The aliases of the gold entities of TRQA's wiki1 and wiki2 (test and validation, from trqa_raw: trqa_test and
 # trqa_wiki12_val), for the belief init's entity precision / recall: Wikipedia redirects and Wikidata names, read
 # from their APIs once (incremental) into trqa_test/annotations/entity_aliases.json.
-python src/indexing_corpus_dataset/trqa_test/build_entity_aliases.py
+python src/data_component/trqa_test/build_entity_aliases.py
 
 # neuclir  (subset: news | technical; 2024 news also writes report nuggets)
-python src/indexing_corpus_dataset/download/download_datasets.py neuclir --year 2024 --subset news
+python src/data_component/download/download_datasets.py neuclir --year 2024 --subset news
 
 # ragtime  (2025; queries, qrels, nuggets, English corpus)
-python src/indexing_corpus_dataset/download/download_datasets.py ragtime
+python src/data_component/download/download_datasets.py ragtime
 
 # browsecomp_plus  (corpus only)
-python src/indexing_corpus_dataset/download/download_datasets.py browsecomp_plus --skip-queries-qrels
+python src/data_component/download/download_datasets.py browsecomp_plus --skip-queries-qrels
 ```
 
-Canonical layout written under `$DRA_DATA_ROOT/<dataset>/` (`src/indexing_corpus_dataset/shared/layout.py`):
+Canonical layout written under `$DRA_DATA_ROOT/<dataset>/` (`src/data_component/layout.py`):
 
 ```
 queries/queries_{split}.jsonl     {"id","text","answer"?}
@@ -130,7 +130,7 @@ trqa_ecommerce_val search trqa_test's corpus.
 ### Build an index
 
 ```bash
-python -m indexing_corpus_dataset.indexing.index_builder \
+python -m data_component.indexing.index_builder \
     --retriever qwen3_emb_4b --dataset browsecomp_plus \
     --use_fp16 --max_length 4096 --batch_size 16 --faiss_type Flat --save_embedding
 ```
@@ -143,7 +143,7 @@ is therefore not rewritten by default when WebShaper's web pages change: webshap
 behind corpus_web, and `web.write_corpus: true` in the data section of the training config rewrites it.
 
 After such a rewrite only the web rows (corpus_web, always last in corpus_wiki_web) need encoding:
-`index_builder` with `--corpus_path` on corpus_web, then `src/indexing_corpus_dataset/indexing/merge_flat_index.py`
+`index_builder` with `--corpus_path` on corpus_web, then `src/data_component/indexing/merge_flat_index.py`
 puts those vectors after the wiki rows of the existing Flat index by streaming bytes (the 115 GB index is never
 loaded). Each part is `--index PATH` (all its rows) or `--index PATH:ROWS` (its first ROWS rows), in row order. Two
 modes: copy (`--out` a new file, written through a temporary file; needs the space of the whole merged index) and
@@ -153,7 +153,7 @@ same command in reverse; a rerun of an interrupted merge finishes it. No search 
 merged in place. `--self-test` only checks both modes against faiss (every run does so first).
 
 ```bash
-python src/indexing_corpus_dataset/indexing/merge_flat_index.py \
+python src/data_component/indexing/merge_flat_index.py \
     --out corpus_wiki_web_qwen3_emb_4b_Flat.index --index corpus_wiki_web_qwen3_emb_4b_Flat.index:11215099 \
     --index NEW_WEB_ROWS.index --backup OLD_WEB_ROWS.index   # NEW_WEB_ROWS: the index built on corpus_web
 ```
@@ -161,7 +161,7 @@ python src/indexing_corpus_dataset/indexing/merge_flat_index.py \
 To test a build, a small smoke index over gold and distractor passages checks entity recall:
 
 ```bash
-python src/indexing_corpus_dataset/indexing/index_builder_test.py \
+python src/data_component/indexing/index_builder_test.py \
     --retriever bge --dataset neuclir --query-limit 20
 ```
 

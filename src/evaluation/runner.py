@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
-from indexing_corpus_dataset.shared.layout import DATASET_SPECS
+from data_component.layout import DATASET_SPECS
 from utils.run_files import load_result_from_saved_files, load_uq_queries, uq_runs
 from utils.run_files.run_config import read_run_config, uq_config_of
 from utils.progress import step_iter

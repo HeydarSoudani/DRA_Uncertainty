@@ -153,7 +153,7 @@ class BeliefModelUQ(UQMethod):
         (``layout.effective_belief_source``, gold or silver) ends the name,
         so the runs of both sources of one model stay side by side, e.g.
         ``belief_model/qwen3.5_4b_vllm_silver``."""
-        from indexing_corpus_dataset.shared.layout import effective_belief_source
+        from data_component.layout import effective_belief_source
         source = effective_belief_source(options["belief_source"], dataset)
         return f"{super().run_name(uq_model_name, dataset, options)}_{source}"
 
@@ -171,7 +171,7 @@ class BeliefModelUQ(UQMethod):
         or unpinned) and what wrote the gold beliefs and its check version
         (None: none written from facts): beliefs of another producer or
         check version are made again."""
-        from indexing_corpus_dataset.shared.layout import effective_belief_source
+        from data_component.layout import effective_belief_source
 
         from ...shared.uq_llm import precision_pin
         from . import gold_producer
@@ -208,7 +208,7 @@ class BeliefModelUQ(UQMethod):
         final scorer, both on ``--uq-model`` (``build_belief_model``, as
         belief training builds it).  A ``vllm/`` model is served locally
         (``init.factory.belief_llm``), e.g. a trained belief model."""
-        from indexing_corpus_dataset.shared.layout import DATASET_SPECS
+        from data_component.layout import DATASET_SPECS
 
         from . import belief_llm, build_belief_model
         if self._source is None:

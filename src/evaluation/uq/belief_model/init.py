@@ -73,7 +73,7 @@ import unicodedata
 from collections import Counter
 from typing import Any, Dict, List, Optional, Set
 
-from indexing_corpus_dataset.shared.layout import SILVER_BELIEFS
+from data_component.layout import SILVER_BELIEFS
 from uncertainty_quantification.methods.belief_model import Belief, member_subject
 from utils.run_files.run_config import uq_config_of
 

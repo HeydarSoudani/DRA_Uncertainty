@@ -25,6 +25,5 @@ include = [
     "reasoner_component*",
     "uncertainty_quantification*",
     "belief_model_training*",
-    "training_data*",
-    "indexing_corpus_dataset*",
+    "data_component*",
 ]

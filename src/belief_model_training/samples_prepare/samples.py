@@ -48,8 +48,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
-from training_data.runs import DocumentStore, Episode
+from data_component.layout import GOLD_BELIEFS
+from data_component.training_runs.runs import DocumentStore, Episode
 
 from ..shared.chain import INIT, SCORE, UPDATE, ReplayClient, init_source, run_chain
 from ..shared.config import TrainingConfig
@@ -128,8 +128,8 @@ def teacher_ran(episodes: List[Episode], teacher: str) -> Tuple[List[Episode], D
 def _qrels(dataset: str, min_relevance_score: Optional[int]) -> Dict[str, Dict[str, int]]:
     """The qrels of *dataset* (every split) at *min_relevance_score*, as
     the evaluation reads a run's."""
-    from indexing_corpus_dataset.shared.dataset_loaders import load_qrels
-    from indexing_corpus_dataset.shared.layout import ALL_SPLIT, dataset_root
+    from data_component.dataset_loaders import load_qrels
+    from data_component.layout import ALL_SPLIT, dataset_root
 
     return load_qrels(dataset_root(dataset), ALL_SPLIT, min_relevance_score, dataset=dataset)
 
@@ -287,7 +287,7 @@ def init_samples(episodes: List[Episode], counts: Dict[str, Counter]) -> List[Di
     """The init samples of *episodes* (one split): per query, the init
     prompt on its question and its gold beliefs as the reply; *counts*
     (per dataset) gets the queries over the prompt's cap."""
-    from indexing_corpus_dataset.shared.layout import DATASET_SPECS
+    from data_component.layout import DATASET_SPECS
 
     out = []
     done: Set[Tuple[str, str]] = set()

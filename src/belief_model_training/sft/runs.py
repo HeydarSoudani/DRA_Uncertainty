@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from indexing_corpus_dataset.shared.layout import TRAINING_SPLITS
+from data_component.layout import TRAINING_SPLITS
 from utils.io import read_jsonl
 
 from ..shared.config import RunPaths, TrainingConfig

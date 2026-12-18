@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional
 
-from indexing_corpus_dataset.shared.dataset_loaders import load_qrels, load_split, queries_file, resolve_split_id
-from indexing_corpus_dataset.shared.layout import DATASET_SPECS, build_dataset_dir_name, index_path
+from data_component.dataset_loaders import load_qrels, load_split, queries_file
+from data_component.layout import DATASET_SPECS, build_dataset_dir_name, index_path, resolve_split_id
 from utils.run_files import scan_queries
 
 from .run_config import (
@@ -259,7 +259,7 @@ def prepare_run(data_path: str, output_path: str, agent_model: str, subset: Opti
             if retriever not in _SPARSE_RETRIEVERS:
                 # The row offsets of the corpus, built once here (minutes for
                 # the largest corpus) rather than by every generate worker.
-                from indexing_corpus_dataset.shared.doc_lookup import CorpusLookup
+                from data_component.doc_lookup import CorpusLookup
                 CorpusLookup(kwargs["corpus_path"]).ensure_index()
 
     return RunPlan(

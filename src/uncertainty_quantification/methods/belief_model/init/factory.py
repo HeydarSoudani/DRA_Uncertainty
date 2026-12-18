@@ -49,7 +49,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from indexing_corpus_dataset.shared.layout import (
+from data_component.layout import (
     ANNOTATION_GOLD, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path,
     effective_belief_source, extraction_kind,
 )
@@ -127,7 +127,7 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
             build = (f"build the dataset with experiments/training/create_training_data.py --stage data_prepare, "
                      f"then --stage data_relevance, --dataset {dataset}")
         else:
-            build = "build it with src/indexing_corpus_dataset/trqa_test/build_trqa_test.py"
+            build = "build it with src/data_component/trqa_test/build_trqa_test.py"
         missing = [p for p in (path, annotations) if not p.exists()]
         if missing:
             raise SystemExit(f"belief_source gold: {missing[0]} not found; {build}"

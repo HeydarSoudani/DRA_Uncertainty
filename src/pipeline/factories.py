@@ -10,7 +10,7 @@ component is built in one place.
 import os
 from typing import Optional, Tuple
 
-from indexing_corpus_dataset.shared.layout import DATASET_SPECS, query_max_length
+from data_component.layout import DATASET_SPECS, query_max_length
 from utils.models import (OPENROUTER_BASE_URL, agent_request_timeout, agent_sampling, agent_server_model,
                           agent_thinking, agent_tokens_per_call, effective_max_output_tokens, resolve_agent_backend)
 from searcher_component.shared.config import RetrieverConfig, get_reranker_configs

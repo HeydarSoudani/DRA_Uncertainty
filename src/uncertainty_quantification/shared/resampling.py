@@ -432,7 +432,7 @@ class ResamplingMethod(TrajectoryBaseline):
         hash, and the run's agent and searcher the samples are drawn with
         (with the index searched, by its file name: its folder may move;
         the agent's OpenRouter hosts as ``build_agent`` pins them now)."""
-        from indexing_corpus_dataset.shared.layout import index_path
+        from data_component.layout import index_path
         from utils.models import AGENT_OPENROUTER_PROVIDER
         agent, searcher = self._agent_section(), self._searcher_section()
         pin = AGENT_OPENROUTER_PROVIDER.get(self._internal_agent())
