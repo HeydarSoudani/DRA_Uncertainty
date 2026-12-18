@@ -43,15 +43,17 @@ src/
 ├── uncertainty_quantification/  uncertainty methods (registry UQ_METHODS: 20 methods in 16 folders of methods/,
 │                             e.g. methods/belief_model/ (beliefs, belief state, signals, judges),
 │                             methods/verbalized_confidence/, methods/white_box/ (4 methods)); shared/ (the saved run)
-├── belief_model_training/    teacher runs, filtering, SFT and RL of the belief model (teacher and evaluate run
-│                             dra_inference --stage uq)
+├── training_data/            training data creation, common to the training pipelines: dataset build stages,
+│                             generated runs (dra_inference --stage generate), their episodes
+├── belief_model_training/    teacher runs, sample preparation, SFT and RL of the belief model (teacher and
+│                             evaluation run dra_inference --stage uq)
 ├── evaluation/               scoring of a run, one package per metrics.md group
 ├── indexing_corpus_dataset/  dataset download and index building
 └── utils/                    shared leaf helpers (imports no other package): paths, models, documents,
                               citations, JSON/JSONL I/O, YAML configs, progress bars, run_files/ (the run directory)
 experiments/
 ├── inference/                dra_inference.py
-├── training/                 train_belief_model.py (the eight training stages)
+├── training/                 create_training_data.py (the training data), train_belief_model.py, train_dra_model.py (placeholder)
 └── configs/                  YAML defaults of every script
 scripts/                      Slurm wrappers (run_*.sh)
 data/                         belief banks ({dataset}/belief_bank/{kind}/{model}, training_datasets/belief_bank), the training

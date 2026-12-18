@@ -11,7 +11,7 @@ model, one group each, in the belief model table of ``metrics.md``
                       (evidence uptake) and on non-gold ones (false uptake);
                       QA datasets                           group ``belief update``;
                       step_labels: the label of each step (also the update
-                      rule of belief model training's stage filter)
+                      rule of belief model training's stage samples_prepare)
     update_issues.py  IssueEvaluator: update calls, the share failing the
                       format gate, and the issue table      group ``belief update``
     score.py          ScoreGoldEvaluator: each belief score's PRR@0.5 with a

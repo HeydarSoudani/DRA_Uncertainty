@@ -2,7 +2,7 @@
 """GPU check of stage rl (temporary; remove once stage rl has run on real data).
 
 Uses real episodes (the val split of --dataset with the teacher's gold
-beliefs, no filter files needed) and writes only under --out.
+beliefs, no prepared samples needed) and writes only under --out.
 
   --check engine   one GPU, in this order (the short tests first): the async
                    vLLM engine on the first chain count of --episodes; the
@@ -54,8 +54,8 @@ TEACHER = "qwen3.8_27b_vllm"
 def episodes(cfg, dataset: str, n: int):
     from belief_model_training.shared.runs import load_episodes
 
-    eps = load_episodes(cfg.inference_output, [dataset], "val", ["oss_20b"], cfg.shared.retriever, TEACHER,
-                        cfg.shared.agent_backend, tag="[check]")
+    eps = load_episodes(cfg.inference_output, [dataset], "val", ["oss_20b"], cfg.runs.retriever, TEACHER,
+                        cfg.runs.agent_backend, tag="[check]")
     eps = [e for e in eps if e.gold_beliefs]
     random.Random(0).shuffle(eps)
     return eps[:n]
@@ -160,7 +160,7 @@ def check_engine(args, cfg) -> None:
     from belief_model_training.rl.loop import rollout_groups, rollout_stats, rollout_sums, score_groups
     from belief_model_training.rl.rollout import AsyncRolloutEngine
     from belief_model_training.rl.trainer import BeliefPPOTrainer, Sample
-    from belief_model_training.shared.runs import DocumentStore
+    from training_data.runs import DocumentStore
     from belief_model_training.shared.student import end_of_turn_id, load_processor, text_tokenizer
 
     out_dir = Path(args.out)

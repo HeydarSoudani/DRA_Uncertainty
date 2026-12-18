@@ -3,8 +3,8 @@
 the final score's word and a group policy gradient (GRPO without the
 standard-deviation normalization) on the text sampled before it.
 
-The episodes are stage filter's (``filter/{teacher}/rl_episodes/{rl,val}.jsonl``): the train
-set from the ``rl`` split, the validation set from the ``val`` split
+The episodes are stage samples_prepare's (``samples/{teacher}/rl_episodes/{train,val}.jsonl``): the train
+set from the ``train`` split, the validation set from the ``val`` split
 (every training dataset and agent).  One process (rank) per GPU, each with
 its own vLLM engine and trainer replica on that GPU (``rl.dist``,
 ``rl.rollout``, ``rl.trainer``); one rank runs in this process.  Each
@@ -73,7 +73,7 @@ AUROC and Brier against the best so far; per checkpoint its time.
 Outputs (``{student}/rl/`` or ``{student}/rl_own_init/`` from the base
 student; ``{student}/sft/runs/{name}/rl/`` or ``.../rl_own_init/`` from SFT
 run *name*): ``config.json``
-(the fingerprint, the settings, the filter's stats), ``metrics.jsonl`` (one
+(the fingerprint, the settings, the stats of stage samples_prepare), ``metrics.jsonl`` (one
 line per iteration, with the totals so far: chains, generated tokens, the
 seconds of every job's iterations, validations and checkpoints),
 ``validation.jsonl`` (one line per validation), ``train_log/`` (per chain:
@@ -98,16 +98,16 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 from tqdm import tqdm
 
+from training_data.runs import DocumentStore, Episode
 from utils.models import SFT_DIR, student_weights
 from utils.progress import StepBar, elapsed_eta
 
-from ..filtering.run import load_selected_episodes, read_filter_stats
+from ..samples_prepare.run import load_selected_episodes, read_samples_stats
 from ..shared.calibration import calibration_metrics
 from ..shared.chain import SCORE, ChainResult
-from ..shared.config import RunPaths, TrainingConfig
+from ..shared.config import TRAIN, VAL, RunPaths, TrainingConfig
 from ..shared.labels import label_rows
 from ..shared.reward import TRUNCATED, chain_gate, expected_reward, label_scale, mean, score_reward
-from ..shared.runs import DocumentStore, Episode
 from ..shared.train_log import (
     RL_CHAINS, RL_FILES, RL_VAL_ROWS, RL_VAL_SAMPLES, TRAIN_LOG, append_rows, drop_rows_after, log_path,
 )
@@ -435,13 +435,11 @@ def _digest(path: Path) -> Optional[str]:
 
 def fingerprint(cfg: TrainingConfig, paths: RunPaths, init: str) -> Dict[str, Any]:
     """What makes the run's model: a run made with another one is not resumed."""
-    from ..filtering.run import RL_SETS
-
     rl = {k: v for k, v in cfg.to_dict()["rl"].items() if k not in _NOT_IN_FINGERPRINT}
     return {"student": cfg.shared.belief_student, "teacher": cfg.teacher, "init_model": init,
             "max_seq_len": cfg.shared.max_seq_len, "seed": cfg.shared.seed,
             "lora_target_modules": list(cfg.sft.lora_target_modules), "rl": rl,
-            "episodes_sha256": {s: _digest(paths.rl_episodes(RL_SETS[s])) for s in ("train", "val")}}
+            "episodes_sha256": {s: _digest(paths.rl_episodes(s)) for s in (TRAIN, VAL)}}
 
 
 def check_fingerprint(run_dir: Path, expected: Dict[str, Any]) -> None:
@@ -506,10 +504,11 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
     if ranks.main:
         run_dir.mkdir(parents=True, exist_ok=True)
 
-    episodes = load_selected_episodes(cfg, paths, "train", tag=f"{TAG} rl")
-    val = load_selected_episodes(cfg, paths, "val", tag=f"{TAG} val")
+    episodes = load_selected_episodes(cfg, paths, TRAIN, tag=f"{TAG} rl")
+    val = load_selected_episodes(cfg, paths, VAL, tag=f"{TAG} val")
     if not episodes:
-        raise SystemExit(f"{TAG} no rl episode: run --stage generate on the rl split, then --stage filter")
+        raise SystemExit(f"{TAG} no rl episode: run create_training_data.py --stage generate on the train split, "
+                         "then --stage samples_prepare")
     random.Random(sh.seed).shuffle(val)
     if rc.val_max_episodes is not None:
         val = val[:rc.val_max_episodes]
@@ -721,7 +720,12 @@ def run_rl(cfg: TrainingConfig) -> None:
     if status and status.get("status") == "done":
         print(f"{TAG} {run_dir} is done ({paths.rl_final(rc.beliefs, sft_run)}, served as {paths.rl_name(rc.beliefs, sft_run)}): remove that folder to train it again")
         return
-    filter_stats = read_filter_stats(cfg, paths, TAG, ("rl",))
+    samples_stats = read_samples_stats(cfg, paths, TAG)
+    train_file = paths.rl_episodes(TRAIN)
+    if not train_file.exists() or train_file.stat().st_size == 0:
+        # Before the run's folder is made: nothing to train on.
+        raise SystemExit(f"{TAG} no rl episode in {train_file}: run create_training_data.py --stage generate on the "
+                         f"{TRAIN} split, then --stage samples_prepare --subset {TRAIN}")
     fp = fingerprint(cfg, paths, init)
     check_fingerprint(run_dir, fp)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -737,7 +741,7 @@ def run_rl(cfg: TrainingConfig) -> None:
         for path in [run_dir / METRICS_FILE, run_dir / VAL_FILE] + [log_path(run_dir, n) for n in RL_FILES]:
             drop_rows_after(path, "iteration", state["iteration"])
     _write_json(run_dir / CONFIG_FILE, {"fingerprint": fp, "config": cfg.to_dict(), "init_model": init,
-                                        "filter": filter_stats})
+                                        "samples_prepare": samples_stats})
 
     gpus = visible_gpus()
     if not gpus:

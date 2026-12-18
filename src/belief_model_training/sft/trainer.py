@@ -22,7 +22,7 @@ validation samples: the last epoch's) is merged into ``final/`` and kept as
 that is not finite stops the run (marked failed).
 
 Files of a run (``{student}/sft/runs/{name}/``): ``config.json`` (the
-fingerprint, the settings, the filter's stats), ``metrics.json`` (status,
+fingerprint, the settings, the stats of stage samples_prepare), ``metrics.json`` (status,
 per epoch the train loss (and per task), the validation loss per task and
 per dataset, the score check and its seconds; the score check before
 training, best epoch, sample and reply-token counts per task, tokens per
@@ -53,9 +53,9 @@ from tqdm import tqdm
 from utils.models import student_weights
 from utils.progress import StepBar, elapsed_eta
 
-from ..filtering.sample_files import SETS, read_sft_samples
+from ..samples_prepare.sample_files import read_sft_samples
 from ..shared.chain import SCORE
-from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
+from ..shared.config import SFT_TASKS, TRAIN, VAL, RunPaths, TrainingConfig
 from ..shared.student import (
     load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer, tokenize_sample,
 )
@@ -83,7 +83,7 @@ VAL_REPORT_EVERY = 0.25
 class SampleSets:
     """The tokenized samples of the stage: per task, the train and val ones
     and the number dropped as longer than ``shared.max_seq_len``; ``queries``:
-    per set and dataset, the queries used and those of the filter's file
+    per set and dataset, the queries used and those of the prepared file
     (fewer used with ``sft.query_fraction`` below 1)."""
     train: Dict[str, List[Dict[str, List[int]]]] = field(default_factory=dict)
     val: Dict[str, List[Dict[str, List[int]]]] = field(default_factory=dict)
@@ -104,16 +104,16 @@ class SampleSets:
 
 def load_sample_sets(processor, paths: RunPaths, max_length: int, query_fraction: float = 1.0,
                      seed: int = 0) -> SampleSets:
-    """The filter's samples (``sft_samples/{sft,val}.jsonl``), tokenized as the inference server prompts;
+    """The prepared samples (``sft_samples/{train,val}.jsonl``), tokenized as the inference server prompts;
     with *query_fraction* below 1 those of that share of each set's queries (``select_queries``, *seed*).
     A sample keeps its task, dataset, qid, agent and y (the logs per task and dataset); a val score
     sample also its reply and the teacher's word (``score_check``)."""
     rows = []
     sets = SampleSets(dropped={"train": {}, "val": {}})
-    for name, split in SETS.items():
-        if not paths.sft_samples(split).exists():
+    for name in (TRAIN, VAL):   # the splits are the sets
+        if not paths.sft_samples(name).exists():
             continue
-        of_set = read_sft_samples(paths.sft_samples(split))
+        of_set = read_sft_samples(paths.sft_samples(name))
         used = select_queries(of_set, query_fraction, seed)
         total = select_queries(of_set, 1.0, seed)
         sets.queries[name] = {d: {"used": len(used[d]), "of": len(total[d])} for d in total}
@@ -317,7 +317,7 @@ def _peak_memory_gb(device: torch.device) -> Optional[float]:
 
 
 def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, sets: SampleSets,
-              fp: Dict[str, Any], filter_stats: Dict[str, Any]) -> None:
+              fp: Dict[str, Any], samples_stats: Dict[str, Any]) -> None:
     """Trains run *spec* to its ``final/`` (resumed from its latest checkpoint when there is one)."""
     from peft import LoraConfig, TaskType, get_peft_model
     from transformers import get_linear_schedule_with_warmup
@@ -330,8 +330,8 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     budget = sc.max_tokens_per_micro_batch or sh.max_seq_len
     train = sets.train_list(sc.task_repeat)
     if not train:
-        raise SystemExit(f"{tag} no train sample in {paths.sft_samples('sft')}: run the stages generate and "
-                         "teacher on the sft and val splits, then filter")
+        raise SystemExit(f"{tag} no train sample in {paths.sft_samples(TRAIN)}: run the stages generate "
+                         "(create_training_data.py) and teacher on the train and val splits, then samples_prepare")
     val = {task: samples for task, samples in sets.val.items() if samples}
     lengths = [len(s["input_ids"]) for s in train]
     replies = [batching.reply_tokens(s) for s in train]
@@ -340,7 +340,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     warmup_steps = math.ceil(total_steps * sc.warmup_ratio)
 
     write_json(run_dir / RUN_CONFIG_FILE, {"run": spec.name, "fingerprint": fp, "config": cfg.to_dict(),
-                                           "queries": sets.queries, "filter": filter_stats})
+                                           "queries": sets.queries, "samples_prepare": samples_stats})
     torch.manual_seed(spec.seed)
     random.seed(spec.seed)
     weights = student_weights(sh.belief_student)
@@ -393,7 +393,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
 
     trainable, total = model.get_nb_trainable_parameters()
     print("\n".join([
-        f"{tag} SFT of {sh.belief_student} ({weights}) on the samples of {paths.sft_samples('sft').parent}",
+        f"{tag} SFT of {sh.belief_student} ({weights}) on the samples of {paths.sft_samples(TRAIN).parent}",
         f"  LoRA           r {sc.lora_r}, alpha {sc.lora_alpha}, dropout {sc.lora_dropout}; "
         f"trainable {trainable / 1e6:.1f}M of {total / 1e9:.2f}B parameters",
         *describe(sets, sh.max_seq_len, sc.task_repeat),

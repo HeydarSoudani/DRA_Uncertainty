@@ -38,7 +38,7 @@ request_timeout: 300            # HTTP request timeout (s) of an agent's LLM cal
 
 # ── Dataset (null = per-dataset default in layout.DATASET_SPECS) ──────────────
 data_path: null                 # Path to dataset directory
-subset: null                    # trqa_test: wiki1|wiki2|ecommerce; training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): sft|rl|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run
+subset: null                    # trqa_test: wiki1|wiki2|ecommerce; training datasets (infoseek_hard, frames, webshaper, trqa_wiki12_val, trqa_ecommerce_val): train|val|all; neuclir: news|technical; browsecomp_plus: test; ragtime: unused. Another subset of trqa_test or a training dataset stops the run
 dataset_year: null              # neuclir: '2023'|'2024'; ragtime: '2025'
 query_key: null                 # JSONL key for query text. neuclir: request|topic_title|topic_description|topic_narrative; ragtime: text|title
 qrels_data_path: null           # Path to load qrels from (defaults to data_path)

@@ -1,29 +1,30 @@
 """Stage teacher: the teacher's beliefs over the generated trajectories.
 
-Per agent (``--agent-model``, a comma list; empty: ``shared.agent_models``),
+Per agent (``--agent-model``, a comma list; empty: ``runs.agent_models``),
 ``dra_inference --stage uq --uq-method belief_model,verbalized_confidence
 --uq-model {name} --uq-backend {backend}`` (``shared.belief_teacher`` or --belief-teacher, on
-``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``sft``, ``rl`` or ``val``
+``shared.teacher_backend``, passed as dra_inference's hidden uq_backend) on the ``train`` or ``val``
 split (several: one after the other, in the given order, all checked before any runs): the teacher belief model over the saved trajectories (the uq run
 ``belief_model/{teacher}_gold``, ``uq/belief_model/{teacher}_gold/`` of the run;
 *teacher*: its label ``{name}_{backend}``, ``TrainingConfig.teacher``), the
-SFT samples of stage filter (sft, val; stage filter does not read it on
-rl), and its evaluation (s_T against y) in the
+SFT samples of stage samples_prepare, and its evaluation (s_T against y) in the
 run's ``eval/metrics.md`` (``uq_method`` ``belief_model/{teacher}_gold``), next
 to the agent's verbalized confidence (``uq/verbalized_confidence/``, uq_method
 ``verbalized_confidence``; no LLM call), the baseline it is compared with
 (``shared.inference.BASELINE_UQ_METHODS``).  The
 uq stage is pinned to the gold beliefs
 (``--belief-source gold``), the beliefs every chain of training starts
-from (``chain.gold_belief_source``).  On the ``rl`` split the teacher is
-optional: only its evaluation reads it.
+from (``chain.gold_belief_source``).  The train queries the teacher ran
+on are the ones with SFT samples: ``limit`` on the train split sets how
+many (the RL episodes need no teacher run, only its gold beliefs); run it
+on the whole val split, the validation set of SFT and RL.
 The stage resumes (the queries already done are skipped, except those
 saved on silver beliefs whose gold beliefs can now be had: banked since,
 or a rejection asked again with retries, ``redo_silver_fallbacks``; not with ``limit``) and runs only
 over finished trajectories of the queries with facts (``runs.gold_annotated``,
 passed as ``--query-ids-file``: a query without them would run on silver
 beliefs, which no training stage uses); ``limit`` caps the queries it
-runs.  A training dataset not built yet is skipped with a warning.
+runs (the next N not done yet).  A training dataset not built yet is skipped with a warning.
 
 Belief init runs per query inside the uq stage, right before the
 query's updates: the gold beliefs (made from the dataset's annotation
@@ -31,34 +32,29 @@ with the teacher's texts, as trqa_test's at inference; the TRQA datasets:
 their members; infoseek_hard, frames, webshaper, openresearcher: their facts) are read
 from the dataset's gold bank, or made and added to it.  So ``limit``
 queries make at most ``limit`` belief lists; they are also the targets
-of the init samples.  The gold beliefs of the rl and val episodes no
-teacher run reached are made by stage filter, for what it selects
+of the init samples.  The gold beliefs of the episodes no teacher run
+reached are made by stage samples_prepare, for the RL episodes it selects
 (``runs.bank_teacher_beliefs``).
 """
 
 from typing import List, Optional
 
-from ..shared.config import TrainingConfig
-from ..shared.inference import (
-    BASELINE_UQ_METHODS, belief_uq_dir, belief_uq_run, run_dra_inference,
-)
-from ..shared.runs import dataset_built, find_run, gold_annotated, not_built_message, read_gold_rows, teacher_bank
+from training_data.runs import dataset_built, find_run, not_built_message
 
-#: The splits whose trajectories get the teacher's beliefs (the SFT
-#: sample sets, ``filtering.sample_files.SETS``, and the RL episode sets,
-#: ``filtering.run.RL_SETS``).
-TEACHER_SPLITS = ("sft", "rl", "val")
+from ..shared.config import TrainingConfig
+from ..shared.inference import BASELINE_UQ_METHODS, belief_uq_dir, belief_uq_run, run_uq_stage
+from ..shared.runs import gold_annotated, read_gold_rows, teacher_bank
 
 
 def run_teacher(cfg: TrainingConfig, dataset: str, splits: List[str], agent_models: List[str],
                 limit: Optional[int]) -> None:
-    from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
+    from indexing_corpus_dataset.shared.layout import BUILT_DATASETS, TRAINING_SPLITS
 
     if dataset not in BUILT_DATASETS:
         raise SystemExit(f"--dataset {dataset}: stage teacher runs on a training dataset ({sorted(BUILT_DATASETS)})")
     for split in splits:
-        if split not in TEACHER_SPLITS:
-            raise SystemExit(f"--subset {split}: the teacher runs on {list(TEACHER_SPLITS)} only")
+        if split not in TRAINING_SPLITS:
+            raise SystemExit(f"--subset {split}: the teacher runs on {list(TRAINING_SPLITS)} only")
     if not dataset_built(dataset):
         print(f"[stage teacher] WARNING {not_built_message(dataset)}")
         return
@@ -82,7 +78,7 @@ def redo_silver_fallbacks(run_dir, dataset: str, teacher: str, queries: List[str
     if not fallbacks:
         return []
     texts = read_gold_rows(dataset, None)
-    bank = teacher_bank(dataset, teacher, GOLD_BELIEFS)
+    bank = teacher_bank(dataset, teacher)
     redo = [qid for qid in fallbacks if qid in texts and bank.status(qid, texts[qid]["text"]) in ("beliefs", "redo")]
     drop_uq_queries(run_dir, run, redo)
     return redo
@@ -106,9 +102,10 @@ def _teacher_split(cfg: TrainingConfig, dataset: str, split: str, agent_models: 
     if not queries:
         return
     for agent_model in agent_models:
-        run_dir = find_run(cfg.inference_output, dataset, split, cfg.shared.retriever, agent_model, cfg.shared.agent_backend)
+        run_dir = find_run(cfg.inference_output, dataset, split, cfg.runs.retriever, agent_model, cfg.runs.agent_backend)
         if run_dir is None:
-            print(f"\n[stage teacher] {dataset}/{split}/{agent_model}: no run; run --stage generate on this split first")
+            print(f"\n[stage teacher] {dataset}/{split}/{agent_model}: no run; run create_training_data.py --stage "
+                  "generate on this split first")
             continue
         finished = len(set(scan_queries(run_dir)[0]) & set(queries))
         print(f"\n[stage teacher] {dataset}/{split}/{agent_model}: teacher {teacher} over {finished} finished "
@@ -121,8 +118,8 @@ def _teacher_split(cfg: TrainingConfig, dataset: str, split: str, agent_models: 
         if redo:
             print(f"[stage teacher] {dataset}/{split}/{agent_model}: {len(redo)} queries saved on silver beliefs "
                   "(gold beliefs rejected) run again: their gold beliefs are asked again")
-        run_dra_inference(cfg, stage="uq", dataset=dataset, subset=split, agent_model=agent_model,
-                          uq_model=teacher, belief_source=GOLD_BELIEFS, limit=limit, query_ids=queries)
+        run_uq_stage(cfg, dataset=dataset, subset=split, agent_model=agent_model, uq_model=teacher,
+                     belief_source=GOLD_BELIEFS, limit=limit, query_ids=queries)
         print(f"[stage teacher] {dataset}/{split}/{agent_model}: teacher beliefs in "
               f"{belief_uq_dir(run_dir, teacher, dataset, GOLD_BELIEFS).relative_to(run_dir)}/, s_T against y in {run_dir / METRICS_FILE} "
               f"(next to {', '.join(BASELINE_UQ_METHODS)})")

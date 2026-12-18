@@ -1,23 +1,23 @@
-"""The split of a training dataset for belief model training: the
-``split`` field of each row of the dataset's queries file
-(``annotation/rows.py``).  Every query of every dataset is split into
-``sft``, ``rl`` and ``val`` with the shares of the ``split`` config
-section.
+"""The split of a training dataset: the ``split`` field of each row of the
+dataset's queries file (``annotation/rows.py``).  Every query of every
+dataset is split into ``train`` and ``val`` with the shares of the
+``split`` config section.
 
-    sft   SFT samples (dra_inference in monitor mode, the teacher's replies)
-    rl    RL prompts (dra_inference in off mode)
-    val   validation of SFT and RL (monitor mode, the teacher's beliefs)
+    train   what a training pipeline trains on, in every phase (belief
+            model training: its SFT samples and its RL episodes are both
+            drawn from it)
+    val     the hold-out of every training pipeline (validation of SFT and
+            RL), never trained on
 
-A query keeps the split it has in the queries file, so a build after the
-dataset has grown (``--limit``) moves no query.  The new queries are taken
-in the order of a hash of their id (not the source order) and each goes to
-the split furthest below its share, so the shares hold at every dataset
-size (20 queries: 6 sft, 12 rl, 2 val).  Training leaves out a query whose
-gold beliefs the teacher did not make
-(``belief_model_training.shared.runs.read_gold_rows``).  The splits are views of
-the one queries file: ``dataset_loaders`` reads split ``sft`` of a dataset
-as the rows with that ``split`` (and their qrels), so dra_inference runs
-``--subset sft`` as on any dataset.
+The split is made here, in the data creation, so every training pipeline
+holds out the same queries.  A query keeps the split it has in the queries
+file, so a build after the dataset has grown (``--limit``) moves no query.
+The new queries are taken in the order of a hash of their id (not the
+source order) and each goes to the split furthest below its share, so the
+shares hold at every dataset size (20 queries: 18 train, 2 val).  The
+splits are views of the one queries file: ``dataset_loaders`` reads split
+``train`` of a dataset as the rows with that ``split`` (and their qrels),
+so dra_inference runs ``--subset train`` as on any dataset.
 
 The shares and the per-split counts are recorded in the ``split`` section of
 ``stats.json``; a split with other shares than the recorded ones is refused.

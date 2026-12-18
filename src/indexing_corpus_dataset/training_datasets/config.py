@@ -6,7 +6,7 @@ openresearcher), used
 by stage data_relevance.  The sources and the filters are fixed in code
 (``datasets/``).
 
-The ``data`` section of ``experiments/configs/belief_training.yaml`` has the same
+The ``data`` section of ``experiments/configs/training_data.yaml`` has the same
 sections and keys as the dataclasses below, except the models of the fact
 writer and the judge and the fact writer's backend: the CLI flags
 ``--fact-model``, ``--judge-model`` and ``--fact-backend`` (defaults
@@ -63,10 +63,9 @@ class WebConfig:
 
 @dataclass
 class SplitConfig:
-    """The shares of the full queries of a dataset in the splits ``sft``,
-    ``rl`` and ``val`` (``pipeline/splits.py``), summing to 1."""
-    sft: float = 0.3
-    rl: float = 0.6
+    """The shares of the full queries of a dataset in the splits ``train``
+    and ``val`` (``pipeline/splits.py``), summing to 1."""
+    train: float = 0.9
     val: float = 0.1
 
     def shares(self) -> Dict[str, float]:

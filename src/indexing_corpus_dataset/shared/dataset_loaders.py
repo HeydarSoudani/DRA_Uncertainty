@@ -8,7 +8,7 @@ The on-disk layout, path builders, split-id rule, and record schemas live in
 All functions take an explicit ``data_path`` so they work regardless of the
 current working directory.  A training dataset (``layout.BUILT_DATASETS``)
 is found by its name (the ``dataset`` argument): every split is in one
-file, ``queries/{dataset}.jsonl``; split ``sft``, ``rl`` or ``val`` is a
+file, ``queries/{dataset}.jsonl``; split ``train`` or ``val`` is a
 view of it (``layout.is_split_view``): the rows with that ``split`` and
 their qrels.
 """

@@ -48,7 +48,7 @@ python experiments/inference/dra_inference.py \
 
 | Flag | Values |
 |---|---|
-| `--dataset`, `--subset` | `trqa_test` (`wiki1` / `wiki2` / `ecommerce`), `neuclir` (`news` / `technical`), `browsecomp_plus`, `ragtime`, the training datasets `infoseek_hard`, `frames`, `webshaper`, `trqa_wiki12_val`, `trqa_ecommerce_val` (the split: `sft` / `rl` / `val` / `all`); unset subset = the dataset's default; another subset of trqa_test or a training dataset stops the run, as does a missing queries file, or (stage generate) a missing corpus or index |
+| `--dataset`, `--subset` | `trqa_test` (`wiki1` / `wiki2` / `ecommerce`), `neuclir` (`news` / `technical`), `browsecomp_plus`, `ragtime`, the training datasets `infoseek_hard`, `frames`, `webshaper`, `trqa_wiki12_val`, `trqa_ecommerce_val` (the split: `train` / `val` / `all`); unset subset = the dataset's default; another subset of trqa_test or a training dataset stops the run, as does a missing queries file, or (stage generate) a missing corpus or index |
 | `--retriever` | must have an index built for the dataset |
 | `--agent-model` | the agent; its LLM is picked automatically (`src/utils/models.py`) |
 | `--stage` | `generate`, `uq`, `eval`, `all` (default); see below |

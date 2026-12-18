@@ -40,9 +40,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 import torch
 
+from training_data.runs import DocumentStore, Episode
+
 from ..shared.chain import CallRecord, ChainClient, ChainResult, run_chain
 from ..shared.reward import TRUNCATED, step_passes
-from ..shared.runs import DocumentStore, Episode
 from ..shared.student import chat_prompt, text_tokenizer
 
 #: The IPC buffer of a weight update (one chunk of the merged weights at a time).

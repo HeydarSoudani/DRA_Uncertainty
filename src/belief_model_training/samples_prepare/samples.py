@@ -1,6 +1,7 @@
-"""The SFT samples (stage filter): the teacher's good calls on the sft (train)
-and val (validation) splits, as (messages, reply) pairs, for one student
-trained on the three calls of the belief model (init, update, score).
+"""The SFT samples (stage samples_prepare): the teacher's good calls on the
+train and val splits, as (messages, reply) pairs, for one student trained
+on the three calls of the belief model (init, update, score).  A split's
+samples come from the episodes the teacher ran on (``teacher_ran``).
 
 **Update and final score.**  The teacher's beliefs of an episode (its
 line of ``uq/belief_model/{teacher}_gold/queries.jsonl`` of the generated run and
@@ -20,12 +21,12 @@ its record) was answered to the retry prompt, not to the first one, so it
 gives no sample (``retried``).  The replayed steps are labelled against
 the gold documents of the dataset's qrels at the run's
 ``min_relevance_score`` (``evaluation.uq.belief_model.step_labels``, the
-labels of the evidence uptake), then the rules of ``filtering.rules``
+labels of the evidence uptake), then the rules of ``samples_prepare.rules``
 keep the good calls, each with its bucket, and balance the set (pooled
 over every dataset): the score samples by y, the neutral update samples
 50/50 with the other update samples.
 
-**Init.**  One sample per query of the split's episodes (each query once,
+**Init.**  One sample per query of the split's episodes the teacher ran on (each query once,
 whatever its agents): the init prompt of the dataset (its shape and cap;
 the question only, as at inference) and the query's gold beliefs (made
 from the facts with the init prompt, in the query's wording, the beliefs
@@ -35,9 +36,9 @@ query with more gold beliefs than the prompt's cap gives none
 
 Each sample: ``{task, bucket, dataset, qid, agent_model, step, y,
 messages, completion}`` (``task``: init, update or score; ``bucket``:
-``filtering.rules``; ``agent_model``, ``step`` and ``y`` None on an init
+``samples_prepare.rules``; ``agent_model``, ``step`` and ``y`` None on an init
 sample; a score sample also has ``wep`` and ``supported``), written in the
-format of ``filtering.sample_files``.
+format of ``samples_prepare.sample_files``.
 """
 
 import json
@@ -47,21 +48,24 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
+from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
+from training_data.runs import DocumentStore, Episode
+
 from ..shared.chain import INIT, SCORE, UPDATE, ReplayClient, init_source, run_chain
 from ..shared.config import TrainingConfig
-from indexing_corpus_dataset.shared.layout import GOLD_BELIEFS
-
 from ..shared.inference import belief_schema_version, belief_uq_run
 from ..shared.reward import score_probability, step_passes
-from ..shared.runs import DocumentStore, Episode
 from .rules import (
     INIT_BUCKET, balance_y, cap_neutral, score_bucket, score_drop_reason, unclean_issues,
     update_bucket, update_drop_reason,
 )
-from .sample_files import SETS
 
+TAG = "[stage samples_prepare]"
 #: The call kinds, in the order of the stats.
 TASKS = (INIT, UPDATE, SCORE)
+#: Outcomes of an episode the teacher did not run on (stage teacher not run
+#: on its run, or not on its query): it is no episode of the SFT samples.
+NO_TEACHER = ("no_teacher_run", "no_teacher_belief")
 #: Outcome of an episode whose teacher run was saved on silver beliefs
 #: while the query has gold beliefs now (made since): stage teacher runs
 #: it again on them (``teacher.run.redo_silver_fallbacks``).
@@ -100,6 +104,26 @@ def _teacher_run(run_dir: Path, teacher: str, dataset: str) -> Tuple[str, Option
     return "ok", load_uq_queries(run_dir, run)
 
 
+def teacher_ran(episodes: List[Episode], teacher: str) -> Tuple[List[Episode], Dict[str, Counter]]:
+    """The *episodes* the *teacher* ran on (its uq run has their query),
+    the ones the SFT samples of a split are made from, and the others per
+    dataset and reason (``{dataset: {reason: n}}``, ``NO_TEACHER``)."""
+    kept: List[Episode] = []
+    left_out: Dict[str, Counter] = {}
+    for ep in episodes:
+        outcome, queries = _teacher_run(Path(ep.run_dir), teacher, ep.dataset)
+        if queries is not None and ep.qid not in queries:
+            outcome = "no_teacher_belief"
+        if outcome in NO_TEACHER:
+            left_out.setdefault(ep.dataset, Counter())[outcome] += 1
+        else:
+            kept.append(ep)
+    for dataset, reasons in sorted(left_out.items()):
+        print(f"{TAG} {dataset}: {sum(reasons.values())} episodes the teacher did not run on "
+              f"({dict(reasons)}); no SFT sample from them")
+    return kept, left_out
+
+
 @lru_cache(maxsize=None)
 def _qrels(dataset: str, min_relevance_score: Optional[int]) -> Dict[str, Dict[str, int]]:
     """The qrels of *dataset* (every split) at *min_relevance_score*, as
@@ -127,15 +151,14 @@ def relevant_of(episode: Episode) -> Set[str]:
 
 def _read_teacher(episode: Episode, teacher: str):
     """``(outcome, steps, final)`` of the teacher's belief records of
-    *episode* (outcome ``ok``, else why they are not usable)."""
+    *episode*, one the teacher ran on (``teacher_ran``); outcome ``ok``,
+    else why they are not usable."""
     from utils.run_files import read_uq_query
 
     outcome, queries = _teacher_run(Path(episode.run_dir), teacher, episode.dataset)
     if queries is None:
         return outcome, [], None
-    query = queries.get(episode.qid)
-    if query is None:
-        return "no_teacher_belief", [], None
+    query = queries[episode.qid]   # the teacher ran on it (``teacher_ran``)
     if (query.meta.get("belief_info") or {}).get("gold_missing"):
         # Saved on silver beliefs (its gold ones were rejected then): no replay from the gold ones.
         return TEACHER_ON_SILVER, [], None
@@ -237,14 +260,14 @@ def replay_teacher(episode: Episode, store: DocumentStore, teacher: str) -> Repl
 
 
 def replay_all(cfg: TrainingConfig, episodes: List[Episode], store: DocumentStore,
-               desc: str = "[stage filter] replay") -> List[Replayed]:
+               desc: str = f"{TAG} replay") -> List[Replayed]:
     """:func:`replay_teacher` of each of *episodes* (returned in their
-    order), on ``filter.workers`` threads, under a progress bar *desc*
+    order), on ``samples_prepare.workers`` threads, under a progress bar *desc*
     (off a terminal a line every 10%)."""
     from utils.progress import StepBar
 
     out: List[Optional[Replayed]] = [None] * len(episodes)
-    with ThreadPoolExecutor(max_workers=cfg.filter.workers) as pool, \
+    with ThreadPoolExecutor(max_workers=cfg.samples_prepare.workers) as pool, \
             StepBar(len(episodes), desc, unit="ep", report_every=0.1) as bar:
         futures = {pool.submit(replay_teacher, ep, store, cfg.teacher): i for i, ep in enumerate(episodes)}
         for future in as_completed(futures):
@@ -297,7 +320,7 @@ def balance_set(cfg: TrainingConfig, set_name: str, samples: List[Dict[str, Any]
     if scores and not kept_scores:
         side = "correct" if scores[0]["y"] else "wrong"
         warning = f"no score sample: all {len(scores)} good ones {side} (the y balance needs both sides)"
-        print(f"[stage filter] WARNING sft {set_name}: {warning}")
+        print(f"{TAG} WARNING sft {set_name}: {warning}")
         warnings.append(warning)
     kept = cap_neutral(rest, seed=f"{seed}/neutral") + kept_scores
     ids = {id(s) for s in kept}
@@ -316,9 +339,9 @@ def _total(per_dataset: Dict[str, Counter]) -> Counter:
 
 def build_set(cfg: TrainingConfig, set_name: str, episodes: List[Episode],
               replayed: List[Replayed]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """The SFT samples of one set (train: the sft split, val: the val one)
-    from its *episodes* (with their gold beliefs) and their teacher
-    replays *replayed*.  Returns the samples and the counts
+    """The SFT samples of one set (the train or the val split) from its
+    *episodes* (the ones the teacher ran on, with their gold beliefs) and
+    their teacher replays *replayed*.  Returns the samples and the counts
     (kept and left out by reason, in total and per dataset) with the
     warnings."""
     counts: Dict[str, Counter] = {}
@@ -353,11 +376,11 @@ def build_set(cfg: TrainingConfig, set_name: str, episodes: List[Episode],
     on_silver = out["total"].get(f"episodes_{TEACHER_ON_SILVER}", 0)
     if on_silver:
         warning = (f"{on_silver} episodes without update and score samples: their teacher run was saved on silver "
-                   f"beliefs and they have gold beliefs now; run --stage teacher --subset {SETS[set_name]} again, "
-                   "then filter")
-        print(f"[stage filter] WARNING sft {set_name}: {warning}")
+                   f"beliefs and they have gold beliefs now; run --stage teacher --subset {set_name} again, "
+                   "then samples_prepare")
+        print(f"{TAG} WARNING sft {set_name}: {warning}")
         warnings.append(warning)
-    print(f"[stage filter] sft {set_name} ({SETS[set_name]}): {len(kept)} samples")
+    print(f"{TAG} sft {set_name}: {len(kept)} samples")
     for key in sorted(k for k in out["total"] if k.endswith("_samples")):
-        print(f"[stage filter]   {key}: {out['total'][key]}")
+        print(f"{TAG}   {key}: {out['total'][key]}")
     return kept, out

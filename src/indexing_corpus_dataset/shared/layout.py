@@ -182,7 +182,7 @@ DATASET_SPECS = {
         task="report", query_shape="multi_aspect", max_beliefs=None, gold_beliefs="question", belief_choice=False, answer_eval=None, doc_max_length=1024, query_max_length=512,
         report_eval="argue",
     ),
-    # Training datasets built by this project (experiments/training/train_belief_model.py
+    # Training datasets built by this project (experiments/training/create_training_data.py
     # --stage data_prepare, then data_relevance), under TRAINING_DATASETS_ROOT; ``subset`` is the
     # split (TRAINING_SPLITS).
     # infoseek_hard: InfoSeek-Hard questions over corpus_wiki_web
@@ -194,18 +194,18 @@ DATASET_SPECS = {
     # Multi-hop (a chain of entities); gold beliefs from its facts, silver
     # from the question (``belief_choice``).
     "infoseek_hard": DatasetSpec(
-        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
     # trqa_wiki12_val: the TRQA wiki1 + wiki2 validation queries, qrels and
     # intermediate info merged; trqa_ecommerce_val: the ecommerce ones.
     # trqa_test's settings, corpus and indices (``_CORPUS_OF``).
     "trqa_wiki12_val": DatasetSpec(
-        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_member", max_beliefs=52, gold_beliefs="annotation", belief_choice=True, answer_eval="numeric_match", doc_max_length=512, query_max_length=512,
     ),
     "trqa_ecommerce_val": DatasetSpec(
-        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_member", max_beliefs=52, gold_beliefs="annotation", belief_choice=True, answer_eval="numeric_match", doc_max_length=512, query_max_length=512,
     ),
     # frames and webshaper: FRAMES and WebShaper questions over
@@ -218,17 +218,17 @@ DATASET_SPECS = {
     # frames is multi-hop, webshaper multi-clue; both, as infoseek_hard,
     # take gold beliefs from their facts and silver from the question.
     "frames": DatasetSpec(
-        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
     "webshaper": DatasetSpec(
-        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),    # openresearcher: OpenResearcher's Voyager1.0 and WebDancer questions
     # over corpus_wiki_web, as webshaper; gold pages the Serper and scraped
     # pages of the release.
     "openresearcher": DatasetSpec(
-        dataset_year=None, subset="sft", query_key="text", min_relevance_score=1,
+        dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
 }
@@ -243,11 +243,11 @@ BUILT_DATASETS = frozenset({"infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_
 
 # Splits of a training dataset: ``all`` holds every query of the dataset as
 # built, one row per query with its ``split`` (training_datasets/annotation/rows.py);
-# ``sft``, ``rl`` and ``val`` are views of it, the rows with that split and
-# their qrels (``is_split_view``; training_datasets/pipeline/splits.py), for belief
-# model training.
+# ``train`` and ``val`` are views of it, the rows with that split and their
+# qrels (``is_split_view``; training_datasets/pipeline/splits.py): ``train``
+# is what every training pipeline trains on, ``val`` their shared hold-out.
 ALL_SPLIT = "all"
-TRAINING_SPLITS = ("sft", "rl", "val")
+TRAINING_SPLITS = ("train", "val")
 
 # Built datasets that search another dataset's corpus and indices:
 # (that dataset, the subset naming its corpus file).
@@ -515,7 +515,7 @@ def belief_bank_path(dataset: str, split: str, model: str, kind: str | None = No
 
 def is_split_view(dataset: str | None, split: str) -> bool:
     """Whether *split* of *dataset* is a view of a training dataset's
-    split ``all`` (``sft``, ``rl`` or ``val`` of a dataset of
+    split ``all`` (``train`` or ``val`` of a dataset of
     ``BUILT_DATASETS``): its queries are the rows of the dataset's
     queries file with that ``split``, its qrels theirs."""
     return split in TRAINING_SPLITS and dataset in BUILT_DATASETS

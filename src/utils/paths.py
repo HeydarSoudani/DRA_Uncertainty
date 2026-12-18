@@ -67,7 +67,7 @@ DATA_ROOT = Path(os.environ.get(
 # like ``DRA_DATA_ROOT`` does for the data.
 OUTPUT_ROOT = Path(os.environ.get("DRA_OUTPUT_ROOT", str(REPO_ROOT / "run_outputs")))
 
-# The root of belief training's files (stats, the filter's samples and
+# The root of belief training's files (stats, the prepared samples and
 # episodes, the SFT and RL runs with their models): in the project space,
 # as the trained models are large; ``DRA_TRAINING_OUTPUT_ROOT`` overrides it.
 # ``run_outputs/belief_training`` links to it, to browse it with the runs.

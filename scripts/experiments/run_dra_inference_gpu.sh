@@ -17,7 +17,7 @@ SCRIPT=$(realpath "$0")
 [[ -f scripts/_activate.sh ]] || cd "$(dirname "$SCRIPT")/../.." || exit 1
 
 DATASET=trqa_test                 # trqa_test | browsecomp_plus | neuclir | ragtime | infoseek_hard | frames | ...
-SUBSET=wiki2                      # trqa_test: wiki1 | wiki2 | ecommerce; training: sft | rl | val; empty = default
+SUBSET=wiki2                      # trqa_test: wiki1 | wiki2 | ecommerce; training: train | val; empty = default
 RETRIEVER=qwen3_emb_4b
 AGENT_MODEL=oss_20b               # oss_20b | oss_120b | glm | ...
 AGENT_BACKEND=vllm                # vllm | api

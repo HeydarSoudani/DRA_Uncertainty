@@ -1,13 +1,18 @@
 """Settings of belief model training, one section per stage plus ``shared``.
 
 The YAML file (``experiments/configs/belief_training.yaml``) has the same
-sections and keys as the dataclasses below, plus the ``data`` section: the
-settings of the training dataset build (stages data_prepare and
-data_relevance), whose sub-sections are those of
-``indexing_corpus_dataset.training_datasets.config``.  An unknown section
-or key is an error.  The command line's flags overwrite
-their keys (``load_config`` overrides: --belief-teacher, --belief-student,
---init-model, --beliefs, --lr, --seed, --epochs).
+sections and keys as the dataclasses below.  An unknown section or key is
+an error.  The command line's flags overwrite their keys (``load_config``
+overrides: --belief-teacher, --teacher-backend, --belief-student,
+--init-model, --beliefs, --lr, --seed, --epochs, --fraction, --patience).
+
+The generated runs training reads (the datasets, the agents, the retriever,
+the agent backend, the inference config) are not settings of this file:
+they are the ``runs`` section of the training data config
+(``training_data.config``, ``experiments/configs/training_data.yaml``,
+named by ``shared.training_data_config``), read into
+``TrainingConfig.runs``, so stage generate and training cannot disagree on
+them.  The flags --retriever and --agent-backend overwrite its keys.
 
 SFT hyperparameters follow Agent-BRACE (arXiv 2605.11436): LoRA r 64 /
 alpha 128, batch 32, 5 epochs (lr: 1e-4, the usual LoRA rate; Agent-BRACE, full: 2e-5).  Stage rl keeps its PPO clip
@@ -16,22 +21,23 @@ loss are ours (``RLConfig``, ``rl.loop``).
 """
 
 import dataclasses
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
 
-from indexing_corpus_dataset.shared.layout import BUILT_DATASETS
-from utils.paths import OUTPUT_ROOT, REPO_ROOT
+from indexing_corpus_dataset.shared.layout import TRAINING_SPLITS
+from training_data.config import RunsConfig, load_config as load_data_config
 from utils.models import (
-    AGENT_BACKENDS, BELIEF_TRAINING_ROOT, AGENT_MODEL_TO_LLM, SFT_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
+    BELIEF_TRAINING_ROOT, SFT_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
     STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, rl_run_folder, rl_served_name,
     trained_belief_checkpoint, uq_model_label,
 )
 from utils.yaml_config import load_sectioned
 
+#: The split trained on and the one that validates it (the prepared samples: one file each).
+TRAIN, VAL = TRAINING_SPLITS
 #: Starting beliefs of an RL run: the dataset's gold beliefs, or the
 #: student's own init call (trained with the chain's advantage).
 GOLD_INIT, OWN_INIT = "gold", "own"
@@ -48,33 +54,22 @@ assert set(RL_RUNS.values()) == set(TRAINED_RUN_NAMES)
 
 @dataclass
 class SharedConfig:
-    # Training datasets (stages data_prepare and data_relevance build them;
-    # their sft / rl / val splits feed the stages generate to rl).  Their episodes are pooled: one model
-    # for every shape.
-    training_datasets: List[str] = field(default_factory=lambda: ["infoseek_hard", "trqa_wiki12_val", "trqa_ecommerce_val", "frames", "webshaper", "openresearcher"])
-    # The agents an empty --agent-model means (stages generate, teacher,
-    # filter); the agents trained on are the ones stage filter took.
-    agent_models: List[str] = field(default_factory=lambda: ["oss_20b", "glm"])
-    retriever: str = "qwen3_emb_4b"
-    # Where the agents run (dra_inference --agent-backend: vllm | api); names
-    # the inference run directories the stages read (shared.runs.find_run).
-    agent_backend: str = "vllm"
+    # The training data config (training_data.config; relative to the repo
+    # root): its ``runs`` section names the generated runs training reads
+    # (TrainingConfig.runs).
+    training_data_config: str = "experiments/configs/training_data.yaml"
     # Teacher belief model (a --uq-model short name of dra_inference, run as --uq-method belief_model):
-    # its replies on the sft and val splits are the SFT samples (--belief-teacher).
+    # its replies on the train and val splits are the SFT samples (--belief-teacher).
     belief_teacher: str = "qwen3.8_27b"
     # Where the teacher runs (dra_inference's hidden uq_backend: vllm | api); with its name it labels the teacher's runs and files
-    # (TrainingConfig.teacher: uq/belief_model/{label}_gold/, filter/{label}/), which
-    # the stages filter, sft and rl read.  vllm: the teacher runs where the
+    # (TrainingConfig.teacher: uq/belief_model/{label}_gold/, samples/{label}/), which
+    # the stages samples_prepare, sft and rl read.  vllm: the teacher runs where the
     # student is served.
     teacher_backend: str = "vllm"
     # The student: a local base --uq-model of dra_inference
     # (utils.models.STUDENT_BELIEF_MODELS), the SFT start; its runs are
     # under BELIEF_TRAINING_ROOT/{student} and served as {student}_{run} (--belief-student).
     belief_student: str = "qwen3.5_4b"
-    # The inference settings of the stages generate and teacher
-    # (agent, retriever, uq stage); its ``output`` is where the runs are
-    # (null = OUTPUT_ROOT).
-    inference_config: str = "experiments/configs/dra_inference.yaml"
     seed: int = 0
     # Longest student sequence (prompt + reply, tokens): longer SFT samples
     # are dropped, an RL prompt longer than this gets an empty reply.
@@ -82,30 +77,22 @@ class SharedConfig:
 
 
 @dataclass
-class GenerateConfig:
-    """Stage generate: dra_inference --stage generate on a split (the agents'
-    trajectories and the correctness y of their answers)."""
-    # Query threads of the generate stage (dra_inference's workers override; null = auto).
-    workers: Optional[int] = None
-    quiet: bool = False
-
-
-@dataclass
 class UQStageConfig:
     """Stage teacher: dra_inference --stage uq --uq-method belief_model
-    over the generated trajectories of the sft, rl and val splits."""
+    over the generated trajectories of the train and val splits."""
     # Queries the uq stage runs at once (dra_inference's workers override); null = auto.
     workers: Optional[int] = None
     quiet: bool = False
 
 
 @dataclass
-class FilterConfig:
-    """Stage filter: what the training stages train on, the SFT samples
-    (sft, val: the teacher's good calls and the gold init of every query)
-    and the RL episodes (rl, val), from the
-    --dataset / --subset of the call.  The rules are ``filtering.rules``."""
-    # RL episodes with more search iterations (with a document) than this
+class SamplesPrepareConfig:
+    """Stage samples_prepare: what the training stages train on, the SFT
+    samples (the teacher's good calls and the gold init of the queries its
+    teacher ran on) and the RL episodes, of the train and the val split,
+    from the --dataset / --subset of the call.  The rules are
+    ``samples_prepare.rules``."""
+    # RL train episodes with more search iterations (with a document) than this
     # are left out (null = none): set from the generate stage statistics.
     rl_max_chain_steps: Optional[int] = None
     # Threads replaying the teacher's beliefs (the documents are read from the corpus).
@@ -114,7 +101,7 @@ class FilterConfig:
 
 @dataclass
 class SFTConfig:
-    """Stage sft: one SFT run of the student per call on the filtered samples
+    """Stage sft: one SFT run of the student per call on the prepared samples
     (LoRA, then merged), on one GPU."""
     lora_r: int = 64
     lora_alpha: int = 128
@@ -133,7 +120,7 @@ class SFTConfig:
     # Epochs of the run (fewer with early stopping); the epoch with the
     # lowest validation loss is merged.
     num_epochs: int = 5
-    # The share of the queries of the filter's samples a run uses (the flag
+    # The share of the queries of the prepared samples a run uses (the flag
     # --fraction; 1: all): the same share of each dataset's queries, in the
     # train and the val set alike, a query with all its samples (sft.select_queries).
     # A shorter run to try settings; below 1 it is part of the run's name.
@@ -241,26 +228,26 @@ class RLConfig:
 
 SECTIONS = {
     "shared": SharedConfig,
-    "generate": GenerateConfig,
     "uq_stage": UQStageConfig,
-    "filter": FilterConfig,
+    "samples_prepare": SamplesPrepareConfig,
     "sft": SFTConfig,
     "rl": RLConfig,
 }
-#: The section with the dataset build settings (stages data_prepare, data_relevance).
-DATA_SECTION = "data"
+#: The section of the training data config read into ``TrainingConfig.runs``
+#: (the override keys ``runs.retriever``, ``runs.agent_backend``).
+RUNS_SECTION = "runs"
 
 
 @dataclass
 class TrainingConfig:
     shared: SharedConfig = field(default_factory=SharedConfig)
-    generate: GenerateConfig = field(default_factory=GenerateConfig)
     uq_stage: UQStageConfig = field(default_factory=UQStageConfig)
-    filter: FilterConfig = field(default_factory=FilterConfig)
+    samples_prepare: SamplesPrepareConfig = field(default_factory=SamplesPrepareConfig)
     sft: SFTConfig = field(default_factory=SFTConfig)
     rl: RLConfig = field(default_factory=RLConfig)
-    # The ``data`` section as written (stages data_prepare, data_relevance hand it to the build).
-    data: Dict[str, Any] = field(default_factory=dict)
+    # The generated runs training reads: the ``runs`` section of the training
+    # data config (shared.training_data_config), not a section of this file.
+    runs: RunsConfig = field(default_factory=RunsConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return dataclasses.asdict(self)
@@ -269,30 +256,13 @@ class TrainingConfig:
     def teacher(self) -> str:
         """The teacher's label (``utils.models.uq_model_label``: its name on
         its backend, ``qwen3.8_27b_vllm``): its uq runs
-        (``uq/belief_model/{label}_gold/``) and filter files (``filter/{label}/``)."""
+        (``uq/belief_model/{label}_gold/``) and prepared samples (``samples/{label}/``)."""
         return uq_model_label(self.shared.belief_teacher, self.shared.teacher_backend)
 
     @property
-    def inference_config_path(self) -> Path:
-        path = Path(self.shared.inference_config)
-        return path if path.is_absolute() else REPO_ROOT / path
-
-    @property
     def inference_output(self) -> Path:
-        """The root of the inference runs: ``output`` of the inference
-        config (null = OUTPUT_ROOT; relative to the repo root)."""
-        data = yaml.safe_load(self.inference_config_path.read_text()) or {}
-        return REPO_ROOT / data["output"] if data.get("output") else OUTPUT_ROOT
-
-    def build_config(self):
-        """The dataset build settings of the ``data`` section
-        (``training_datasets.config.load_config``, with its checks)."""
-        from indexing_corpus_dataset.training_datasets.config import load_config as load_build_config
-
-        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
-            yaml.safe_dump(self.data, f)
-            f.flush()
-            return load_build_config(f.name)
+        """The root of the inference runs (``RunsConfig.inference_output``)."""
+        return self.runs.inference_output
 
 
 def _share(value: Any, key: str) -> float:
@@ -306,22 +276,16 @@ def _share(value: Any, key: str) -> float:
 
 def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None) -> TrainingConfig:
     """The config of *path* (YAML; None = the defaults), then *overrides*
-    (``{"section.key": value}``, the command line's flags)."""
+    (``{"section.key": value}``, the command line's flags; a ``runs.`` key
+    overwrites the training data config's), with the ``runs`` section of
+    its training data config (``shared.training_data_config``)."""
     data = (yaml.safe_load(Path(path).read_text()) or {}) if path else {}
-    build = data.pop(DATA_SECTION, None) or {}
     items = {f"{s}.{k}": v for s, values in data.items() for k, v in (values or {}).items()}
-    items.update(overrides or {})
+    runs_overrides = {k: v for k, v in (overrides or {}).items() if k.partition(".")[0] == RUNS_SECTION}
+    items.update({k: v for k, v in (overrides or {}).items() if k not in runs_overrides})
     cfg = load_sectioned(TrainingConfig(), SECTIONS, None, items)
-    cfg.data = build
+    cfg.runs = load_data_config(cfg.shared.training_data_config, runs_overrides).runs
     sh = cfg.shared
-    unknown = sorted(set(sh.training_datasets) - BUILT_DATASETS)
-    if unknown:
-        raise ValueError(f"shared.training_datasets: {unknown} are not training datasets ({sorted(BUILT_DATASETS)})")
-    unknown = sorted(set(sh.agent_models) - set(AGENT_MODEL_TO_LLM))
-    if unknown:
-        raise ValueError(f"shared.agent_models: unknown agents {unknown}")
-    if sh.agent_backend not in AGENT_BACKENDS:
-        raise ValueError(f"shared.agent_backend: expected one of {list(AGENT_BACKENDS)}, got {sh.agent_backend!r}")
     if sh.belief_teacher not in UQ_MODEL_ROUTES:
         raise ValueError(f"shared.belief_teacher: {sh.belief_teacher!r} is no --uq-model name of dra_inference ({sorted(UQ_MODEL_ROUTES)})")
     if sh.teacher_backend not in UQ_BACKENDS:
@@ -362,8 +326,8 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     for section in (sc, cfg.rl):
         section.gradient_checkpointing = _share(section.gradient_checkpointing,
                                                 f"{'sft' if section is sc else 'rl'}.gradient_checkpointing")
-    if cfg.filter.workers < 1:
-        raise ValueError("filter.workers must be >= 1")
+    if cfg.samples_prepare.workers < 1:
+        raise ValueError("samples_prepare.workers must be >= 1")
     rc = cfg.rl
     if not isinstance(rc.train_belief_text, bool):
         raise ValueError(f"rl.train_belief_text: true or false, got {rc.train_belief_text!r}")
@@ -383,9 +347,9 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
 
 class RunPaths:
     """The files of the training runs under ``BELIEF_TRAINING_ROOT``
-    (``utils.models``): ``stats/`` (stage generate statistics),
-    ``filter/{teacher}/`` (stage filter with that teacher: what the
-    training stages train on, for every student), and per student
+    (``utils.models``): ``samples/{teacher}/`` (stage samples_prepare with
+    that teacher: what the training stages train on, for every student),
+    and per student
     ``{student}/sft/`` (stage sft: its runs) and ``{student}/rl/`` or
     ``{student}/rl_own_init/`` (stage rl from the base student; from an SFT
     run, the folder of that name in the SFT run's); the ``final/`` of each run is what
@@ -393,7 +357,6 @@ class RunPaths:
 
     def __init__(self, student: Optional[str] = None, teacher: Optional[str] = None) -> None:
         self.root = BELIEF_TRAINING_ROOT
-        self.stats_dir = self.root / "stats"
         self.student = student
         self.teacher = teacher
 
@@ -403,22 +366,22 @@ class RunPaths:
         return self.student
 
     @property
-    def filter_dir(self) -> Path:
+    def samples_dir(self) -> Path:
         if self.teacher is None:
-            raise ValueError("RunPaths without a teacher has no filter files")
-        return self.root / "filter" / self.teacher
+            raise ValueError("RunPaths without a teacher has no prepared samples")
+        return self.root / "samples" / self.teacher
 
     def sft_samples(self, split: str) -> Path:
-        """The SFT samples of *split* (sft: the train set, val)."""
-        return self.filter_dir / "sft_samples" / f"{split}.jsonl"
+        """The SFT samples of *split* (train or val)."""
+        return self.samples_dir / "sft_samples" / f"{split}.jsonl"
 
     def rl_episodes(self, split: str) -> Path:
-        """The RL episodes of *split* (rl: the train set, val)."""
-        return self.filter_dir / "rl_episodes" / f"{split}.jsonl"
+        """The RL episodes of *split* (train or val)."""
+        return self.samples_dir / "rl_episodes" / f"{split}.jsonl"
 
     @property
-    def filter_stats(self) -> Path:
-        return self.filter_dir / "stats.json"
+    def samples_stats(self) -> Path:
+        return self.samples_dir / "stats.json"
 
     @property
     def sft_dir(self) -> Path:

@@ -1,10 +1,10 @@
-"""The file format of the SFT samples (stage filter writes, stage sft reads).
+"""The file format of the SFT samples (stage samples_prepare writes, stage sft reads).
 
 A split's samples are ``sft_samples/{split}.jsonl``, one per line:
 ``{task, bucket, dataset, qid, [agent_model, step, y], [wep, supported],
 system, user, completion}`` (``agent_model``, ``step`` and ``y`` on the
 update and score samples only; ``wep`` and ``supported`` on the score
-samples only).  The set is the file's (sft: train, val: val).
+samples only).  The set is the file's (the split: train or val).
 
 The system prompts (a few texts: one per call and shape) are kept once,
 in ``sft_samples/{split}_system_prompts.json``: ``{id: {tasks, datasets,
@@ -22,8 +22,6 @@ from typing import Any, Dict, List
 from utils.io import atomic_open, read_jsonl, write_jsonl
 
 
-#: The split of each sample set.
-SETS = {"train": "sft", "val": "val"}
 #: The keys an init sample leaves out (None on it).
 _INIT_NONE = ("agent_model", "step", "y")
 
@@ -67,16 +65,16 @@ def read_sft_samples(path: Path) -> List[Dict[str, Any]]:
     from the prompts file, then user)."""
     prompts_path = system_prompts_path(path)
     if not prompts_path.exists():
-        raise SystemExit(f"{path}: no {prompts_path.name} (samples of an older format); run --stage filter again")
+        raise SystemExit(f"{path}: no {prompts_path.name} (samples of an older format); run --stage samples_prepare again")
     prompts = json.loads(prompts_path.read_text())
     for pid, entry in prompts.items():
         if prompt_id(entry["text"]) != pid:
-            raise SystemExit(f"{prompts_path}: prompt {pid} does not match its text; run --stage filter again")
+            raise SystemExit(f"{prompts_path}: prompt {pid} does not match its text; run --stage samples_prepare again")
     rows = read_jsonl(path)
     for row in rows:
         pid = row.pop("system")
         if pid not in prompts:
-            raise SystemExit(f"{path}: system prompt {pid} not in {prompts_path}; run --stage filter again")
+            raise SystemExit(f"{path}: system prompt {pid} not in {prompts_path}; run --stage samples_prepare again")
         row["messages"] = [{"role": "system", "content": prompts[pid]["text"]},
                            {"role": "user", "content": row.pop("user")}]
     return rows

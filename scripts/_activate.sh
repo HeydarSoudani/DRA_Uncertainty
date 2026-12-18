@@ -73,7 +73,7 @@ unset _DRA_CACHE_ROOT
 # Defaults only: a value set before sourcing wins (utils/paths.py reads them).
 export DRA_DATA_ROOT="${DRA_DATA_ROOT:-/projects/0/prjs0834/heydars/DRA_training/data}"
 export DRA_OUTPUT_ROOT="${DRA_OUTPUT_ROOT:-${_DRA_REPO_ROOT}/run_outputs}"
-# Belief training (stats, filter files, SFT / RL runs and their models): large, in the project space.
+# Belief training (stats, prepared samples, SFT / RL runs and their models): large, in the project space.
 export DRA_TRAINING_OUTPUT_ROOT="${DRA_TRAINING_OUTPUT_ROOT:-/projects/0/prjs0834/heydars/DRA_training/belief_training}"
 
 echo "[_activate] ready: $(command -v python) ($(python --version 2>&1))"

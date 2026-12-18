@@ -9,8 +9,8 @@ with the share in percent (``lr0.0001_s0_ep2_q25``); its queries are those
 of ``select_queries``.  A run with early stopping (``sft.early_stopping_patience``,
 the flag --patience) is another run too, named with the patience
 (``lr0.0001_s0_ep5_p1``): a done run keeps no checkpoint to go on from.  Its ``config.json`` holds the settings
-that make its model (the fingerprint: the student, the teacher's filter
-files, the hyperparameters; not how the samples share a forward pass,
+that make its model (the fingerprint: the student, the teacher's prepared
+samples, the hyperparameters; not how the samples share a forward pass,
 which changes no loss); a run made with another fingerprint is not
 resumed or reused: the stage stops and names the folder to remove.
 
@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from indexing_corpus_dataset.shared.layout import TRAINING_SPLITS
 from utils.io import read_jsonl
 
 from ..shared.config import RunPaths, TrainingConfig
@@ -103,14 +104,14 @@ def _file_digest(path: Path) -> Optional[str]:
 
 
 def data_digests(paths: RunPaths) -> Dict[str, Optional[str]]:
-    """The sha256 of the filter's SFT sample files (sft, val), read once per stage."""
-    return {split: _file_digest(paths.sft_samples(split)) for split in ("sft", "val")}
+    """The sha256 of the prepared SFT sample files (train, val), read once per stage."""
+    return {split: _file_digest(paths.sft_samples(split)) for split in TRAINING_SPLITS}
 
 
 def queries_digest(paths: RunPaths, fraction: float, seed: int) -> Dict[str, Optional[str]]:
     """The sha256 of the queries a run on share *fraction* uses (``select_queries``), per sample file."""
     digests = {}
-    for split in ("sft", "val"):
+    for split in TRAINING_SPLITS:
         path = paths.sft_samples(split)
         picked = select_queries(read_jsonl(path), fraction, seed) if path.exists() else None
         digests[split] = picked and hashlib.sha256(json.dumps(picked, sort_keys=True).encode()).hexdigest()

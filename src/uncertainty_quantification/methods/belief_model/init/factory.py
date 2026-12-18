@@ -38,7 +38,7 @@ Functions:
 - ``dataset_gold_beliefs``: the gold belief producer of an annotation
   dataset.
 - ``bank_beliefs``: makes the missing beliefs of a set of queries
-  outside a uq run (belief training's stage filter); the uq stage makes
+  outside a uq run (belief training's stage samples_prepare); the uq stage makes
   each query's beliefs in its own turn (``BeliefModel.reset``).
 - ``belief_llm``: the client of a belief model LLM.
 """
@@ -124,7 +124,7 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
 
         path, annotations = gold_inputs(dataset, split, data_root)
         if dataset in BUILT_DATASETS:
-            build = (f"build the dataset with experiments/training/train_belief_model.py --stage data_prepare, "
+            build = (f"build the dataset with experiments/training/create_training_data.py --stage data_prepare, "
                      f"then --stage data_relevance, --dataset {dataset}")
         else:
             build = "build it with src/indexing_corpus_dataset/trqa_test/build_trqa_test.py"
@@ -218,7 +218,7 @@ def bank_beliefs(source: BeliefSource, queries: Dict[str, str], workers: int) ->
     """Get the beliefs of every query of *queries* (``{qid: text}``) from
     *source*: read from its bank, or made and added to it (a failed one is
     not added, so the next call asks again).  For beliefs needed outside a
-    uq run (belief training's stage filter); the uq stage makes each
+    uq run (belief training's stage samples_prepare); the uq stage makes each
     query's beliefs in its own turn.  Prints and returns the counts: per
     kind, per origin (``bank_hit``, ``bank_added``) and the queries
     ``failed`` (no beliefs).  *workers*: queries made at once."""

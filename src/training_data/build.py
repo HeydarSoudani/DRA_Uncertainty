@@ -5,12 +5,12 @@ data_prepare: the source's questions (written to
 data_raw/training_datasets_raw/{dataset}, again when the code that makes them
 changes), filtered with no LLM call into
 data_raw/training_datasets_raw/{dataset}/prepared.jsonl.  data_relevance: the gold
-annotation, qrels and split of the prepared questions, with the LLM calls
+annotation, qrels and train / val split of the prepared questions, with the LLM calls
 (the fact writer and the judge: ``--fact-model`` on ``--fact-backend``,
 ``--judge-model``);
 incremental: ``limit`` processes the next N prepared questions not
 processed yet (0: none, the dataset files are rewritten; None: all of
-them).  The settings are the ``data`` section of the training config.  One
+them).  The settings are the ``data`` section of the training data config.  One
 stage of a dataset runs at a time (a lock file in its folder).  See
 ``experiments/training/README.md``.
 """
@@ -20,7 +20,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from ..shared.config import TrainingConfig
+from .config import TrainingDataConfig
 
 
 def _lock(root: Path):
@@ -45,7 +45,7 @@ def _paths(dataset: str):
         raise SystemExit(f"--dataset {dataset}: {e}")
 
 
-def prepare_dataset(cfg: TrainingConfig, dataset: str) -> None:
+def prepare_dataset(cfg: TrainingDataConfig, dataset: str) -> None:
     from indexing_corpus_dataset.training_datasets import prepare
 
     paths = _paths(dataset)
@@ -54,7 +54,7 @@ def prepare_dataset(cfg: TrainingConfig, dataset: str) -> None:
     prepare(cfg.build_config(), paths)
 
 
-def relevance_dataset(cfg: TrainingConfig, dataset: str, limit: Optional[int], judge_model: str,
+def relevance_dataset(cfg: TrainingDataConfig, dataset: str, limit: Optional[int], judge_model: str,
                       fact_model: str, fact_backend: str) -> None:
     """*judge_model*, *fact_model*, *fact_backend*: the judge of the gold
     passages, the fact writer (a uq model name) and where it runs

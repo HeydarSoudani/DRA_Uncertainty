@@ -2,9 +2,9 @@
 (Agent-BRACE's belief SFT: completion-only loss, LoRA, merged into full
 weights).
 
-The samples are stage filter's (``filter/{teacher}/sft_samples/sft.jsonl``,
+The samples are stage samples_prepare's (``samples/{teacher}/sft_samples/train.jsonl``,
 the train set, and ``sft_samples/val.jsonl``, the val set; its stats in
-``filter/{teacher}/stats.json``).  The input is the chat-template prompt the
+``samples/{teacher}/stats.json``).  The input is the chat-template prompt the
 inference belief model sends, then the reply and the end-of-turn token; the
 loss is on the reply and end-of-turn token only.  One student for the three
 tasks (init, update, score: each has its own prompt); ``sft.task_repeat``
@@ -35,8 +35,8 @@ row per run of the student).
 
 from utils.models import student_weights
 
-from ..filtering.run import read_filter_stats
-from ..shared.config import SFT_TASKS, RunPaths, TrainingConfig
+from ..samples_prepare.run import read_samples_stats
+from ..shared.config import SFT_TASKS, TRAIN, RunPaths, TrainingConfig
 from .runs import (
     DONE, LOCK_FILE, RUNS_FILE, SAMPLES_FILE, check_fingerprint, claim, data_digests, fingerprint, format_rows,
     mark_failed, read_json, release, remove_leftovers, run_spec, run_status, write_json, write_summary,
@@ -55,11 +55,11 @@ def run_sft(cfg: TrainingConfig) -> None:
     paths = RunPaths(cfg.shared.belief_student, cfg.teacher)
     spec = run_spec(cfg)
     run_dir = paths.sft_run_dir(spec.name)
-    filter_stats = read_filter_stats(cfg, paths, TAG, ("sft",))
-    train_file = paths.sft_samples("sft")
+    samples_stats = read_samples_stats(cfg, paths, TAG)
+    train_file = paths.sft_samples(TRAIN)
     if not train_file.exists() or train_file.stat().st_size == 0:
-        raise SystemExit(f"{TAG} no train sample in {train_file}: run the stages generate and teacher on the "
-                         "sft and val splits, then filter")
+        raise SystemExit(f"{TAG} no train sample in {train_file}: run the stages generate "
+                         "(create_training_data.py) and teacher on the train and val splits, then samples_prepare")
     digests = data_digests(paths)
     fp = fingerprint(cfg, paths, digests)
     check_fingerprint(run_dir, fp)  # a run of other settings or samples stops the stage before any training
@@ -100,7 +100,7 @@ def run_sft(cfg: TrainingConfig) -> None:
             write_json(paths.sft_dir / SAMPLES_FILE, {"max_seq_len": cfg.shared.max_seq_len,
                                                       "samples_sha256": digests, **sets.counts()})
             print(describe_counts(sets, paths.sft_dir / SAMPLES_FILE), flush=True)
-        train_run(cfg, spec, paths, processor, sets, fp, filter_stats)
+        train_run(cfg, spec, paths, processor, sets, fp, samples_stats)
     except BaseException as exc:
         mark_failed(run_dir, f"{type(exc).__name__}: {exc}")
         raise

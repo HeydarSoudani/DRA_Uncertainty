@@ -1,24 +1,28 @@
 # ============================================================================
 # Settings of experiments/training/train_belief_model.py (belief model
 # training, agent frozen; src/belief_model_training).  One section per stage
-# (uq_stage: stage teacher) plus `shared`; `data` holds
-# the dataset build settings (stages data_prepare and data_relevance).  The keys are the dataclass fields
-# of src/belief_model_training/shared/config.py, and for `data` those of
-# src/indexing_corpus_dataset/training_datasets/config.py.
+# (uq_stage: stage teacher) plus `shared`.  The keys are the dataclass fields
+# of src/belief_model_training/shared/config.py.
+#
+# The training data (the training datasets, their train / val split, the
+# generated runs) is made by experiments/training/create_training_data.py with
+# experiments/configs/training_data.yaml.  The runs training reads (datasets,
+# agents, retriever, agent backend, inference config) are that file's `runs`
+# section (shared.training_data_config), not keys of this file.
 #
 # Precedence (lowest -> highest):
-#   dataclass defaults  <  this file  <  the flags --retriever (shared.retriever),
-#   --agent-backend (shared.agent_backend), --belief-teacher (shared.belief_teacher),
+#   dataclass defaults  <  this file  <  the flags --belief-teacher (shared.belief_teacher),
 #   --teacher-backend (shared.teacher_backend), --belief-student (shared.belief_student),
 #   --init-model (rl.init_model), --beliefs (rl.beliefs),
 #   --lr (sft.learning_rate), --seed (sft.seed), --epochs (sft.num_epochs), --fraction (sft.query_fraction),
-#   --patience (sft.early_stopping_patience)
+#   --patience (sft.early_stopping_patience); --retriever and --agent-backend overwrite
+#   runs.retriever and runs.agent_backend of the training data config
 #
 # The SFT hyperparameters and stage rl's PPO clip follow Agent-BRACE (arXiv 2605.11436); stage rl's reward,
 # advantage and label loss are ours.  Every training run
 # writes under BELIEF_TRAINING_ROOT (src/utils/models.py: utils.paths.TRAINING_OUTPUT_ROOT, in the project
 # space, DRA_TRAINING_OUTPUT_ROOT; run_outputs/belief_training links to it):
-# stats/ (stage generate), filter/{teacher}/ (stage filter), and per student
+# samples/{teacher}/ (stage samples_prepare), and per student
 # {student}/sft/ (stage sft: runs/{run}/, runs.json), {student}/rl/ and {student}/rl_own_init/ (stage
 # rl from the base student; from an sft run: {student}/sft/runs/{run}/rl/ and .../rl_own_init/); each
 # run's final/ is served by dra_inference as {student}_sft_{run} (each finished sft run), {student}_rl,
@@ -29,112 +33,28 @@
 
 # ── Shared ───────────────────────────────────────────────────────────────────
 shared:
-  training_datasets: [infoseek_hard, trqa_wiki12_val, trqa_ecommerce_val, frames, webshaper, openresearcher]   # their sft / rl / val splits; episodes pooled (one model); one not built yet (trqa_ecommerce_val until its corpus is added) is skipped with a warning
-  agent_models: [oss_20b, glm]       # the agents an empty --agent-model means (generate, teacher, filter; the flag's default: oss_20b); sft and rl train on the agents stage filter took
-  retriever: qwen3_emb_4b             # the retriever (dra_inference --retriever); names the run directories the stages read; --retriever overrides
-  agent_backend: vllm                 # vllm | api: where the agents run (dra_inference --agent-backend); names the run directories the stages read; --agent-backend overrides
-  belief_teacher: qwen3.8_27b         # the teacher belief model, a --uq-model of dra_inference (its sft / val replies are the SFT samples)
-  teacher_backend: vllm               # vllm | api: where the teacher runs (dra_inference's hidden uq_backend; vllm, the default: its server on the job's GPUs, as the student's; api: OpenRouter); its runs and filter files are labelled {teacher}_{backend}, read by the stages filter, sft and rl; --teacher-backend overrides
+  training_data_config: experiments/configs/training_data.yaml  # its `runs` section names the generated runs the stages read: the datasets (episodes pooled, one model), the agents an empty --agent-model means (sft and rl train on the agents stage samples_prepare took), the retriever, the agent backend, the inference config
+  belief_teacher: qwen3.8_27b         # the teacher belief model, a --uq-model of dra_inference (its replies on the train and val splits are the SFT samples)
+  teacher_backend: vllm               # vllm | api: where the teacher runs (dra_inference's hidden uq_backend; vllm, the default: its server on the job's GPUs, as the student's; api: OpenRouter); its runs and prepared samples are labelled {teacher}_{backend}, read by the stages samples_prepare, sft and rl; --teacher-backend overrides
   belief_student: qwen3.5_4b          # SFT start: a local base --uq-model of dra_inference (utils.models.STUDENT_BELIEF_MODELS)
-  inference_config: experiments/configs/dra_inference.yaml  # the generate / teacher inference settings; its `output` holds the runs
   seed: 0
   max_seq_len: 32768                  # longest student sequence (prompt + reply): longer SFT samples dropped, longer RL prompts get no reply
 
-# ── Stages data_prepare, data_relevance: training datasets (one call each) ──
-# infoseek_hard (InfoSeek-Hard), frames (FRAMES), webshaper (WebShaper) and
-# openresearcher (OpenResearcher)
-# over one corpus file (corpus_wiki_web: InfoSeek's wiki-25-512, then the web gold pages of webshaper and openresearcher;
-# DATA_ROOT/wiki_web, with its index), trqa_wiki12_val (the TRQA wiki1 + wiki2
-# validation files) and trqa_ecommerce_val (the ecommerce ones), both over
-# trqa_test's corpus (trqa_ecommerce_val needs the ecommerce corpus, added
-# later; skipped by the other stages until built).  The sources and the checks of data_prepare are fixed
-# in code (src/indexing_corpus_dataset/training_datasets/datasets/).  The
-# source as loaded and every build file are kept in
-# data_raw/training_datasets_raw/{dataset}, the dataset in data/training_datasets
-# (queries/{dataset}.jsonl, qrels/{dataset}.txt) of the repo.  data_prepare uses `web` only
-# (webshaper: the fetches; openresearcher: min_words, write_corpus); data_relevance uses `split`, `facts`, `gold_passages`.  The models of
-# the fact writer and the judge are the flags --fact-model and --judge-model
-# (defaults: qwen3.8_27b, a --uq-model of dra_inference, and openrouter/openai/gpt-4o-mini), and
-# where the fact writer runs the flag --fact-backend (api, the default, or vllm), not keys here.
-# No beliefs in the build: it finds the gold passages of each question; the belief
-# model makes its gold beliefs when it first needs them (stage teacher).
-data:
-  # Split: shares of every query of every dataset.  A query keeps its split as the dataset grows; the new ones
-  # fill the split furthest below its share.  Recorded in stats.json; other
-  # shares are refused; to change them, remove the 'split' section of
-  # stats.json (the next build re-splits every query).
-  split:
-    sft: 0.3                          # SFT samples (stage teacher: teacher beliefs)
-    rl: 0.6                           # RL episodes (trajectories only, no teacher)
-    val: 0.1                          # validation of SFT and RL (stage teacher: teacher beliefs)
-
-  # Fact LLM of frames, webshaper and openresearcher (--fact-model): one call per
-  # question; frames: the properties the question needs from each gold page (values
-  # only as the question or the answer states them); webshaper: the gold pages of
-  # each fact (its facts are the formalization's triples, written by code);
-  # openresearcher: the facts the question and the answer state, each with the gold
-  # pages likely to state it.
-  # The model is called as the uq methods call it (reasoning off, the same sampling) on
-  # --fact-backend: api (default; OpenRouter, its fp8 hosts; OPENROUTER_API_KEY) or vllm,
-  # a server on the job's GPUs started only when there are facts to write and stopped
-  # before the judge (one H100 for qwen3.8_27b).
-  # Earlier replies are kept (facts.jsonl of the dataset, each row with its route).
-  # The model (and the prompts) must stay those of the kept ones, the backend may
-  # change; to change them, remove that file (the judge's labels are kept per fact text).
-  facts:
-    workers: 8                        # concurrent LLM calls on api (vllm: 64 per server copy)
-    max_tokens: 4096
-
-  # Judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; --judge-model): one
-  # call per (fact, passage) pair.  A fact with a known value: TRQA's property check
-  # (YES-SAME / YES-DIFFERENT / NO-RELATED / NO-UNRELATED); a fact with an unknown
-  # value: the judge fills it in (YES-[value] / NO-RELATED / NO-UNRELATED).
-  # Relevant: YES-SAME or a filled-in value.  Earlier judgments are kept
-  # (gold_passages.jsonl of the dataset); the model (and the prompts) must stay
-  # theirs; to change them, remove that file.  A fact is judged on the first passages
-  # of its pages (infoseek_hard 2, CHUNK_WINDOW; frames and webshaper the p95 and
-  # openresearcher the p90 of the passages per gold page, WINDOW_QUANTILE; a
-  # one-passage page is judged too); webshaper and openresearcher: a fact without a
-  # page on every page, a page no fact maps to on every fact.  A page without a judged relevant passage gets
-  # its first passage, except a web page whose every pair is unrelated (empty_web).
-  gold_passages:
-    workers: 32                       # concurrent LLM calls
-    max_tokens: 128                   # a label, or an extracted value and its label
-
-  # webshaper: its web gold pages, fetched live, else from the Wayback Machine;
-  # openresearcher: the release's page texts (no fetch; min_words applies).
-  # Both write corpus_web (write_corpus).
-  web:
-    contact: null                     # e-mail or URL in the User-Agent; null = DRA_CONTACT (.env)
-    timeout: 30.0
-    max_retries: 4
-    workers: 32                       # concurrent fetches (the Wayback Machine keeps its own rate)
-    wayback: true                     # Wayback Machine fallback for failed live fetches
-    wayback_rate_per_min: 15.0        # the archive refuses faster clients
-    wayback_timestamp: "20250601"     # the snapshot closest to this date (WebShaper's)
-    min_words: 50                     # fewer extracted words: a dead page
-    refetch_failed: false             # true: fetch every failed page once more (one data_prepare run, then false)
-    write_corpus: false               # true: rewrite corpus_wiki_web when its web rows are not corpus_web's (then rebuild the whole index; one data_prepare run, then false)
-
-# ── Stage generate: dra_inference --stage generate on a split (the agents' trajectories) ─
-generate:
-  workers: null                       # generate stage: queries at once (dra_inference's workers override; null = auto: 32 per local agent copy, 16 on the API)
-  quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
-
-# ── Stage teacher: dra_inference --stage uq --uq-method belief_model,verbalized_confidence (on sft, rl, val) ─
+# ── Stage teacher: dra_inference --stage uq --uq-method belief_model,verbalized_confidence (on train, val) ─
 # The uq methods are fixed: training trains the belief model (shared/inference.py UQ_METHOD); the
 # agent's verbalized confidence (BASELINE_UQ_METHODS, no LLM call) is the baseline in the same eval/metrics.md.
 uq_stage:
   workers: null                       # queries the uq stage runs at once (dra_inference's workers override; null = auto: 64 with a local vLLM uq model, 16 with an OpenRouter one)
   quiet: false                      # true: dra_inference --quiet (minimal logs); --quiet sets it
 
-# ── Stage filter: what is trained on (filter/{teacher}/sft_samples/{sft,val}.jsonl, rl_episodes/{rl,val}.jsonl) ─
-# Input: --dataset (a comma list, pooled: every balance is over all of them; default shared.training_datasets),
-# --subset (sft, rl, val; default all; one file per split, the other splits' files kept) and --agent-model
+# ── Stage samples_prepare: what is trained on (samples/{teacher}/sft_samples/{train,val}.jsonl, rl_episodes/{train,val}.jsonl) ─
+# Input: --dataset (a comma list, pooled: every balance is over all of them; default runs.training_datasets),
+# --subset (train, val; default both; one file per split, the other split's files kept) and --agent-model
 # (a comma list, pooled; default oss_20b; an agent without a run stops the stage; the agents sft and rl train on).
-# First it banks the teacher's gold beliefs no uq run made (LLM calls, banked ones read): those of
-# the rl / val episodes.  The SFT samples are the teacher's good calls only (the student learns its
-# good behavior), judged with the belief model's component metrics (src/belief_model_training/filtering/rules.py);
+# A split's episodes serve both phases: the SFT samples come from the episodes the teacher ran on, the RL
+# episodes from every generated episode.  First the stage banks the teacher's gold beliefs no uq run made
+# (LLM calls, banked ones read): those of the RL episodes kept.  The SFT samples are the teacher's good calls only (the student learns its
+# good behavior), judged with the belief model's component metrics (src/belief_model_training/samples_prepare/rules.py);
 # each sample has a bucket (the situation it shows):
 #   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue
 #      (an unclean or retried reply is no sample; the belief carried on is the fixed one);
@@ -148,14 +68,14 @@ uq_stage:
 #   5. neutral 50/50: noevidence_flat + nonewdoc_flat cut to the number of the other update samples
 #      (final_update kept whole, out of the count), half per bucket, one query at a time;
 #   6. score samples balanced by y; rules 5 and 6 pooled over every dataset, on train and val alike.
-#   Init: one sample per query of the sft / val episodes: the question -> its gold beliefs.
+#   Init: one sample per query of the episodes the teacher ran on: the question -> its gold beliefs.
 #   RL train set: rl_max_chain_steps, then the larger y side (pooled) cut to the smaller's size (again after
 #      the episodes without gold beliefs are left out); RL val
-#      not balanced.  No teacher rule selects an RL episode (the rl split is not replayed).
+#      not balanced.  No teacher rule selects an RL episode (the RL episodes are not replayed).
 #   Random picks use shared.seed.  stats.json counts each rule per split, in total and per dataset.
-filter:
-  rl_max_chain_steps: 50              # rl split: leave out episodes with more search iterations (with a document); null = none.  A rollout lasts as long as its longest chain; 50 is about the p90 of infoseek_hard and webshaper (stage generate stats, sft / val splits: p90 27-53, max 58-82)
-  workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs (rl / val)
+samples_prepare:
+  rl_max_chain_steps: 50              # RL train set: leave out episodes with more search iterations (with a document); null = none.  A rollout lasts as long as its longest chain; 50 is about the p90 of infoseek_hard and webshaper (stage generate stats: p90 27-53, max 58-82)
+  workers: 8                          # threads replaying the teacher's beliefs and making the missing gold beliefs
 
 # ── Stage sft: one SFT run per call (LoRA, merged into {student}/sft/runs/{run}/final) ─
 # The run is learning_rate, seed and num_epochs below (the flags --lr, --seed, --epochs overwrite them),
@@ -182,7 +102,7 @@ sft:
   # One model for the three tasks (init, update, score); validation loss per task (token mean), the epoch
   # with the lowest mean of them is merged.  {task: n}: each train sample of the task used n times
   # per epoch (not listed: 1); set from the reply tokens per task ({student}/sft/samples.json, written before training):
-  # the loss is a token mean, so a task weighs by its reply tokens.  Filter qwen3.8_27b_vllm (2026-12-17), reply
+  # the loss is a token mean, so a task weighs by its reply tokens.  Samples of qwen3.8_27b_vllm (2026-12-17), reply
   # tokens at repeat 1: update 93%, init 5%, score 2%; with these repeats about 84%, 9%, 7%.
   task_repeat: {init: 2, score: 4}
   # How the samples of a step share a forward pass (the loss is the same either way):

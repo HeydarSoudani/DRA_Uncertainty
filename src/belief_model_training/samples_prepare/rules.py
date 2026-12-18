@@ -1,9 +1,9 @@
-"""The rules of stage filter: which SFT samples and RL episodes are trained on.
+"""The rules of stage samples_prepare: which SFT samples and RL episodes are trained on.
 
 The SFT samples keep only the teacher's good calls, judged with the belief
 model's component metrics (``evaluation.uq.belief_model``), so the student
 learns the teacher's good behavior only.  The same rules hold on the train
-(sft split) and the val sets, balance included (rule 6), so the
+and the val sets, balance included (rule 6), so the
 validation loss measures the mix that is trained on.  Every sample carries
 a ``bucket``: the situation it shows (rules 2, 4).
 
@@ -59,8 +59,9 @@ a ``bucket``: the situation it shows (rules 2, 4).
 Init samples: one per query (``samples.init_samples``): the init prompt
 (the question only) and the query's gold beliefs as the reply.
 
-The RL train set (the rl split): an episode with more search iterations
-with a document than ``filter.rl_max_chain_steps`` is left out, then the
+The RL train set (every episode of the train split, whether the teacher
+ran on it or not): an episode with more search iterations
+with a document than ``samples_prepare.rl_max_chain_steps`` is left out, then the
 larger y side, pooled over every dataset, is cut at random to the size of
 the smaller one (one side empty: none kept, a warning).  The episodes left
 without gold beliefs are then left out and the y balance is made again on

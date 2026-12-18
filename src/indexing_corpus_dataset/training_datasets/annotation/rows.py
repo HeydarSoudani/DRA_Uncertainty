@@ -17,7 +17,7 @@ state is an empty value (``[]``), never a missing key.
 Query row::
 
     {"id", "source",
-     "split": "sft" | "rl" | "val" | None,       (``pipeline/splits.py``)
+     "split": "train" | "val" | None,            (``pipeline/splits.py``)
      "text", "answer",          the question and its final answer
      "doc_ids": [...],          the query's gold passages (its qrels,
                                 binary)

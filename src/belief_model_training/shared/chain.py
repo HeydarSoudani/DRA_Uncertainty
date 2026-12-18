@@ -38,9 +38,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from indexing_corpus_dataset.shared.layout import DATASET_SPECS, extraction_kind
+from training_data.runs import DocumentStore, Episode
 
 from .config import GOLD_INIT, SFT_TASKS
-from .runs import DocumentStore, Episode
 
 #: Call kinds.
 INIT, UPDATE, SCORE = "init", "update", "score"

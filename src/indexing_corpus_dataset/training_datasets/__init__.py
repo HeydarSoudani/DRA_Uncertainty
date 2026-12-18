@@ -1,7 +1,7 @@
 """Training datasets (infoseek_hard, frames, webshaper, openresearcher,
 trqa_wiki12_val, trqa_ecommerce_val), each a
 dataset of dra_inference, built in two stages
-(``experiments/training/train_belief_model.py``):
+(``experiments/training/create_training_data.py``):
 
     --stage data_prepare --dataset D     (``prepare``, no LLM call)
         the source's questions as loaded, nothing removed, written to
@@ -24,7 +24,7 @@ queries/D.jsonl (the question, answer, source, split and gold passages,
 ``annotation/rows.py``; no beliefs), its qrels in qrels/D.txt, the facts of each
 query in annotations/D.jsonl (statement with its value blanked, passages and
 value; TRQA: one per member, with the property and aggregation;
-``annotation/facts.py``) and its silver beliefs in belief_bank/silver/{model}/D.jsonl.  The splits ``sft``, ``rl`` and ``val``
+``annotation/facts.py``) and its silver beliefs in belief_bank/silver/{model}/D.jsonl.  The splits ``train`` and ``val``
 (``pipeline/splits.py``) are views of those files, read by
 ``dataset_loaders``.  Every build file (the LLM memories, the dropped
 questions, stats.json) stays in data_raw/training_datasets_raw/D.
@@ -76,7 +76,7 @@ a page without a fact on every fact); binary qrels.
 trqa_wiki12_val, trqa_ecommerce_val: the TRQA wiki1 + wiki2 (ecommerce)
 validation questions of DATA_ROOT/trqa_raw with their members from the
 intermediate info (as facts in the annotations file), TRQA's qrels and the
-split sft / rl / val (no LLM call; the shared code in ``trqa_val/``);
+split train / val (no LLM call; the shared code in ``trqa_val/``);
 they search trqa_test's corpus.
 
 ``stats.json`` holds one section per stage (``prepare`` with the funnel of
