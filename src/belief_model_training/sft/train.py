@@ -16,7 +16,9 @@ flags --lr, --seed, --epochs), named ``lr{lr}_s{seed}_ep{epochs}``
 ``sft.query_fraction`` below 1 (the flag --fraction) it uses that share of
 the queries of each dataset, train and val alike (a shorter run to try
 settings; ``runs.select_queries``), and its name ends with the share
-(``..._q25``).  A
+(``..._q25``).  With ``sft.early_stopping_patience`` set (the flag
+--patience) it stops after that many epochs without a lower validation
+loss, and its name ends with the patience (``..._p1``).  A
 finished run is not trained again; a stopped or failed one resumes from its
 last epoch; a run another job holds stops the call.
 
@@ -76,7 +78,8 @@ def run_sft(cfg: TrainingConfig) -> None:
         raise SystemExit(f"{TAG} run {spec.name} is being trained by {read_json(run_dir / LOCK_FILE)}: "
                          "wait for that job, or cancel it")
     print(f"{TAG} run {spec.name} (learning rate {spec.learning_rate:g}, seed {spec.seed}, {spec.num_epochs} "
-          f"epochs" + (f", {100 * spec.query_fraction:g}% of the queries" if spec.query_fraction < 1 else "")
+          f"epochs" + (f", early stop after {spec.patience} without a gain" if spec.patience is not None else "")
+          + (f", {100 * spec.query_fraction:g}% of the queries" if spec.query_fraction < 1 else "")
           + f") on GPU {gpus[0]}" + (f" (the job has {len(gpus)}; one is used)" if len(gpus) > 1 else "")
           + (f" ({status} before: resumed from its last epoch)" if status else ""), flush=True)
 

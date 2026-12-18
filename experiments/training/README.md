@@ -59,7 +59,7 @@ lists mirror STAGE_FLAGS of train_belief_model.py: keep them in step); the stage
 | `generate` | dra_inference `--stage generate` on a split for each agent; then the run statistics | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit` | the runs (dra_inference layout), `stats/` |
 | `teacher` | dra_inference `--stage uq --uq-method belief_model,verbalized_confidence --uq-model {teacher}` on the sft, rl or val split for each agent | `--dataset`, `--subset` (required; sft, rl, val, or a comma list), `--agent-model`, `--limit`, `--belief-teacher`, `--teacher-backend` | the runs' `uq/belief_model/{teacher}_{backend}/`, `eval/metrics.md` |
 | `filter` | what is trained on: SFT samples (the teacher's good calls with their buckets, balanced over the pooled datasets; the gold init), RL episodes (CPU; the teacher's LLM calls for the gold beliefs no uq run made: on `vllm` its server on the job's GPUs, started only when a belief never made is missing; one that failed for good is left out) | `--dataset` (comma list, pooled; default `shared.training_datasets`), `--subset` (sft, rl, val; default all), `--agent-model` (comma list, pooled; default `oss_20b`), `--belief-teacher`, `--teacher-backend` | `filter/{teacher}_{backend}/` |
-| `sft` | one LoRA SFT run of the student on the filtered samples (one GPU), merged | `--lr`, `--seed`, `--epochs` (the run), `--fraction` (a shorter run on a share of the queries), `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/runs/{run}/final`, `runs.json` |
+| `sft` | one LoRA SFT run of the student on the filtered samples (one GPU), merged | `--lr`, `--seed`, `--epochs` (the run), `--fraction` (a shorter run on a share of the queries), `--patience` (early stopping), `--belief-student`, `--belief-teacher`, `--teacher-backend` (the filter files read) | `{student}/sft/runs/{run}/final`, `runs.json` |
 | `rl` | Outcome training on belief chains of the filtered episodes (Brier loss on the final score's word, group policy gradient on the sampled text), a LoRA on `--init-model` (the base student, the default, or a finished SFT run of it), one rank per GPU (resumes) | `--belief-student`, `--init-model`, `--beliefs`, `--belief-teacher`, `--teacher-backend` (the filter files read) | from the base student `{student}/rl/final` or `{student}/rl_own_init/final`; from an SFT run `{student}/sft/runs/{run}/rl/final` or `.../rl_own_init/final` |
 
 A stage refuses the flags it does not take. `--limit` means the next N prepared questions in `data_relevance` and the queries the
@@ -95,6 +95,7 @@ python $T --stage teacher --dataset infoseek_hard --subset sft,val,rl     # each
 python $T --stage filter --agent-model oss_20b,glm           # every built training dataset, every split, both agents, pooled
 python $T --stage sft --lr 1e-4 --seed 0 --epochs 5          # one run, one GPU (another run: other flags)
 python $T --stage sft --lr 1e-4 --seed 0 --epochs 2 --fraction 0.25   # a shorter run on 25% of the queries: lr0.0001_s0_ep2_q25
+python $T --stage sft --lr 1e-4 --seed 0 --epochs 5 --patience 1      # early stopping after 1 epoch without a gain: lr0.0001_s0_ep5_p1
 python $T --stage rl                                          # from the base student, rl.beliefs gold: run rl, served as qwen3.5_4b_rl
 python $T --stage rl --beliefs own                            # run rl_own_init
 python $T --stage rl --init-model lr0.0001_s0_ep5             # from that SFT run: served as qwen3.5_4b_sft_lr0.0001_s0_ep5_rl
@@ -545,13 +546,15 @@ the first ones in a fixed order (a hash of `shared.seed`, the dataset and the qu
 are among those of a larger one and they do not depend on the learning rate or the seed; the filter's balances
 (neutral updates, scores by y) then hold only roughly, and the validation losses compare between runs of the same
 share only (the uq stage on the val split compares any runs). The time is about linear in the share.
+`--patience N` (`sft.early_stopping_patience`, null by default: off) stops the run after N epochs in a row without a
+lower mean validation loss (the learning-rate schedule still spans `--epochs`; the best epoch is merged either way;
+without validation samples it never stops early); its name ends with the patience (`lr0.0001_s0_ep5_p1`), so it is
+another run than the one without early stopping (a done run keeps no checkpoint to go on from).
 A finished run is not trained again; a stopped one (time limit) or a failed one (an error, a loss that is not finite:
 marked `failed` with its error) resumes from its last finished epoch on the next call with the same flags. A run held
 by another live job (a lock file in the run folder: the SLURM job, host and process; a lock whose process or job is
 gone is taken over) stops the call. A run made with other settings or other filter samples (its `config.json`
-fingerprint: the student, the teacher, the sha256 of the sample files, the hyperparameters except
-`sft.early_stopping_patience`, and for a run on a share of the queries the sha256 of the queries picked) stops the stage before any training: remove its folder to train it again. A run stopped
-early that is not done yet (its merge not finished) goes on with a larger patience. `runs.json` lists every run of the student (settings, status, best
+fingerprint: the student, the teacher, the sha256 of the sample files, the hyperparameters (the patience only when set), and for a run on a share of the queries the sha256 of the queries picked) stops the stage before any training: remove its folder to train it again. `runs.json` lists every run of the student (settings, status, best
 epoch, validation, hours, error).
 
 **Progress lines** of a run: every `sft.logging_steps` steps the epoch, step and share of the run, this job's elapsed
@@ -560,8 +563,8 @@ a line per quarter of each validation; per epoch the losses (and whether it is t
 at the end, the merge, each with its time.
 
 **Training** (`sft/trainer.py`, `sft/batching.py`): LoRA (r 64, alpha 128, dropout 0.05; attention, Gated DeltaNet and
-MLP projections), at most `--epochs` epochs (5 by default; stopped early after `sft.early_stopping_patience`, 1, epoch
-without a lower mean validation loss, the best epoch merged either way), 32 samples per optimizer step (`sft.global_batch_size`, as Agent-BRACE),
+MLP projections), `--epochs` epochs (5 by default; all trained, or fewer with `--patience`; the epoch with the lowest
+mean validation loss is merged), 32 samples per optimizer step (`sft.global_batch_size`, as Agent-BRACE),
 AdamW without weight decay, linear decay after a 3% warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults,
 in a plain PyTorch loop). The loss is the cross entropy on the reply and the end-of-turn token (the token that closes
 an assistant turn in the chat template, `<|im_end|>`), summed over the step's samples and divided by their reply

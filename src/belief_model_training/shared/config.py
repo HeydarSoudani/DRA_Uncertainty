@@ -130,16 +130,19 @@ class SFTConfig:
     # seed sets the LoRA init, the dropout and the sample order.
     learning_rate: float = 1e-4
     seed: int = 0
-    # Upper bound: the epoch with the lowest validation loss is merged.
+    # Epochs of the run (fewer with early stopping); the epoch with the
+    # lowest validation loss is merged.
     num_epochs: int = 5
     # The share of the queries of the filter's samples a run uses (the flag
     # --fraction; 1: all): the same share of each dataset's queries, in the
     # train and the val set alike, a query with all its samples (sft.select_queries).
     # A shorter run to try settings; below 1 it is part of the run's name.
     query_fraction: float = 1.0
-    # Stop after this many epochs in a row without a lower validation loss
-    # (0: train every epoch); the best epoch is merged either way.
-    early_stopping_patience: int = 1
+    # Early stopping (the flag --patience): null = off, every epoch trains;
+    # n >= 1 = stop after n epochs in a row without a lower validation loss
+    # (the learning-rate schedule still spans num_epochs; the best epoch is
+    # merged either way).  Set, it is part of the run's name (``_p{n}``).
+    early_stopping_patience: Optional[int] = None
     # Samples per optimizer step (Agent-BRACE: 32), whatever the GPUs: a run
     # trains on one GPU.
     global_batch_size: int = 32
@@ -350,9 +353,10 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     sc.query_fraction = float(sc.query_fraction)
     if sc.global_batch_size < 1 or sc.num_epochs < 1:
         raise ValueError("sft.global_batch_size and sft.num_epochs must be >= 1")
-    if isinstance(sc.early_stopping_patience, bool) or not isinstance(sc.early_stopping_patience, int) \
-            or sc.early_stopping_patience < 0:
-        raise ValueError(f"sft.early_stopping_patience: an integer >= 0, got {sc.early_stopping_patience!r}")
+    if sc.early_stopping_patience is not None and (
+            isinstance(sc.early_stopping_patience, bool) or not isinstance(sc.early_stopping_patience, int)
+            or sc.early_stopping_patience < 1):
+        raise ValueError(f"sft.early_stopping_patience: null (off) or an integer >= 1, got {sc.early_stopping_patience!r}")
     if sc.max_tokens_per_micro_batch is not None and sc.max_tokens_per_micro_batch < 1:
         raise ValueError("sft.max_tokens_per_micro_batch must be >= 1 (or null)")
     for section in (sc, cfg.rl):

@@ -40,7 +40,9 @@
               sft.seed, sft.num_epochs), named lr{lr}_s{seed}_ep{epochs} (a stopped run
               resumes, a finished one is not trained again); --fraction (default
               sft.query_fraction, 1): a shorter run on that share of the queries of each
-              dataset, train and val alike, named ..._q{percent}; merged into
+              dataset, train and val alike, named ..._q{percent}; --patience N
+              (default sft.early_stopping_patience, null = off): early stopping after N
+              epochs without a lower validation loss, named ..._p{N}; merged into
               {BELIEF_TRAINING_ROOT}/{student}/sft/runs/{run}/final and served as
               {student}_sft_{run}
     rl        outcome training on belief chains of the filtered episodes: a Brier loss on
@@ -70,7 +72,7 @@ Settings: --config (YAML; sections shared, data (stages data_prepare and
 data_relevance), generate, uq_stage,
 filter, sft, rl); to change one, edit the YAML or pass another file.  The
 flags --belief-teacher, --belief-student, --init-model and --beliefs overwrite their YAML
-keys, --lr, --seed, --epochs and --fraction overwrite sft.learning_rate, sft.seed, sft.num_epochs and sft.query_fraction; --retriever overwrites shared.retriever and --agent-backend overwrites shared.agent_backend
+keys, --lr, --seed, --epochs, --fraction and --patience overwrite sft.learning_rate, sft.seed, sft.num_epochs, sft.query_fraction and sft.early_stopping_patience; --retriever overwrites shared.retriever and --agent-backend overwrites shared.agent_backend
 (stages generate, teacher, filter, rl: they name the runs these stages read).
 The teacher's backend (dra_inference's hidden uq_backend): --teacher-backend overwrites
 shared.teacher_backend (stages teacher, filter, sft, rl: it labels the teacher's runs
@@ -111,7 +113,7 @@ STAGE_FLAGS = {
                  "teacher_backend", "limit", "quiet"},
     "filter":   {"dataset", "subset", "retriever", "agent_model", "agent_backend", "belief_teacher",
                  "teacher_backend"},
-    "sft":      {"belief_teacher", "teacher_backend", "belief_student", "lr", "seed", "epochs", "fraction"},
+    "sft":      {"belief_teacher", "teacher_backend", "belief_student", "lr", "seed", "epochs", "fraction", "patience"},
     "rl":       {"retriever", "agent_backend", "belief_teacher", "teacher_backend", "belief_student",
                  "init_model", "beliefs"},
 }
@@ -134,6 +136,7 @@ CONFIG_KEYS = {
     "seed":       "sft.seed",
     "epochs":     "sft.num_epochs",
     "fraction":   "sft.query_fraction",
+    "patience":   "sft.early_stopping_patience",
     "quiet":      ("generate.quiet", "uq_stage.quiet"),
 }
 
@@ -193,7 +196,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args, parser = _parse_args()
     stage = args.stage
-    # A flag with a default counts as given when set to another value.
+    # A flag that overwrites a YAML key defaults to None (the YAML's value); a flag with a
+    # default of its own counts as given when set to another value.
     given = {k for k in set().union(*STAGE_FLAGS.values())
              if getattr(args, k) is not None and getattr(args, k) != parser.get_default(k)}
     extra = given - STAGE_FLAGS[stage]
@@ -249,7 +253,7 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     # ── Data ────────────────────────────────────────────────────────────────
     parser.add_argument("--dataset", type=str, default=None, help="data_prepare, data_relevance, generate, teacher (required): infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; filter: a comma list of them, pooled (default: shared.training_datasets, a dataset not built skipped).")
     parser.add_argument("--subset", type=_splits, default=None, help="Comma-separated splits, run one after the other in the given order in the same job, each with the output of its own call (e.g. sft,rl,val). generate, teacher (required): sft | rl | val; filter: sft | rl | val (default: all, one output file per split, the others kept). Every split is checked before any runs.")
-    parser.add_argument("--retriever", type=str, default="qwen3_emb_4b", help="generate, teacher, filter, rl: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
+    parser.add_argument("--retriever", type=str, default=None, help="generate, teacher, filter, rl: the retriever, as dra_inference --retriever (its index must be built for --dataset); the stages after generate read the runs of this retriever (default: shared.retriever of the YAML).")
     # ── Data relevance ───────────────────────────────-----------------------
     parser.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL, help=f"data_relevance: the judge of the gold passages, one call per (fact, passage) pair (default: {DEFAULT_JUDGE_MODEL}, TRQA's judge).")
     parser.add_argument("--fact-model", type=str, default=DEFAULT_FACT_MODEL, choices=[m for m in UQ_MODEL_ROUTES if m not in TRAINED_BELIEF_RUNS], help=f"data_relevance: the fact LLM of frames (the property of each gold page), webshaper (the gold pages of each fact) and openresearcher (the facts of the question and the answer, with their gold pages), one call per question: a base --uq-model of dra_inference (not a trained belief model), called as the uq methods call it (reasoning off, the same sampling; on api its precision pin) (default: {DEFAULT_FACT_MODEL}).")
@@ -257,16 +261,17 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     # ── Generation -----─────────--------------------------------------------
     # The default is a list, so argparse does not run _agents on it (a given value equal to it is not "given").
     parser.add_argument("--agent-model", type=_agents, default=["oss_20b"], help="generate, teacher, filter: comma-separated agents (e.g. oss_20b,glm); generate and teacher run each in turn, filter pools their episodes (its agents are the pool of stages sft and rl); empty: every agent of shared.agent_models (default: oss_20b).")
-    parser.add_argument("--agent-backend", type=str, default="vllm", choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
+    parser.add_argument("--agent-backend", type=str, default=None, choices=list(AGENT_BACKENDS), help="generate, teacher, filter, rl: where the agents run, as dra_inference --agent-backend: vllm (local vLLM server on the job's GPUs, token logprobs saved) or api (OpenRouter, the same requests, one GPU for the retriever); the stages after generate read the runs of this backend (default: shared.agent_backend of the YAML).")
     # ── Teacher ───────────────────────────----------------------------------
-    parser.add_argument("--belief-teacher", type=str, default="qwen3.8_27b", help="teacher, filter, sft, rl: the teacher belief model, a --uq-model of dra_inference; sft and rl read its filter files (default: shared.belief_teacher).")
-    parser.add_argument("--teacher-backend", type=str, default="vllm", choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl: where the teacher runs, dra_inference's hidden uq_backend: vllm (a server on the job's GPUs) or api (OpenRouter); its runs and filter files are labelled {teacher}_{backend} (default: shared.teacher_backend).")
+    parser.add_argument("--belief-teacher", type=str, default=None, help="teacher, filter, sft, rl: the teacher belief model, a --uq-model of dra_inference; sft and rl read its filter files (default: shared.belief_teacher).")
+    parser.add_argument("--teacher-backend", type=str, default=None, choices=list(UQ_BACKENDS), help="teacher, filter, sft, rl: where the teacher runs, dra_inference's hidden uq_backend: vllm (a server on the job's GPUs) or api (OpenRouter); its runs and filter files are labelled {teacher}_{backend} (default: shared.teacher_backend).")
     # ── SFT Training ───────────────────────────────────────────-------------
-    parser.add_argument("--belief-student", type=str, default="qwen3.5_4b", help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft_{run} (each finished sft run), {student}_rl, {student}_rl_own_init (rl from the base student), {student}_sft_{run}_rl, {student}_sft_{run}_rl_own_init (rl from an sft run).")
-    parser.add_argument("--lr", type=_positive_float, default=1e-4, help="sft: the learning rate of the run (default: sft.learning_rate, 1e-4, the usual LoRA rate; Agent-BRACE, full fine-tune: 2e-5).")
-    parser.add_argument("--seed", type=int, default=0, help="sft: the seed of the run: LoRA init, dropout, sample order (default: sft.seed).")
-    parser.add_argument("--epochs", type=_positive_int, default=5, help="sft: the epochs of the run, an upper bound: the epoch with the lowest validation loss is merged; it sets the learning-rate schedule, so it is part of the run's name (default: sft.num_epochs).")
-    parser.add_argument("--fraction", type=_fraction, default=1.0, help="sft: the share of the queries the run uses, in (0, 1]: the same share of each dataset's queries, in the train and the val set alike, a query with all its samples; a shorter run to try settings, named with the share in percent (lr0.0001_s0_ep2_q25); the queries of a smaller share are among those of a larger one and do not depend on --lr or --seed (default: sft.query_fraction, 1 = every query).")
+    parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft_{run} (each finished sft run), {student}_rl, {student}_rl_own_init (rl from the base student), {student}_sft_{run}_rl, {student}_sft_{run}_rl_own_init (rl from an sft run).")
+    parser.add_argument("--lr", type=_positive_float, default=None, help="sft: the learning rate of the run (default: sft.learning_rate of the YAML, 1e-4, the usual LoRA rate; Agent-BRACE, full fine-tune: 2e-5).")
+    parser.add_argument("--seed", type=int, default=None, help="sft: the seed of the run: LoRA init, dropout, sample order (default: sft.seed of the YAML).")
+    parser.add_argument("--epochs", type=_positive_int, default=None, help="sft: the epochs of the run (fewer with --patience): the epoch with the lowest validation loss is merged; it sets the learning-rate schedule, so it is part of the run's name (default: sft.num_epochs of the YAML).")
+    parser.add_argument("--fraction", type=_fraction, default=None, help="sft: the share of the queries the run uses, in (0, 1]: the same share of each dataset's queries, in the train and the val set alike, a query with all its samples; a shorter run to try settings, named with the share in percent (lr0.0001_s0_ep2_q25); the queries of a smaller share are among those of a larger one and do not depend on --lr or --seed (default: sft.query_fraction of the YAML, 1 = every query).")
+    parser.add_argument("--patience", type=_positive_int, default=None, help="sft: early stopping: stop after N epochs in a row without a lower mean validation loss (the learning-rate schedule still spans --epochs; the best epoch is merged either way); part of the run's name (lr0.0001_s0_ep5_p1) (default: sft.early_stopping_patience of the YAML, null = off, every epoch trains).")
     # ── RL Training ───────────────────────────────────────────--------------
     parser.add_argument("--init-model", type=str, default=None, help="rl: the model RL starts from: the base --belief-student (the default, or its name, e.g. qwen3.5_4b) or a finished sft run of it (e.g. lr0.0001_s0_ep5, or its served name qwen3.5_4b_sft_lr0.0001_s0_ep5); it names the run (default: rl.init_model).")
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")
@@ -309,6 +314,7 @@ if __name__ == "__main__":
 
 # python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 1
 # python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 2 --fraction 0.2
+# python experiments/training/train_belief_model.py --stage sft --lr 1e-4 --seed 0 --epochs 5 --patience 1
 
 # python experiments/training/train_belief_model.py --stage rl
 # python experiments/training/train_belief_model.py --stage rl --init-model lr0.0001_s0_ep5

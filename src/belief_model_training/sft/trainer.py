@@ -12,9 +12,11 @@ per dataset and task, the score check on the val score samples
 (``score_check``: the student's words against y; also before training,
 epoch 0; logged, not used to pick an epoch), the adapter of the best epoch so far (``best_adapter/``), and a checkpoint
 (adapter, optimizer, scheduler, random states; only the latest kept) that
-a later job resumes from.  After ``sft.early_stopping_patience`` epochs in
-a row without a lower ``val_mean_loss`` the run stops early (the learning
-rate schedule still spans ``sft.num_epochs``).  At the end the best epoch's adapter (without
+a later job resumes from.  Without ``sft.early_stopping_patience`` (null)
+every one of ``sft.num_epochs`` epochs trains; with it set, the run stops
+after that many epochs in a row without a lower ``val_mean_loss`` (the
+learning-rate schedule still spans ``sft.num_epochs``; without validation
+samples it never stops early).  At the end the best epoch's adapter (without
 validation samples: the last epoch's) is merged into ``final/`` and kept as
 ``adapter/``; the run is then done, and its checkpoints removed.  A loss
 that is not finite stops the run (marked failed).
@@ -381,7 +383,8 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         shutil.rmtree(run_dir / BEST_ADAPTER, ignore_errors=True)
         shutil.rmtree(run_dir / TRAIN_LOG, ignore_errors=True)
         metrics = {"run": spec.name, "learning_rate": spec.learning_rate, "seed": spec.seed,
-                   "num_epochs": spec.num_epochs, "query_fraction": spec.query_fraction, "status": RUNNING,
+                   "num_epochs": spec.num_epochs, "query_fraction": spec.query_fraction,
+                   "early_stopping_patience": spec.patience, "status": RUNNING,
                    "samples": sets.counts(), "steps_per_epoch": steps_per_epoch, "total_steps": total_steps,
                    "warmup_steps": warmup_steps, "epochs": [], "best_epoch": None,
                    "wall_time_s": 0.0}
@@ -401,8 +404,9 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         f"  optimizer      AdamW lr {spec.learning_rate:g}, linear decay, seed {spec.seed}",
         "  checkpoint     the lowest val_mean_loss (the mean of the tasks' validation losses)" if val
         else "  checkpoint     the last epoch (no validation sample)",
-        f"  early stop     after {sc.early_stopping_patience} epoch(s) without a lower val_mean_loss"
-        if val and sc.early_stopping_patience else "  early stop     off",
+        "  early stop     off" if spec.patience is None
+        else f"  early stop     after {spec.patience} epoch(s) without a lower val_mean_loss" if val
+        else f"  early stop     off (patience {spec.patience}, but no validation sample)",
     ]), flush=True)
 
     if sc.packing:
@@ -447,10 +451,10 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     for epoch in range(len(metrics["epochs"]), sc.num_epochs):
         # Checked before each epoch, so a job that stops after the deciding checkpoint stops here too.
         stale = _epochs_without_gain(metrics)
-        if sc.early_stopping_patience and stale >= sc.early_stopping_patience:
+        if spec.patience is not None and stale >= spec.patience:
             metrics["stopped_early_after_epoch"] = epoch
             print(f"{tag} early stop after epoch {epoch}: {stale} epoch(s) without a lower validation loss "
-                  f"(patience {sc.early_stopping_patience}); best epoch {metrics['best_epoch']}", flush=True)
+                  f"(patience {spec.patience}); best epoch {metrics['best_epoch']}", flush=True)
             break
         start, tokens, epoch_loss, epoch_replies = time.time(), 0, 0.0, 0
         task_loss: Dict[str, float] = {}
@@ -524,7 +528,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
 
     # The best epoch's adapter, merged into the student's weights.  Each step
     # can be redone: a job stopped before the run is marked done resumes from
-    # the last checkpoint (every epoch done) and merges again.
+    # the last checkpoint (every epoch done, or stopped early) and merges again.
     best_adapter = run_dir / BEST_ADAPTER
     if not (best_adapter / "adapter_model.safetensors").exists():
         raise RuntimeError(f"no best adapter at {best_adapter} (best epoch {metrics['best_epoch']}): remove "

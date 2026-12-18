@@ -6,12 +6,12 @@ named ``lr{lr}_s{seed}_ep{epochs}`` (``lr0.0001_s0_ep5``), in
 ``{student}/sft/runs/{name}/``.  A run on a share of the queries
 (``sft.query_fraction`` below 1, the flag --fraction) is another run, named
 with the share in percent (``lr0.0001_s0_ep2_q25``); its queries are those
-of ``select_queries``.  Its ``config.json`` holds the settings
+of ``select_queries``.  A run with early stopping (``sft.early_stopping_patience``,
+the flag --patience) is another run too, named with the patience
+(``lr0.0001_s0_ep5_p1``): a done run keeps no checkpoint to go on from.  Its ``config.json`` holds the settings
 that make its model (the fingerprint: the student, the teacher's filter
 files, the hyperparameters; not how the samples share a forward pass,
-which changes no loss, nor ``sft.early_stopping_patience``, which only
-decides how many epochs train: a run stopped early goes on with a larger
-patience until it is done); a run made with another fingerprint is not
+which changes no loss); a run made with another fingerprint is not
 resumed or reused: the stage stops and names the folder to remove.
 
 A run is claimed with an exclusive lock file (``.lock``: the SLURM job, the
@@ -45,10 +45,8 @@ RUNS_FILE, SAMPLES_FILE = "runs.json", "samples.json"
 #: (the merged model: ``RunPaths.sft_run_final``).
 CHECKPOINTS, BEST_ADAPTER, ADAPTER = "checkpoints", "best_adapter", "adapter"
 DONE, RUNNING, FAILED = "done", "running", "failed"
-#: The sft settings that do not change the model (how samples share a forward pass, the logs), and the
-#: early-stopping patience (how many epochs train; the best one is merged either way).
-_NOT_IN_FINGERPRINT = {"packing", "max_tokens_per_micro_batch", "gradient_checkpointing", "logging_steps",
-                       "early_stopping_patience"}
+#: The sft settings that do not change the model (how samples share a forward pass, the logs).
+_NOT_IN_FINGERPRINT = {"packing", "max_tokens_per_micro_batch", "gradient_checkpointing", "logging_steps"}
 #: A lock file younger than this with no owner written yet is being written (not stale).
 _FRESH_LOCK_S = 60
 
@@ -59,16 +57,20 @@ class RunSpec:
     seed: int
     num_epochs: int
     query_fraction: float = 1.0
+    patience: Optional[int] = None
 
     @property
     def name(self) -> str:
         share = f"_q{100 * self.query_fraction:g}" if self.query_fraction < 1 else ""
-        return f"lr{self.learning_rate:g}_s{self.seed}_ep{self.num_epochs}{share}"
+        patience = f"_p{self.patience}" if self.patience is not None else ""
+        return f"lr{self.learning_rate:g}_s{self.seed}_ep{self.num_epochs}{share}{patience}"
 
 
 def run_spec(cfg: TrainingConfig) -> RunSpec:
-    """The run of this call (``sft.learning_rate``, ``sft.seed``, ``sft.num_epochs``, ``sft.query_fraction``)."""
-    return RunSpec(cfg.sft.learning_rate, cfg.sft.seed, cfg.sft.num_epochs, cfg.sft.query_fraction)
+    """The run of this call (``sft.learning_rate``, ``sft.seed``, ``sft.num_epochs``, ``sft.query_fraction``,
+    ``sft.early_stopping_patience``)."""
+    sc = cfg.sft
+    return RunSpec(sc.learning_rate, sc.seed, sc.num_epochs, sc.query_fraction, sc.early_stopping_patience)
 
 
 def select_queries(rows: List[Dict[str, Any]], fraction: float, seed: int) -> Dict[str, List[str]]:
@@ -117,8 +119,9 @@ def queries_digest(paths: RunPaths, fraction: float, seed: int) -> Dict[str, Opt
 
 def fingerprint(cfg: TrainingConfig, paths: RunPaths, digests: Dict[str, Optional[str]]) -> Dict[str, Any]:
     """What makes the run's model (see the module docstring).  ``sft.query_fraction``
-    and the queries it picks (``queries_sha256``: they also depend on ``shared.seed``) only below 1
-    (a run on every query keeps the fingerprint it had before the setting)."""
+    and the queries it picks (``queries_sha256``: they also depend on ``shared.seed``) only below 1,
+    ``sft.early_stopping_patience`` only when set (a run without them keeps the fingerprint it had
+    before the settings)."""
     sft = {k: v for k, v in cfg.to_dict()["sft"].items() if k not in _NOT_IN_FINGERPRINT}
     fp = {
         "student": cfg.shared.belief_student,
@@ -127,6 +130,8 @@ def fingerprint(cfg: TrainingConfig, paths: RunPaths, digests: Dict[str, Optiona
         "samples_sha256": digests,
         "sft": sft,
     }
+    if sft.get("early_stopping_patience") is None:
+        sft.pop("early_stopping_patience", None)
     if sft["query_fraction"] >= 1:
         del sft["query_fraction"]
     else:
@@ -264,7 +269,8 @@ def run_rows(paths: RunPaths) -> List[Dict[str, Any]]:
         lock = read_json(run_dir / LOCK_FILE) if (run_dir / LOCK_FILE).exists() else None
         rows.append({
             "run": run_dir.name, "learning_rate": m.get("learning_rate"), "seed": m.get("seed"),
-            "num_epochs": m.get("num_epochs"),
+            "num_epochs": m.get("num_epochs"), "patience": m.get("early_stopping_patience"),
+            "stopped_early_after_epoch": m.get("stopped_early_after_epoch"),
             "status": m.get("status") or ("claimed" if lock else "not started"),
             "epochs_done": len(m.get("epochs", [])), "best_epoch": m.get("best_epoch"),
             "best_val_mean_loss": best.get("val_mean_loss"), "val_loss": best.get("val_loss"),
@@ -275,11 +281,11 @@ def run_rows(paths: RunPaths) -> List[Dict[str, Any]]:
 
 
 def format_rows(rows: List[Dict[str, Any]]) -> str:
-    lines = [f"  {'run':<20} {'status':<12} {'epochs':>6} {'best':>4} {'val mean loss':>13}  hours"]
+    lines = [f"  {'run':<24} {'status':<12} {'epochs':>6} {'best':>4} {'val mean loss':>13}  hours"]
     for r in rows:
         loss = f"{r['best_val_mean_loss']:.4f}" if r["best_val_mean_loss"] is not None else "-"
         hours = f"{r['wall_time_s'] / 3600:.2f}" if r["wall_time_s"] else "-"
-        lines.append(f"  {r['run']:<20} {r['status']:<12} {r['epochs_done']:>6} {r['best_epoch'] or '-':>4} "
+        lines.append(f"  {r['run']:<24} {r['status']:<12} {r['epochs_done']:>6} {r['best_epoch'] or '-':>4} "
                      f"{loss:>13}  {hours}")
     return "\n".join(lines)
 
