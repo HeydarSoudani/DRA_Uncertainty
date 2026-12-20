@@ -17,6 +17,12 @@ Splits:
     browsecomp_plus : split = "test"
     neuclir         : split = "{year}_{subset}"  e.g. "2024_news"
     ragtime         : split = "{year}"           e.g. "2025"
+    musique, bamboogle : split = "test" (FlashRAG's MuSiQue dev and Bamboogle
+                      test); the release's query file as downloaded into
+                      DATA_ROOT/flashrag_raw, the shared corpus (FlashRAG's
+                      wiki18_100w) into DATA_ROOT/wiki18/corpus.  musique's
+                      queries, qrels and annotations are built from them
+                      by ``flashrag/build_musique.py``
 
 Each dataset is a :class:`DatasetDownloader` subclass implementing
 ``download_queries_and_qrels`` and ``download_corpus`` (plus the optional
@@ -29,6 +35,8 @@ Usage:
     python download_datasets.py browsecomp_plus [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
     python download_datasets.py neuclir --year 2024 --subset news [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
     python download_datasets.py ragtime [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
+    python download_datasets.py musique [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
+    python download_datasets.py bamboogle [--out-dir DIR] [--skip-queries-qrels] [--skip-corpus]
 """
 
 import argparse
@@ -36,6 +44,7 @@ import gzip
 import json
 import os
 import re
+import shutil
 import sys
 import tarfile
 import urllib.request
@@ -49,7 +58,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 # Canonical-layout vocabulary (single source of truth, shared with the loaders).
 from data_component.layout import (  # noqa: E402
     queries_base, qrels_base, nuggets_base, corpus_path, corpus_name, trqa_corpus_name, resolve_split_id,
-    trqa_raw_files, RAGTIME_CORPUS_NAME, TRQA_RAW_FOLDER, TRQA_TEST,
+    trqa_raw_files, flashrag_raw_file, corpus_root, FLASHRAG_FILES, RAGTIME_CORPUS_NAME, TRQA_RAW_FOLDER, TRQA_TEST,
+    WIKI18_CORPUS, WIKI18_SPLIT,
 )
 from utils.paths import DATA_ROOT, REPO_DATA_RAW_ROOT  # noqa: E402
 
@@ -935,10 +945,103 @@ class TRQADownloader(DatasetDownloader):
 
 
 # ===========================================================================
+# FlashRAG: MuSiQue and Bamboogle over wiki18_100w
+# ===========================================================================
+
+def unquoted_title(contents: str) -> str:
+    """*contents* of a wiki18_100w passage (``"Title"\ntext``) with the
+    quotes around its title line removed: the title is the first line of
+    ``contents`` as it is, like in the other corpora."""
+    title, sep, text = contents.partition("\n")
+    if len(title) >= 2 and title[0] == '"' and title[-1] == '"':
+        title = title[1:-1]
+    return title + sep + text
+
+
+class FlashRAGDownloader(DatasetDownloader):
+    """A dataset of FlashRAG's release (RUC-NLPIR/FlashRAG_datasets) and its
+    retrieval corpus, wiki18_100w (DPR's Wikipedia of December 2018 in
+    passages of 100 words), shared by the datasets of ``layout.WIKI18_DATASETS``.
+
+    The release's file (``layout.FLASHRAG_FILES``) is kept as downloaded
+    under ``DATA_ROOT/flashrag_raw`` (``layout.flashrag_raw_file``, whatever
+    ``--out-dir``).  Queries (``flashrag/release.query_record``): ``{"id",
+    "text", "answer", "answer_aliases"?}`` with the release's ids;
+    ``answer`` is the first of its ``golden_answers``, ``answer_aliases``
+    the others (only a query with several).  No qrels are written here:
+    bamboogle has none.  A dataset with ``builds_queries`` (musique) gets
+    no queries file here either: ``flashrag/build_musique.py`` writes its
+    queries, qrels and annotations from the kept file and the corpus (only
+    the queries with gold passages).
+
+    Corpus: ``{"id", "contents"}``, the title unquoted (``unquoted_title``),
+    in ``DATA_ROOT/wiki18/corpus/wiki18_100w.jsonl`` (whatever
+    ``--out-dir``); kept when already there.
+    """
+
+    _HF_REPO = "RUC-NLPIR/FlashRAG_datasets"
+    _CORPUS_ZIP = "retrieval-corpus/wiki18_100w.zip"
+    # The queries file is written by the dataset's own build, not here.
+    builds_queries: bool = False
+
+    def download_queries_and_qrels(self) -> None:
+        source = hf_dataset_file(self._HF_REPO, FLASHRAG_FILES[self.name])
+        raw = flashrag_raw_file(self.name)
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, raw)
+        print(f"  Kept the release file as {raw}")
+        if self.builds_queries:
+            print(f"  The queries, qrels and annotations of {self.name} are written by its build "
+                  f"(src/data_component/flashrag/build_{self.name}.py), once the corpus is on disk")
+            return
+
+        from data_component.flashrag.release import query_record
+
+        self._write_queries(WIKI18_SPLIT, [query_record(row) for row in iter_jsonl_lenient(raw)])
+
+    def download_corpus(self) -> None:
+        import zipfile
+
+        out_dir = corpus_root(self.name)
+        out_path = corpus_path(out_dir, WIKI18_CORPUS)
+        if out_path.exists():
+            print(f"Corpus already present, skipping: {out_path}")
+            return
+        archive = hf_dataset_file(self._HF_REPO, self._CORPUS_ZIP)
+
+        def records():
+            with zipfile.ZipFile(archive) as zf:
+                members = [m for m in zf.namelist() if m.endswith(".jsonl")]
+                if len(members) != 1:
+                    raise RuntimeError(f"{archive}: expected one .jsonl file, found {members}")
+                with zf.open(members[0]) as f:
+                    for line in f:
+                        if line.strip():
+                            row = json.loads(line)
+                            yield {"id": str(row["id"]), "contents": unquoted_title(row["contents"])}
+
+        write_corpus_jsonl(out_dir, WIKI18_CORPUS, records())
+
+
+class MuSiQueDownloader(FlashRAGDownloader):
+    """MuSiQue's dev set (answerable questions of 2 to 4 hops), used as test."""
+    name = "musique"
+    default_out_dir = str(DATA_ROOT / "musique")
+    builds_queries = True
+
+
+class BamboogleDownloader(FlashRAGDownloader):
+    """Bamboogle's test set (2-hop questions; no qrels, no annotation)."""
+    name = "bamboogle"
+    default_out_dir = str(DATA_ROOT / "bamboogle")
+
+
+# ===========================================================================
 # Registry + CLI
 # ===========================================================================
 
-REGISTRY = {cls.name: cls for cls in (TRQADownloader, BrowseCompPlusDownloader, NeuCLIRDownloader, RAGTIMEDownloader)}
+REGISTRY = {cls.name: cls for cls in (TRQADownloader, BrowseCompPlusDownloader, NeuCLIRDownloader, RAGTIMEDownloader,
+                                      MuSiQueDownloader, BamboogleDownloader)}
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download and prepare datasets.")
@@ -972,3 +1075,5 @@ if __name__ == "__main__":
 # python src/data_component/download/download_datasets.py browsecomp_plus --skip-queries-qrels
 # python src/data_component/download/download_datasets.py neuclir --year 2024 --subset news
 # python src/data_component/download/download_datasets.py ragtime
+# python src/data_component/download/download_datasets.py musique
+# python src/data_component/download/download_datasets.py bamboogle --skip-corpus

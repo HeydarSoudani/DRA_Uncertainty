@@ -5,9 +5,10 @@ belief model first needs them and banked (the producer of a
 
     GoldFromFacts     the beliefs written from facts, whatever the facts
                       come from
-    FactGoldBeliefs   a query of a training dataset with annotated facts
-                      (infoseek_hard, frames: multi-hop; webshaper:
-                      multi-clue)
+    FactGoldBeliefs   a query of a dataset with annotated facts (the
+                      training datasets infoseek_hard, frames: multi-hop,
+                      webshaper: multi-clue; musique: multi-hop, one
+                      fact per hop)
 
 and, in ``trqa_gold.py``, the multi-member queries whose facts are their
 members (trqa_test and the TRQA training datasets).
@@ -350,9 +351,10 @@ class GoldFromFacts(BeliefSource):
         raise NotImplementedError
 
     def answers(self, row: dict) -> List[str]:
-        """The query's answer texts (hidden from the beliefs)."""
-        answer = str(row.get("answer") or "").strip()
-        return [answer] if answer else []
+        """The query's answer texts (hidden from the beliefs): its answer
+        and the other accepted ones (``answer_aliases``, MuSiQue)."""
+        texts = [str(a).strip() for a in [row.get("answer"), *(row.get("answer_aliases") or [])]]
+        return list(dict.fromkeys(t for t in texts if t))
 
     def members(self, row: dict) -> Tuple[str, ...]:
         """A multi-member query's members (named by its beliefs)."""
@@ -480,7 +482,7 @@ def gold_inputs(dataset: str, split: Optional[str] = None,
     """``(queries, annotations)``: the files the gold beliefs of *dataset*
     are made from, under *data_root* (the run's ``--data-path``; None:
     ``layout.dataset_root``): a training dataset's one queries file of
-    every split, trqa_test's of subset *split*."""
+    every split, trqa_test's and musique's of subset *split*."""
     root = Path(data_root) if data_root is not None else dataset_root(dataset)
     queries = queries_base(root, ALL_SPLIT if dataset in BUILT_DATASETS else split, dataset).with_suffix(".jsonl")
     return queries, annotations_path(dataset, root, split=split)
@@ -495,16 +497,18 @@ def require_inputs(*paths: Path) -> None:
 
 
 class FactGoldBeliefs(GoldFromFacts):
-    """The gold beliefs of a query of training dataset *dataset* from its
-    row (the queries file) and its facts (the annotations file;
-    ``gold_inputs`` under *data_root*), read at the first query."""
+    """The gold beliefs of a query of *dataset* (a training dataset, or
+    musique: its *split*) from its row (the queries file) and its facts
+    (the annotations file; ``gold_inputs`` under *data_root*), read at the
+    first query."""
 
+    # A bank field: kept as named when only the training datasets had facts (also musique's).
     SOURCE = "training_dataset_facts"
 
     def __init__(self, dataset: str, model: str, llm_client: Any = None,
-                 data_root: Optional[Path | str] = None) -> None:
+                 data_root: Optional[Path | str] = None, split: Optional[str] = None) -> None:
         super().__init__(DATASET_SPECS[dataset].query_shape, model, llm_client)
-        self.path, self.annotations = gold_inputs(dataset, data_root=data_root)
+        self.path, self.annotations = gold_inputs(dataset, split, data_root)
         require_inputs(self.path, self.annotations)
         self._loaded: Optional[Tuple[Dict[str, dict], Dict[str, dict]]] = None
         self._load_lock = threading.Lock()

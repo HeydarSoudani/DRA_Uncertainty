@@ -33,7 +33,9 @@ from .metrics import ENTITY_RECALL, GROUP, N_SEEN, PRECISION, RECALL
 def seen_doc_scores(results: Dict[str, Dict[str, Any]], qrels: Dict[str, Dict[str, Any]],
                     entities: Optional[Entities] = None) -> GroupResult:
     """The rows and per-query values of the module docstring (the entity
-    row with *entities* only)."""
+    row with *entities* only), over the queries with a relevant document
+    (every query of most datasets; ``DatasetSpec.qrels_required``); empty
+    when none has one (bamboogle: no qrels)."""
     out: Dict[str, Dict[str, Any]] = {}
     for qid, result in results.items():
         relevant = relevant_docs(qrels, qid)
@@ -50,6 +52,8 @@ def seen_doc_scores(results: Dict[str, Dict[str, Any]], qrels: Dict[str, Dict[st
             value = group_recall(seen, relevant, entities[qid])
             if value is not None:
                 out[qid]["entity_recall_at_n"] = value
+    if not out:
+        return GroupResult()
     res = GroupResult(per_query=out)
     for metric, key in ((RECALL, "recall_at_n"), (PRECISION, "precision_at_n"), (N_SEEN, "n_seen")):
         res.add(GROUP, metric, mean([r[key] for r in out.values()]), n=len(out))

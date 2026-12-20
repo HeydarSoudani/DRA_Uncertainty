@@ -35,7 +35,7 @@ source scripts/_activate.sh
 mkdir -p script_logging
 
 RETRIEVER=qwen3_emb_4b        # bm25 | spladepp | bge | qwen3_emb_4b
-DATASET=infoseek_hard         # trqa_test | neuclir | browsecomp_plus | ragtime | infoseek_hard
+DATASET=infoseek_hard         # trqa_test | neuclir | browsecomp_plus | ragtime | infoseek_hard | musique (wiki18_100w, also bamboogle's)
 
 case "$RETRIEVER" in
     bm25)              ARGS=() ;;

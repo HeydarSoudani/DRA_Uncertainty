@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
+from data_component.dataset_loaders import load_answer_aliases
 from data_component.layout import DATASET_SPECS
 from utils.run_files import load_result_from_saved_files, load_uq_queries, uq_runs
 from utils.run_files.run_config import read_run_config, uq_config_of
@@ -109,7 +110,8 @@ def build_evaluators(
         split:      The split's name in *data_path* (the nuggets file).
     """
     entities = load_entities(dataset, data_path, split)
-    setup = EvalSetup(spec=DATASET_SPECS[dataset], qrels=qrels, answers=answers,
+    aliases = load_answer_aliases(data_path, split, dataset) if answers and data_path and split else None
+    setup = EvalSetup(spec=DATASET_SPECS[dataset], qrels=qrels, answers=answers, answer_aliases=aliases,
                       questions=questions, judge_model=kwargs.get("judge_model") or None,
                       corpus_path=kwargs.get("corpus_path"), data_path=data_path, split=split,
                       entities=entities,

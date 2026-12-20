@@ -33,9 +33,24 @@ training datasets built from the validation files, searching
 (``entity_aliases_path``, built from ``trqa_raw`` by
 ``trqa_test/build_entity_aliases.py``).
 
+musique and bamboogle (FlashRAG's release, ``WIKI18_DATASETS``): MuSiQue's
+dev set and Bamboogle's test set, both as split ``test``, laid out as
+above; they search one corpus, FlashRAG's wiki18_100w (Wikipedia of
+December 2018 in passages of 100 words),
+``DATA_ROOT/wiki18/corpus/wiki18_100w.jsonl``.  musique has qrels (the
+supporting paragraphs of its hops mapped onto the corpus,
+``flashrag/build_musique.py``, which writes its queries file: the
+release's queries with at most one hop without a gold passage) and
+``annotations/annotations_test.jsonl`` (one fact per hop); bamboogle has
+neither (every query of it is run, ``DatasetSpec.qrels_required``).
+``DATA_ROOT/flashrag_raw`` holds the release's query files as downloaded
+(``flashrag_raw_file``).
+
 Record schemas:
-    queries : {"id": str, "text": str, "answer"?: str}   (NeuCLIR/RAGTIME add topic
-              fields, e.g. "request", "title", "limit")
+    queries : {"id": str, "text": str, "answer"?: str, "answer_aliases"?: [str]}
+              (NeuCLIR/RAGTIME add topic fields, e.g. "request", "title",
+              "limit"; ``answer_aliases``: the other accepted answers of a
+              query with several, MuSiQue)
     qrels   : TREC -> "qid 0 docid rel"
     nuggets : {"id": str, "nuggets": [{"id", "question", "answers": [str],
                                        "importance": str | None, "support_docs": [str],
@@ -110,8 +125,10 @@ class DatasetSpec:
                              gold bank: the members of the annotation lines
                              of trqa_test and the TRQA training datasets,
                              ``uncertainty_quantification/methods/belief_model/init/trqa_gold.py``;
-                             the facts of infoseek_hard, frames and
-                             webshaper, ``init/fact_gold.py``).  A query of
+                             the facts of infoseek_hard, frames,
+                             webshaper and musique, ``init/fact_gold.py``)
+                             or None (no gold beliefs: every query gets
+                             silver ones; bamboogle).  A query of
                              an annotation dataset without gold beliefs
                              gets silver ones, extracted
                              from the question by an LLM.
@@ -130,6 +147,10 @@ class DatasetSpec:
         report_eval:         Report evaluator: ``"argue"`` (Auto-ARGUE against
                              the dataset's nuggets, ``evaluation.generation.argue``)
                              or None (reports are not graded).
+        qrels_required:      Only the queries with a relevant document are
+                             run (the default).  False: every query is run
+                             (bamboogle: no qrels at all); what is scored
+                             against the qrels has no rows.
     """
     dataset_year: str | None
     subset: str | None
@@ -138,12 +159,13 @@ class DatasetSpec:
     task: str
     query_shape: str
     max_beliefs: int | None
-    gold_beliefs: str
+    gold_beliefs: str | None
     belief_choice: bool
     answer_eval: str | None
     doc_max_length: int
     query_max_length: int
     report_eval: str | None = None
+    qrels_required: bool = True
 
 
 DATASET_SPECS = {
@@ -231,6 +253,26 @@ DATASET_SPECS = {
         dataset_year=None, subset="train", query_key="text", min_relevance_score=1,
         task="qa", query_shape="multi_clue", max_beliefs=None, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=8192,
     ),
+    # musique and bamboogle: FlashRAG's MuSiQue dev set (2 to 4 hops) and
+    # Bamboogle test set (2 hops), both split ``test``, over FlashRAG's
+    # wiki18_100w (``WIKI18_DATASETS``; passages of 100 words).
+    # musique: binary qrels, the supporting paragraph of each hop mapped
+    # onto the corpus (``flashrag/build_musique.py``; a query with more
+    # than one hop without a gold passage is left out); gold beliefs from
+    # its facts (one per hop, the release's question decomposition), silver
+    # from the question, as frames.
+    "musique": DatasetSpec(
+        dataset_year=None, subset="test", query_key="text", min_relevance_score=1,
+        task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs="annotation", belief_choice=True, answer_eval="llm_judge", doc_max_length=512, query_max_length=512,
+    ),
+    # bamboogle: questions and answers only: no qrels (the retrieval is
+    # not scored; every query is run, ``qrels_required`` False) and no
+    # annotation (silver beliefs only).
+    "bamboogle": DatasetSpec(
+        dataset_year=None, subset="test", query_key="text", min_relevance_score=1,
+        task="qa", query_shape="multi_hop", max_beliefs=8, gold_beliefs=None, belief_choice=False, answer_eval="llm_judge", doc_max_length=512, query_max_length=512,
+        qrels_required=False,
+    ),
 }
 
 # The training datasets, built by this project and kept under
@@ -267,6 +309,17 @@ TRQA_RAW_FOLDER = "trqa_raw"
 # a string (``training_datasets/corpus/corpus_file.py``).
 WIKI_WEB_DATASETS = frozenset({"infoseek_hard", "frames", "webshaper", "openresearcher"})
 WIKI_WEB_FOLDER, WIKI_WEB_CORPUS = "wiki_web", "corpus_wiki_web"
+
+# The datasets searching FlashRAG's wiki18_100w, kept with its indices
+# under ``DATA_ROOT/{WIKI18_FOLDER}``; their one split, and the folder of
+# the release's query files as downloaded (``flashrag_raw_file``).
+# ``FLASHRAG_FILES``: the release's file of each dataset, the split used as
+# ``test`` (its path in FlashRAG's repository and under the raw folder).
+FLASHRAG_FILES = {"musique": "musique/dev.jsonl", "bamboogle": "bamboogle/test.jsonl"}
+WIKI18_DATASETS = frozenset(FLASHRAG_FILES)
+WIKI18_FOLDER, WIKI18_CORPUS = "wiki18", "wiki18_100w"
+WIKI18_SPLIT = "test"
+FLASHRAG_RAW_FOLDER = "flashrag_raw"
 
 # Every dataset of the inference CLI and the index builder; its corpus and
 # indices are under ``corpus_root``.
@@ -349,22 +402,28 @@ def dataset_root(dataset: str) -> Path:
 
 def corpus_root(dataset: str) -> Path:
     """Folder of a dataset's corpus and indices: ``DATA_ROOT/wiki_web``
-    for the datasets of corpus_wiki_web (``WIKI_WEB_DATASETS``), else its
+    for the datasets of corpus_wiki_web (``WIKI_WEB_DATASETS``),
+    ``DATA_ROOT/wiki18`` for those of wiki18_100w (``WIKI18_DATASETS``), else its
     ``dataset_root`` (a dataset searching another's corpus: that one's)."""
     dataset = _CORPUS_OF.get(dataset, (dataset, None))[0]
     if dataset in WIKI_WEB_DATASETS:
         return DATA_ROOT / WIKI_WEB_FOLDER
+    if dataset in WIKI18_DATASETS:
+        return DATA_ROOT / WIKI18_FOLDER
     return dataset_root(dataset)
 
 
 def valid_subsets(dataset: str | None) -> tuple[str, ...] | None:
     """The subsets (splits) of *dataset* where they are fixed: a training
     dataset's ``TRAINING_SPLITS`` and ``ALL_SPLIT``, trqa_test's
-    ``TRQA_SUBSETS``; None for the others."""
+    ``TRQA_SUBSETS``, musique's and bamboogle's ``test``; None for the
+    others."""
     if dataset in BUILT_DATASETS:
         return TRAINING_SPLITS + (ALL_SPLIT,)
     if dataset == TRQA_TEST:
         return TRQA_SUBSETS
+    if dataset in WIKI18_DATASETS:
+        return (WIKI18_SPLIT,)
     return None
 
 
@@ -396,16 +455,16 @@ def annotations_path(dataset: str, data_path: Path | str | None = None, split: s
     """The fact annotations of *dataset*, one line per query of its queries
     file (``data_component/annotation/facts.py``; *data_path* None:
     ``dataset_root``): a training dataset's
-    ``{data_path}/annotations/{dataset}.jsonl``, trqa_test's
+    ``{data_path}/annotations/{dataset}.jsonl``, trqa_test's and musique's
     ``{data_path}/annotations/annotations_{split}.jsonl``."""
     root = Path(data_path if data_path is not None else dataset_root(dataset)) / "annotations"
     if dataset in BUILT_DATASETS:
         return root / f"{dataset}.jsonl"
-    if dataset == TRQA_TEST:
+    if dataset in DATASET_SPECS and DATASET_SPECS[dataset].gold_beliefs == ANNOTATION_GOLD:
         if not split:
-            raise ValueError("the annotations of trqa_test are per split (subset)")
+            raise ValueError(f"the annotations of {dataset} are per split (subset)")
         return root / f"annotations_{split}.jsonl"
-    raise ValueError(f"fact annotations exist for the training datasets and {TRQA_TEST} only, not {dataset!r}")
+    raise ValueError(f"fact annotations exist for the datasets with annotated gold beliefs only, not {dataset!r}")
 
 
 #: The multi-member datasets whose gold entities are Wikipedia pages, with
@@ -454,6 +513,17 @@ def trqa_raw_files(subset: str, split: str, root: Path | str | None = None) -> d
             "qrels": root / "qrels" / f"qrels_{name}.txt"}
 
 
+def flashrag_raw_file(dataset: str, root: Path | str | None = None) -> Path:
+    """The query file of *dataset* (``WIKI18_DATASETS``) as FlashRAG
+    releases it (``{"id", "question", "golden_answers", "metadata"?}``;
+    musique's metadata holds its question decomposition), under
+    ``DATA_ROOT/flashrag_raw`` (*root* None): its ``FLASHRAG_FILES`` path."""
+    if dataset not in WIKI18_DATASETS:
+        raise ValueError(f"FlashRAG's release is kept for {sorted(WIKI18_DATASETS)} only, not {dataset!r}")
+    root = Path(root) if root is not None else DATA_ROOT / FLASHRAG_RAW_FOLDER
+    return root / FLASHRAG_FILES[dataset]
+
+
 def nuggets_base(data_path: Path | str, split: str) -> Path:
     """Return the suffix-less nuggets path, e.g. ``.../nuggets/nuggets_2025``."""
     return Path(data_path) / "nuggets" / f"nuggets_{split}"
@@ -473,7 +543,7 @@ QUESTION_GOLD, ANNOTATION_GOLD = "question", "annotation"
 def extraction_kind(dataset: str) -> str:
     """The kind of the beliefs the extractor (the run's ``belief_model``) lists for
     *dataset*: gold where the gold beliefs are the question's own
-    (``QUESTION_GOLD``), else silver."""
+    (``QUESTION_GOLD``), else silver (also a dataset without gold beliefs)."""
     return GOLD_BELIEFS if DATASET_SPECS[dataset].gold_beliefs == QUESTION_GOLD else SILVER_BELIEFS
 
 
@@ -540,10 +610,14 @@ def gold_beliefs_path(dataset: str) -> Path:
 def effective_belief_source(requested: str, dataset: str) -> str:
     """The belief source a run of *dataset* uses: the *requested* one on
     a dataset with a choice (``DatasetSpec.belief_choice``), else
-    gold (each query's gold beliefs, silver for a query without them)."""
+    gold (each query's gold beliefs, silver for a query without them);
+    silver on a dataset without gold beliefs (``gold_beliefs`` None)."""
     if requested not in BELIEF_SOURCES:
         raise ValueError(f"unknown belief source {requested!r}; expected one of {BELIEF_SOURCES}")
-    return requested if DATASET_SPECS[dataset].belief_choice else GOLD_BELIEFS
+    spec = DATASET_SPECS[dataset]
+    if spec.gold_beliefs is None:
+        return SILVER_BELIEFS
+    return requested if spec.belief_choice else GOLD_BELIEFS
 
 
 def corpus_path(data_path: Path | str, name: str = "corpus") -> Path:
@@ -597,17 +671,18 @@ def resolve_split_id(
       trqa_test       -> subset or "wiki2"
       ragtime         -> "{year}"           (single task; subset unused)
       browsecomp_plus -> subset or "test"
+      musique, bamboogle -> "test"
       training datasets -> subset or the dataset's default split (TRAINING_SPLITS, ALL_SPLIT)
       other           -> subset or "set1"
 
-    A trqa_test or training dataset subset outside ``valid_subsets``
-    raises ValueError.
+    A trqa_test, musique, bamboogle or training dataset subset outside
+    ``valid_subsets`` raises ValueError.
     """
     if dataset == "neuclir":
         if dataset_year and subset:
             return f"{dataset_year}_{subset}"
         return subset or dataset_year or "2024_news"
-    if dataset == TRQA_TEST or dataset in BUILT_DATASETS:
+    if dataset == TRQA_TEST or dataset in BUILT_DATASETS or dataset in WIKI18_DATASETS:
         split = subset or DATASET_SPECS[dataset].subset
         check_subset(dataset, split)
         return split
@@ -638,6 +713,8 @@ def default_corpus_path(
         return default_corpus_path(*_CORPUS_OF[dataset], partial=partial)
     if dataset in WIKI_WEB_DATASETS:
         return corpus_path(corpus_root(dataset), WIKI_WEB_CORPUS)
+    if dataset in WIKI18_DATASETS:
+        return corpus_path(corpus_root(dataset), WIKI18_CORPUS)
     if dataset == TRQA_TEST:
         return DATA_ROOT / TRQA_TEST / "corpus" / f"{trqa_corpus_name(subset or DATASET_SPECS[TRQA_TEST].subset, partial)}.jsonl"
     if dataset == "ragtime":
@@ -669,6 +746,7 @@ def default_index_dir(dataset: str) -> Path:
 
     Sibling of the ``corpus/`` directory, matching the production layout
     (``corpus_root``): a dataset that searches another dataset's corpus uses
-    that dataset's indices; corpus_wiki_web's under ``DATA_ROOT/wiki_web``.
+    that dataset's indices; corpus_wiki_web's under ``DATA_ROOT/wiki_web``,
+    wiki18_100w's under ``DATA_ROOT/wiki18``.
     """
     return corpus_root(dataset) / "indices"

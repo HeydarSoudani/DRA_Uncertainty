@@ -8,6 +8,10 @@ stay valid, but not read: the agent's own confidence is a uq method
 (``uncertainty_quantification.methods.verbalized_confidence``).  The judge model is
 ``shared.judge.DEFAULT_JUDGE_MODEL``.
 
+A query with several accepted answers (``answer_aliases`` of its queries
+record, MuSiQue) is judged against all of them: its [correct_answer] is
+the answer followed by the others (:func:`correct_answer_text`).
+
 Scoring: binary; accuracy = correct / evaluated (rows: ``accuracy.py``).
 An empty generation is incorrect without a judge call.  A reply without a
 ``correct:`` field is asked again :data:`PARSE_RETRIES` times; a query whose
@@ -159,6 +163,15 @@ def _error_record(reasoning: str, judge_input: str = "", judge_error: bool = Tru
     }
 
 
+def correct_answer_text(answer: str, aliases: Optional[List[str]] = None) -> str:
+    """The [correct_answer] of the grader prompt: *answer*, followed by its
+    *aliases* (the other accepted answers) when there are any."""
+    aliases = [a for a in aliases or [] if a and a != answer]
+    if not aliases:
+        return answer
+    return f"{answer} (also accepted: {'; '.join(aliases)})"
+
+
 def _verdict_key(question: str, judge_input: str, correct_answer: str, judge_model: str) -> str:
     """Hash of everything a verdict depends on."""
     return verdict_key([question, judge_input, correct_answer, judge_model, GRADER_TEMPLATE])
@@ -176,6 +189,8 @@ class AccuracyEvaluator:
 
     Args:
         answers: ``query_id -> ground-truth answer``.
+        answer_aliases: ``query_id -> [other accepted answer]`` (the judge
+            reads them with the answer, :func:`correct_answer_text`).
         questions: ``query_id -> question text``; the query id stands in for a
             missing question.
         judge_model: Judge model, resolved by ``reasoner_component.providers.routing``.
@@ -192,8 +207,11 @@ class AccuracyEvaluator:
         questions: Optional[Dict[str, str]] = None,
         judge_model: str = DEFAULT_JUDGE_MODEL,
         max_concurrent_judges: int = 64,
+        answer_aliases: Optional[Dict[str, List[str]]] = None,
     ) -> None:
-        self.answers = answers
+        aliases = answer_aliases or {}
+        # The text the judge compares with: the answer and its aliases.
+        self.answers = {qid: correct_answer_text(a, aliases.get(qid)) if a else a for qid, a in answers.items()}
         self.questions = questions or {}
         self.judge_model = judge_model
         self.max_concurrent_judges = max_concurrent_judges
@@ -206,7 +224,8 @@ class AccuracyEvaluator:
     def from_setup(cls, setup: EvalSetup) -> Optional["AccuracyEvaluator"]:
         if not (setup.answers and setup.answer_eval == "llm_judge"):
             return None
-        return cls(answers=setup.answers, questions=setup.questions, **setup.judge_kwargs)
+        return cls(answers=setup.answers, questions=setup.questions, answer_aliases=setup.answer_aliases,
+                   **setup.judge_kwargs)
 
     @property
     def client(self) -> LiteLLMClient:

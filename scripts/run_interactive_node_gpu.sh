@@ -45,7 +45,7 @@ fi
 set -euo pipefail
 
 PARTITION="${1:-h100}"
-TIME="${TIME:-2:00:00}"
+TIME="${TIME:-4:00:00}"
 GPUS="${GPUS:-1}"
 
 case "$PARTITION" in

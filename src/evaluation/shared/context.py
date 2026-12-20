@@ -39,6 +39,8 @@ class EvalSetup:
         spec:        The dataset's ``layout.DATASET_SPECS`` entry.
         qrels:       ``{query_id: {doc_id: grade}}`` at the run's ``min_relevance_score``.
         answers:     ``query_id -> ground-truth answer`` (QA datasets).
+        answer_aliases: ``query_id -> [other accepted answer]``, of the
+                     queries with several (``dataset_loaders.load_answer_aliases``).
         questions:   ``query_id -> question / request text``.
         judge_model: The LLM judge; None: ``shared.judge.DEFAULT_JUDGE_MODEL``.
         corpus_path: The corpus JSONL (the cited documents of a report).
@@ -54,6 +56,7 @@ class EvalSetup:
     spec: Any
     qrels: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     answers: Optional[Dict[str, str]] = None
+    answer_aliases: Optional[Dict[str, List[str]]] = None
     questions: Optional[Dict[str, str]] = None
     judge_model: Optional[str] = None
     corpus_path: Optional[Path] = None

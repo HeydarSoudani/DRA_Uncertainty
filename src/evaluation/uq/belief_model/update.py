@@ -114,10 +114,15 @@ def evidence_uptake(steps_of: Dict[str, List[Dict[str, Any]]],
     """The uptake rows of the belief step records *steps_of* (``{query_id:
     steps}``, ``EvalContext.uq_steps``) against
     *qrels* (``{query_id: {doc_id: grade}}``, already thresholded); empty
-    when no query has a scored step."""
+    when no query has a scored step.  A query without a gold document
+    (bamboogle, ``DatasetSpec.qrels_required`` False: its gold passages
+    are not known) is left out: none of its steps can be labeled."""
     per_query: Dict[str, Dict[str, Optional[float]]] = {}
     for qid, steps in steps_of.items():
-        evidence, no_evidence = _query_uptake(steps, relevant_docs(qrels, qid))
+        relevant = relevant_docs(qrels, qid)
+        if not relevant:
+            continue
+        evidence, no_evidence = _query_uptake(steps, relevant)
         per_query[qid] = {"evidence_uptake": mean(evidence) if evidence else None,
                           "false_uptake": mean(no_evidence) if no_evidence else None}
     res = GroupResult(per_query=per_query)

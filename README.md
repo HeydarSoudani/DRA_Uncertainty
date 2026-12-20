@@ -107,12 +107,25 @@ python src/data_component/download/download_datasets.py ragtime
 
 # browsecomp_plus  (corpus only)
 python src/data_component/download/download_datasets.py browsecomp_plus --skip-queries-qrels
+
+# musique, bamboogle  (FlashRAG's release: MuSiQue's dev set and Bamboogle's test set, both as split test; the
+# release files as downloaded into DATA_ROOT/flashrag_raw). Their shared corpus, FlashRAG's wiki18_100w (Wikipedia of
+# December 2018 in passages of 100 words, about 21M), is written once into DATA_ROOT/wiki18/corpus. Then build
+# musique's queries, qrels and annotations (one fact per hop of its question decomposition) in one run: each hop's
+# supporting paragraph is mapped by rule onto the corpus passages of its page, a hop the rule leaves without a gold
+# passage is read by an LLM judge (its labels are kept in src/data_component/flashrag/judge_labels.jsonl: with them
+# the run makes no call and needs no API key), and a query is kept when at most one of its hops has no gold passage
+# (2277 of 2417). The run's report (build_stats.json in DATA_ROOT/flashrag_raw/musique) has the mapping's quality.
+# bamboogle has no qrels (its retrieval is not scored; every query is run) and no annotations (silver beliefs only).
+python src/data_component/download/download_datasets.py musique
+python src/data_component/download/download_datasets.py bamboogle --skip-corpus
+python src/data_component/flashrag/build_musique.py
 ```
 
 Canonical layout written under `$DRA_DATA_ROOT/<dataset>/` (`src/data_component/layout.py`):
 
 ```
-queries/queries_{split}.jsonl     {"id","text","answer"?}
+queries/queries_{split}.jsonl     {"id","text","answer"?,"answer_aliases"?}
 qrels/qrels_{split}.txt           TREC: qid 0 docid rel
 nuggets/nuggets_{split}.jsonl     {"id","nuggets":[{"id","question","answers","importance","support_docs"}]}
 corpus/{name}.jsonl               {"id","contents"}
@@ -125,7 +138,8 @@ Exceptions: `trqa_raw/` holds TRQA's release as downloaded (`queries_{subset}_{t
 `corpus/corpus_wiki_web.jsonl` (InfoSeek's wiki-25-512, then WebShaper's web gold pages) and its indices, the
 corpus of infoseek_hard, frames and webshaper, whose queries and qrels are in the repo's
 `data/training_datasets/` (see [training](experiments/training/README.md)); trqa_wiki12_val and
-trqa_ecommerce_val search trqa_test's corpus.
+trqa_ecommerce_val search trqa_test's corpus; `wiki18/` holds `corpus/wiki18_100w.jsonl` and its indices, the corpus of
+musique and bamboogle (`--dataset musique` builds its index); `musique/` adds `annotations/annotations_test.jsonl`.
 
 ### Build an index
 

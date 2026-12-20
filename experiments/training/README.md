@@ -243,7 +243,7 @@ the `split` section to re-split every query). One stage of a dataset runs at a t
 The datasets built before 2026-12-18 were split train / val (30 / 60 / 10): their sft and rl queries are now
 train, their val queries stayed val (the files as they were: `data_raw/training_datasets_raw/_backup_sft_rl_val_split/`).
 
-Classic QA sets (NQ, HotpotQA, 2WikiMultiHopQA, MuSiQue, TriviaQA) are not used: they need too little search.
+Classic QA sets (NQ, HotpotQA, 2WikiMultiHopQA, MuSiQue, TriviaQA) are not used for training: they need too little search (MuSiQue and Bamboogle are inference datasets only).
 
 | Source | Questions | Gold pages / question | Gold pages: wiki / web | Question words | Answer words |
 |---|---|---|---|---|---|

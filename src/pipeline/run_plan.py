@@ -164,7 +164,9 @@ def prepare_run(data_path: str, output_path: str, agent_model: str, subset: Opti
 
     # ==================== Load Dataset ====================
     # The qrels are read once; the evaluation and the uq methods use the
-    # grades at min_relevance_score.  Only queries with a relevant doc are run.
+    # grades at min_relevance_score.  Only queries with a relevant doc are
+    # run, but on a dataset that runs every query (DatasetSpec.qrels_required
+    # False: bamboogle, which has no qrels).
     queries, all_qrels, answers = load_split(data_path, file_data_set, query_key=query_key, dataset=dataset)
     if qrels_data_path != data_path:
         all_qrels = load_qrels(qrels_data_path, file_data_set, dataset=dataset)
@@ -174,10 +176,17 @@ def prepare_run(data_path: str, output_path: str, agent_model: str, subset: Opti
         kept = {did: rel for did, rel in docs.items() if min_rel_score is None or rel >= min_rel_score}
         if kept:
             qrels[qid] = kept
-    queries = {qid: q for qid, q in queries.items() if qid in qrels}
-    if not queries:
-        raise SystemExit(f"{dataset} {file_data_set}: no query with a relevant document "
-                         f"(qrels at min_relevance_score {min_rel_score}) in {data_path}")
+    if DATASET_SPECS[dataset].qrels_required:
+        queries = {qid: q for qid, q in queries.items() if qid in qrels}
+        if not queries:
+            raise SystemExit(f"{dataset} {file_data_set}: no query with a relevant document "
+                             f"(qrels at min_relevance_score {min_rel_score}) in {data_path}")
+    else:
+        if not queries:
+            raise SystemExit(f"{dataset} {file_data_set}: no query in {data_path}")
+        qrels = {qid: docs for qid, docs in qrels.items() if qid in queries}
+        print(f"{dataset}: every query is run; {len(qrels)} of {len(queries)} have a relevant document "
+              "(what is scored against the qrels covers those)")
     if answers:
         print(f"Loaded {len(answers)} ground-truth answers (accuracy evaluation available)")
 

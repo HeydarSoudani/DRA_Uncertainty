@@ -148,6 +148,29 @@ def load_queries(
     return _load_queries_and_answers(data_path, data_set, query_key, dataset)[0]
 
 
+def load_answer_aliases(
+    data_path: Path | str, data_set: str, dataset: str | None = None
+) -> dict[str, list[str]]:
+    """The other accepted answers of the queries of a split, ``{query_id:
+    [alias, ...]}``: the ``answer_aliases`` of its JSONL records (MuSiQue:
+    a query with several golden answers; ``answer`` is the first).  Empty
+    for a split without them."""
+    file_path = queries_file(data_path, data_set, dataset)
+    if file_path is None or file_path.suffix != ".jsonl":
+        return {}
+    view = _split_view_ids(data_path, data_set, dataset)
+    aliases: dict[str, list[str]] = {}
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if '"answer_aliases"' not in line:
+                continue
+            obj = json.loads(line)
+            qid = obj.get("id")
+            if qid and obj.get("answer_aliases") and (view is None or str(qid) in view):
+                aliases[qid] = [str(a) for a in obj["answer_aliases"]]
+    return aliases
+
+
 # ===========================================================================
 # Qrels
 # ===========================================================================
@@ -172,7 +195,7 @@ def load_qrels(
     base = qrels_base(data_path, _file_split(data_set, dataset), dataset)
     file_path = _resolve_split_file(base, (".tsv", ".txt"))
     if file_path is None:
-        print(f"Error reading qrels file: No valid file found for {base}")
+        print(f"No qrels file found for {base}")
         return {}
 
     qrels: dict[str, dict[str, int]] = {}

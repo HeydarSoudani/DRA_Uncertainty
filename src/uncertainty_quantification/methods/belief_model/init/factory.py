@@ -9,8 +9,9 @@ Per query:
 
 1. The kind of its beliefs, gold or silver
    (``layout.effective_belief_source``): the requested kind on a dataset
-   with a choice (trqa_test and the training datasets), else gold.  A query without
-   gold beliefs gets silver ones.
+   with a choice (trqa_test, musique and the training datasets), else
+   gold; silver on a dataset without gold beliefs (bamboogle).  A query
+   without gold beliefs gets silver ones.
 2. Its beliefs of that kind: read from the bank when there, else made,
    added to the bank and used (``BankedBeliefSource``):
 
@@ -21,8 +22,8 @@ Per query:
    - the gold beliefs written by the belief model with the init prompt
      from a query's facts (``fact_gold.py``): those of trqa_test and the
      TRQA training datasets from their members (``trqa_gold.py``), those
-     of infoseek_hard, frames and webshaper from their annotated facts
-     (``dataset_gold_beliefs``);
+     of infoseek_hard, frames, webshaper and musique from their annotated
+     facts (``dataset_gold_beliefs``);
      bank ``layout.belief_bank_path(..., "gold")``; a query without them
      gets silver ones.
 
@@ -50,7 +51,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from data_component.layout import (
-    ANNOTATION_GOLD, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, belief_bank_path,
+    ANNOTATION_GOLD, BUILT_DATASETS, DATASET_SPECS, GOLD_BELIEFS, SILVER_BELIEFS, WIKI18_DATASETS, belief_bank_path,
     effective_belief_source, extraction_kind,
 )
 from utils.progress import step_iter
@@ -91,8 +92,8 @@ def bank_model_id(model: str) -> str:
 
 def check_max_beliefs(dataset: str, max_beliefs: Optional[int]) -> None:
     """*max_beliefs* (after the dataset's default) caps silver beliefs
-    only: the members of the TRQA datasets, the hops of infoseek_hard and
-    frames.  Stops when it is set on a dataset whose extracted beliefs are
+    only: the members of the TRQA datasets, the hops of infoseek_hard,
+    frames, musique and bamboogle.  Stops when it is set on a dataset whose extracted beliefs are
     gold (BrowseComp-Plus, NeuCLIR, RAGTIME: the question's own, never
     capped)."""
     if max_beliefs is not None and extraction_kind(dataset) != SILVER_BELIEFS:
@@ -114,7 +115,10 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
     check_max_beliefs(dataset, max_beliefs)
     spec = DATASET_SPECS[dataset]
     source = effective_belief_source(belief_source, dataset)
-    if not spec.belief_choice and belief_source != source:
+    if spec.gold_beliefs is None and belief_source != source:
+        print(f"[INFO] belief_source {belief_source} has no effect on {dataset}: it has no gold beliefs, "
+              f"its queries use silver ones")
+    elif not spec.belief_choice and belief_source != source:
         print(f"[INFO] belief_source {belief_source} has no effect on {dataset}: its queries use their gold "
               f"beliefs" + (", silver for a query without them" if spec.gold_beliefs == ANNOTATION_GOLD else ""))
     if source != GOLD_BELIEFS or spec.gold_beliefs != ANNOTATION_GOLD:
@@ -126,6 +130,9 @@ def check_belief_inputs(dataset: str, belief_source: str, belief_model: Optional
         if dataset in BUILT_DATASETS:
             build = (f"build the dataset with experiments/training/create_training_data.py --stage data_prepare, "
                      f"then --stage data_relevance, --dataset {dataset}")
+        elif dataset in WIKI18_DATASETS:
+            build = (f"download it with src/data_component/download/download_datasets.py {dataset}, then build "
+                     f"its queries, qrels and annotations with src/data_component/flashrag/build_musique.py")
         else:
             build = "build it with src/data_component/trqa_test/build_trqa_test.py"
         missing = [p for p in (path, annotations) if not p.exists()]
@@ -186,7 +193,7 @@ def build_belief_source(
 def dataset_gold_beliefs(dataset: str, model: str, llm_client: Any = None, split: Optional[str] = None,
                          data_root: Optional[Path | str] = None):
     """The gold belief producer of *dataset*, an annotation dataset (texts
-    by belief model *model*, its bank id; *split*: trqa_test's subset;
+    by belief model *model*, its bank id; *split*: trqa_test's subset, musique's split;
     *data_root*: the folder of its queries and annotations, None:
     ``layout.dataset_root``): from its
     members (trqa_test and the TRQA training datasets, multi-member,
@@ -197,7 +204,7 @@ def dataset_gold_beliefs(dataset: str, model: str, llm_client: Any = None, split
 
     if DATASET_SPECS[dataset].query_shape == MULTI_MEMBER:
         return MemberGoldBeliefs(dataset, model=model, llm_client=llm_client, split=split, data_root=data_root)
-    return FactGoldBeliefs(dataset, model=model, llm_client=llm_client, data_root=data_root)
+    return FactGoldBeliefs(dataset, model=model, llm_client=llm_client, data_root=data_root, split=split)
 
 
 def gold_producer(dataset: str, belief_source: str) -> Optional[str]:
