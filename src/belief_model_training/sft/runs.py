@@ -18,7 +18,7 @@ A run is claimed with an exclusive lock file (``.lock``: the SLURM job, the
 host and the process), so two jobs never train the same run; a lock whose
 job is no longer in the queue, or whose process is gone (same host), is
 stale and taken over.  A run is done when its ``metrics.json`` says so (its
-``final/`` and ``adapter/`` written).  A run that fails is marked ``failed``
+``final/`` and ``adapter/``, the best epoch, and its ``last/``, the last epoch, written).  A run that fails is marked ``failed``
 with its error; the next call with the same settings trains it again (from
 its last epoch).
 """
@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional
 
 from data_component.layout import TRAINING_SPLITS
 from utils.io import read_jsonl
+from utils.models import TRAINED_FINAL_DIR, sft_last_served_name
 
 from ..shared.config import RunPaths, TrainingConfig
 
@@ -261,12 +262,13 @@ def remove_leftovers(run_dir: Path) -> None:
 # ── Summary ────────────────────────────────────────────────────────────────
 
 def run_rows(paths: RunPaths) -> List[Dict[str, Any]]:
-    """One row per run folder of the student: its settings, status and best validation."""
+    """One row per run folder of the student: its settings, status, best and last validation."""
     rows = []
     runs = paths.sft_runs_dir
     for run_dir in sorted(p for p in runs.glob("*") if p.is_dir()) if runs.exists() else []:
         m = read_json(run_dir / METRICS_FILE) or {}
         best = next((e for e in m.get("epochs", []) if e["epoch"] == m.get("best_epoch")), {})
+        last = m.get("epochs", [])[-1] if m.get("epochs") else {}
         lock = read_json(run_dir / LOCK_FILE) if (run_dir / LOCK_FILE).exists() else None
         rows.append({
             "run": run_dir.name, "learning_rate": m.get("learning_rate"), "seed": m.get("seed"),
@@ -275,19 +277,21 @@ def run_rows(paths: RunPaths) -> List[Dict[str, Any]]:
             "status": m.get("status") or ("claimed" if lock else "not started"),
             "epochs_done": len(m.get("epochs", [])), "best_epoch": m.get("best_epoch"),
             "best_val_mean_loss": best.get("val_mean_loss"), "val_loss": best.get("val_loss"),
-            "wall_time_s": m.get("wall_time_s"), "served_as": None, "error": m.get("error"),
+            "last_val_mean_loss": last.get("val_mean_loss"), "last_val_loss": last.get("val_loss"),
+            "wall_time_s": m.get("wall_time_s"), "served_as": None, "last_served_as": None, "error": m.get("error"),
             "worker": lock and {k: lock.get(k) for k in ("job", "host")},
         })
     return rows
 
 
 def format_rows(rows: List[Dict[str, Any]]) -> str:
-    lines = [f"  {'run':<24} {'status':<12} {'epochs':>6} {'best':>4} {'val mean loss':>13}  hours"]
+    lines = [f"  {'run':<24} {'status':<12} {'epochs':>6} {'best':>4} {'val mean loss':>13} {'of the last':>11}  hours"]
     for r in rows:
         loss = f"{r['best_val_mean_loss']:.4f}" if r["best_val_mean_loss"] is not None else "-"
+        last = f"{r['last_val_mean_loss']:.4f}" if r["last_val_mean_loss"] is not None else "-"
         hours = f"{r['wall_time_s'] / 3600:.2f}" if r["wall_time_s"] else "-"
         lines.append(f"  {r['run']:<24} {r['status']:<12} {r['epochs_done']:>6} {r['best_epoch'] or '-':>4} "
-                     f"{loss:>13}  {hours}")
+                     f"{loss:>13} {last:>11}  {hours}")
     return "\n".join(lines)
 
 
@@ -298,6 +302,8 @@ def write_summary(cfg: TrainingConfig, paths: RunPaths) -> List[Dict[str, Any]]:
     for r in rows:
         if r["status"] == DONE:
             r["served_as"] = f"{student}_sft_{r['run']}"
+            if (paths.sft_run_last(r["run"]) / TRAINED_FINAL_DIR / "config.json").exists():  # runs before it was kept: none
+                r["last_served_as"] = sft_last_served_name(student, r["run"])
     paths.sft_dir.mkdir(parents=True, exist_ok=True)
     write_json(paths.sft_dir / RUNS_FILE, {"student": student, "teacher": cfg.teacher, "runs": rows})
     return rows

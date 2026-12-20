@@ -61,8 +61,9 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
 # run, loaded by its path (TRAINED_BELIEF_RUNS: short name -> (student, run
 # folder under ``{BELIEF_TRAINING_ROOT}/{student}``)):
 # ``{student}_rl``, ``{student}_rl_own_init`` (RL from the base student,
-# ``{run}/final``), every finished SFT run, ``{student}_sft_{name}``
-# (``sft/runs/{name}/final``), and every finished RL run that started from an
+# ``{run}/final``), every finished SFT run, ``{student}_sft_{name}`` (its best
+# epoch, ``sft/runs/{name}/final``) and ``{student}_sft_{name}_last`` (its last
+# epoch, ``sft/runs/{name}/last/final``), and every finished RL run that started from an
 # SFT run, ``{student}_sft_{name}_rl``, ``{student}_sft_{name}_rl_own_init``
 # (``sft/runs/{name}/{run}/final``).
 # A student is a local base belief model below (``--belief-student`` of the training).
@@ -75,11 +76,23 @@ TRAINED_RUN_NAMES: Tuple[str, ...] = ("rl", "rl_own_init")
 SFT_DIR, SFT_RUNS_DIR = "sft", "runs"
 #: The merged model of a training run, in its folder.
 TRAINED_FINAL_DIR = "final"
+#: The last epoch of an SFT run, in the run's folder (its merged model in it: ``last/final``).
+SFT_LAST_DIR = "last"
 
 
 def sft_run_folder(name: str) -> str:
     """The folder of SFT run *name* under ``BELIEF_TRAINING_ROOT/{student}``."""
     return f"{SFT_DIR}/{SFT_RUNS_DIR}/{name}"
+
+
+def sft_last_folder(name: str) -> str:
+    """The folder of the last epoch of SFT run *name* under ``BELIEF_TRAINING_ROOT/{student}``."""
+    return f"{sft_run_folder(name)}/{SFT_LAST_DIR}"
+
+
+def sft_last_served_name(student: str, name: str) -> str:
+    """The served name of the last epoch of SFT run *name* of *student*."""
+    return f"{student}_{SFT_DIR}_{name}_{SFT_LAST_DIR}"
 
 
 def rl_run_folder(run: str, sft_run: Optional[str] = None) -> str:
@@ -95,7 +108,8 @@ def rl_served_name(student: str, run: str, sft_run: Optional[str] = None) -> str
 
 
 def _sft_runs() -> Dict[str, Tuple[str, str]]:
-    """The finished SFT runs on disk (``final/`` written), as ``{student}_sft_{name}``,
+    """The finished SFT runs on disk (``final/`` written), as ``{student}_sft_{name}``
+    (the best epoch) and ``{student}_sft_{name}_last`` (the last epoch, ``last/final/`` written),
     and the finished RL runs that started from one, as ``{student}_sft_{name}_{run}``."""
     runs: Dict[str, Tuple[str, str]] = {}
     for student in STUDENT_BELIEF_MODELS:
@@ -104,6 +118,8 @@ def _sft_runs() -> Dict[str, Tuple[str, str]]:
             for sft in sorted(folder.iterdir()):
                 if (sft / TRAINED_FINAL_DIR / "config.json").exists():
                     runs[f"{student}_{SFT_DIR}_{sft.name}"] = (student, sft_run_folder(sft.name))
+                if (sft / SFT_LAST_DIR / TRAINED_FINAL_DIR / "config.json").exists():
+                    runs[sft_last_served_name(student, sft.name)] = (student, sft_last_folder(sft.name))
                 for run in TRAINED_RUN_NAMES:
                     if (sft / run / TRAINED_FINAL_DIR / "config.json").exists():
                         runs[rl_served_name(student, run, sft.name)] = (student, rl_run_folder(run, sft.name))
@@ -135,8 +151,8 @@ def trained_belief_source(uq_model: str) -> Optional[str]:
 
 def trained_belief_checkpoint(student: str, run: str) -> Path:
     """The served checkpoint of the training run in folder *run* (``rl``,
-    ``rl_own_init``, an SFT run ``sft/runs/{name}`` or an RL run in it,
-    ``sft/runs/{name}/rl``) of *student*."""
+    ``rl_own_init``, an SFT run ``sft/runs/{name}``, its last epoch
+    ``sft/runs/{name}/last`` or an RL run in it, ``sft/runs/{name}/rl``) of *student*."""
     return BELIEF_TRAINING_ROOT / student / run / TRAINED_FINAL_DIR
 
 

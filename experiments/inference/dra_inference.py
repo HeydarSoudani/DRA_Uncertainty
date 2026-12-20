@@ -380,8 +380,8 @@ if __name__ == "__main__":
 #   GPU-2:      belief_model, p_true, verb_1s, hedging, dog, sufficient_context, crg   -> vLLM server, one copy per GPU: faster with more GPUs
 #   Sampling:   self_consistency, reasoning_consistency, rrr_consistency, r2c          -> rerun the agent: always a GPU for the retriever, + the agent's server on a vllm run; their judge calls on OpenRouter)
 #   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset browsecomp_plus --quiet --limit 200 
-#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset trqa_test --subset wiki2 --quiet --limit 70
+#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --dataset trqa_test --subset wiki1 --quiet --limit 70
 
-#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --uq-model qwen3.5_4b_sft_lr0.0001_s0_ep5_p1 --dataset browsecomp_plus --quiet --limit 200   # an SFT-trained belief model: --uq-model qwen3.5_4b_sft_{run} (local vLLM, needs a GPU)
+#   python experiments/inference/dra_inference.py --stage uq --uq-method belief_model --uq-model qwen3.5_4b_sft_lr0.0001_s0_ep5 --dataset trqa_test --subset wiki1 --quiet --limit 200   # an SFT-trained belief model: --uq-model qwen3.5_4b_sft_{run} (local vLLM, needs a GPU)
 
 #   python experiments/inference/dra_inference.py --stage eval --dataset browsecomp_plus --quiet

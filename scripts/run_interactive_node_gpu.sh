@@ -8,18 +8,20 @@
 # Two modes (auto-detected):
 #
 #   1. LAUNCH (run from a login node, outside any allocation):
-#        bash scripts/run_interactive_node.sh            # h100 (default)
-#        bash scripts/run_interactive_node.sh a100
+#        bash scripts/run_interactive_node_gpu.sh        # h100 (default)
+#        bash scripts/run_interactive_node_gpu.sh a100
+#      One partition per job: Snellius rejects a shared (non-exclusive) job
+#      submitted to gpu_h100,gpu_a100 together.
 #      Grabs an interactive node (1 GPU by default, GPUS=N for more) and drops
 #      you into a bash shell that has already sourced scripts/_activate.sh
 #      (modules, project venv, project env vars).
 #
 #   2. SETUP (source it once you are already on a node):
-#        source scripts/run_interactive_node.sh
+#        source scripts/run_interactive_node_gpu.sh
 #      Sources scripts/_activate.sh (modules, venv, env vars) in your current
 #      shell. LAUNCH mode does this for you, so you rarely call it by hand.
 #
-# Overridable via env: TIME=2:00:00 GPUS=4 bash scripts/run_interactive_node.sh a100
+# Overridable via env: TIME=2:00:00 GPUS=4 bash scripts/run_interactive_node_gpu.sh a100
 # ──────────────────────────────────────────────────────────────────────────────
 
 # ── Shared env setup: delegate to the single source of truth (scripts/_activate.sh):
@@ -59,7 +61,7 @@ esac
 CPUS=$(( GPUS * CPUS_PER_GPU ))
 MEM="$(( GPUS * MEM_PER_GPU ))GB"
 
-echo "[run_interactive_node] requesting: $PART  gpus=$GPUS  cpus=$CPUS  mem=$MEM  time=$TIME"
+echo "[run_interactive_node_gpu] requesting: $PART  gpus=$GPUS  cpus=$CPUS  mem=$MEM  time=$TIME"
 
 # Launch the allocation and set up the env inside the new shell. We start an
 # interactive bash with an rcfile that first runs the normal ~/.bashrc, then

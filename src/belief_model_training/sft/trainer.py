@@ -16,20 +16,23 @@ a later job resumes from.  Without ``sft.early_stopping_patience`` (null)
 every one of ``sft.num_epochs`` epochs trains; with it set, the run stops
 after that many epochs in a row without a lower ``val_mean_loss`` (the
 learning-rate schedule still spans ``sft.num_epochs``; without validation
-samples it never stops early).  At the end the best epoch's adapter (without
-validation samples: the last epoch's) is merged into ``final/`` and kept as
-``adapter/``; the run is then done, and its checkpoints removed.  A loss
-that is not finite stops the run (marked failed).
+samples it never stops early).  At the end two models are kept: the best
+epoch's adapter (without validation samples: the last epoch's) is merged
+into ``final/`` and kept as ``adapter/``, and the adapter of the last epoch
+trained is merged into ``last/final/`` and kept as ``last/adapter/`` (when
+the last epoch is the best one, ``last/`` holds links to the best epoch's
+folders, not a second copy); the run is then done, and its checkpoints
+removed.  A loss that is not finite stops the run (marked failed).
 
 Files of a run (``{student}/sft/runs/{name}/``): ``config.json`` (the
 fingerprint, the settings, the stats of stage samples_prepare), ``metrics.json`` (status,
 per epoch the train loss (and per task), the validation loss per task and
 per dataset, the score check and its seconds; the score check before
-training, best epoch, sample and reply-token counts per task, tokens per
+training, best and last epoch, sample and reply-token counts per task, tokens per
 second, peak memory, wall time), ``train_log/`` (``steps.jsonl``: one row
 per logged step, written as it trains; ``val_scores.jsonl``: one row per
 val score sample and check; ``shared.train_log``), ``adapter/``,
-``final/``.  A resumed run drops the rows of ``train_log/`` after its
+``final/``, ``last/``.  A resumed run drops the rows of ``train_log/`` after its
 checkpoint.
 
 Its lines: one every ``sft.logging_steps`` steps (epoch, step and share of
@@ -39,6 +42,7 @@ progress line per quarter of each validation, one per epoch, checkpoint
 and merge, each with its time.
 """
 
+import copy
 import math
 import random
 import shutil
@@ -50,7 +54,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 from tqdm import tqdm
 
-from utils.models import student_weights
+from utils.models import TRAINED_FINAL_DIR, sft_last_served_name, student_weights
 from utils.progress import StepBar, elapsed_eta
 
 from ..samples_prepare.sample_files import read_sft_samples
@@ -174,6 +178,17 @@ def _copy_adapter(source: Path, target: Path) -> None:
     shutil.copytree(source, tmp, ignore=shutil.ignore_patterns(_STATE_FILE, f".{_STATE_FILE}.tmp"))
     shutil.rmtree(target, ignore_errors=True)
     tmp.rename(target)
+
+
+def _save_merged(merged, processor, final: Path) -> None:
+    """The merged model and its processor to *final* (replaced whole, never half written)."""
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    merged.save_pretrained(str(tmp))
+    processor.save_pretrained(str(tmp))
+    shutil.rmtree(final, ignore_errors=True)
+    tmp.rename(final)
 
 
 def _latest_checkpoint(run_dir: Path) -> Optional[Path]:
@@ -526,27 +541,43 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         print(f"{tag} checkpoint of epoch {epoch + 1} saved ({run_dir / CHECKPOINTS})"
               + (", best adapter updated" if improved else "") + f" in {tqdm.format_interval(time.time() - t0)}", flush=True)
 
-    # The best epoch's adapter, merged into the student's weights.  Each step
-    # can be redone: a job stopped before the run is marked done resumes from
-    # the last checkpoint (every epoch done, or stopped early) and merges again.
+    # The two models kept, each adapter merged into the student's weights: the last epoch trained
+    # (``last/``) and the best one (``final/``, ``adapter/``).  Each step can be redone: a job stopped
+    # before the run is marked done resumes from the last checkpoint (every epoch done, or stopped
+    # early) and merges again.
     best_adapter = run_dir / BEST_ADAPTER
     if not (best_adapter / "adapter_model.safetensors").exists():
         raise RuntimeError(f"no best adapter at {best_adapter} (best epoch {metrics['best_epoch']}): remove "
                            f"{run_dir} to train the run again")
+    last_checkpoint, last_epoch = _latest_checkpoint(run_dir), len(metrics["epochs"])
+    if last_checkpoint is None or last_checkpoint.name != f"epoch_{last_epoch}":
+        raise RuntimeError(f"no checkpoint of the last epoch ({last_epoch}) in {run_dir / CHECKPOINTS}: remove "
+                           f"{run_dir} to train the run again")
     t0 = time.time()
-    print(f"{tag} merging the adapter of epoch {metrics['best_epoch']} into the full weights", flush=True)
+    final, last = paths.sft_run_final(spec.name), paths.sft_run_last(spec.name)
+    same = metrics["best_epoch"] == last_epoch
+    shutil.rmtree(last, ignore_errors=True)
+    if not same:
+        # On a copy: the model keeps its LoRA layers for the best epoch's merge.
+        print(f"{tag} merging the adapter of the last epoch ({last_epoch}) into the full weights", flush=True)
+        load_adapter(model, last_checkpoint)
+        _save_merged(copy.deepcopy(model).merge_and_unload(), processor, last / TRAINED_FINAL_DIR)
+        _copy_adapter(last_checkpoint, last / ADAPTER)
+    print(f"{tag} merging the adapter of the best epoch ({metrics['best_epoch']}) into the full weights", flush=True)
     load_adapter(model, best_adapter)
-    merged = model.merge_and_unload()
-    final = paths.sft_run_final(spec.name)
-    tmp = final.with_name(final.name + ".tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    merged.save_pretrained(str(tmp))
-    processor.save_pretrained(str(tmp))
-    shutil.rmtree(final, ignore_errors=True)
-    tmp.rename(final)
+    _save_merged(model.merge_and_unload(), processor, final)
     _copy_adapter(best_adapter, run_dir / ADAPTER)
+    if same:
+        # One model: ``last/`` links to it (no second copy of the weights).
+        last.mkdir(parents=True)
+        for name in (TRAINED_FINAL_DIR, ADAPTER):
+            (last / name).symlink_to(Path("..") / name, target_is_directory=True)
+    metrics["last_epoch"] = last_epoch
     metrics["status"] = DONE
     write_json(run_dir / METRICS_FILE, metrics)
     remove_leftovers(run_dir)
-    print(f"{tag} done: epoch {metrics['best_epoch']} merged into {final} in {tqdm.format_interval(time.time() - t0)} "
-          f"(served as {sh.belief_student}_sft_{spec.name}); this job {tqdm.format_interval(progress.elapsed())}", flush=True)
+    print(f"{tag} done in {tqdm.format_interval(time.time() - t0)}: the best epoch ({metrics['best_epoch']}) merged into "
+          f"{final} (served as {sh.belief_student}_sft_{spec.name}), the last epoch ({last_epoch}) "
+          + (f"merged into {last / TRAINED_FINAL_DIR}" if not same else f"is the best one ({last} links to it)")
+          + f" (served as {sft_last_served_name(sh.belief_student, spec.name)}); "
+          f"this job {tqdm.format_interval(progress.elapsed())}", flush=True)

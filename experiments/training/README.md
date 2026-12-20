@@ -114,7 +114,7 @@ The stages samples_prepare, sft and rl write under `BELIEF_TRAINING_ROOT` (stage
 `run_outputs/`. The library caches (Hugging Face, vLLM, Triton) are in the project space too (`utils.paths`,
 `scripts/_activate.sh`). The `final/` of each training run is served by dra_inference on local vLLM as a
 `--uq-model` (`--uq-method belief_model`): `qwen3.5_4b_sft_{run}` (each finished SFT run, e.g.
-`qwen3.5_4b_sft_lr0.0001_s0_ep5`), `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` (RL from the base student), `qwen3.5_4b_sft_{run}_rl`, `qwen3.5_4b_sft_{run}_rl_own_init` (RL from an SFT run) (`utils.models.TRAINED_BELIEF_RUNS`, the
+`qwen3.5_4b_sft_lr0.0001_s0_ep5`; its last epoch: `qwen3.5_4b_sft_{run}_last`), `qwen3.5_4b_rl`, `qwen3.5_4b_rl_own_init` (RL from the base student), `qwen3.5_4b_sft_{run}_rl`, `qwen3.5_4b_sft_{run}_rl_own_init` (RL from an SFT run) (`utils.models.TRAINED_BELIEF_RUNS`, the
 students in `STUDENT_BELIEF_MODELS`).
 
 ```bash
@@ -642,7 +642,9 @@ checkpointed layers or more tokens per pass run out of memory; packed ~2.1k toke
 
 **Validation and outputs.** After every epoch the validation loss per task (token mean over its val samples) and
 their mean (`val_mean_loss`, each task weighing the same); the epoch with the lowest mean (no val sample: the last) is
-merged into `runs/{run}/final/`, its LoRA kept as `adapter/`; then the run is marked done. During the run
+merged into `runs/{run}/final/`, its LoRA kept as `adapter/`. The last epoch trained is kept too: merged into
+`runs/{run}/last/final/`, its LoRA as `last/adapter/` (when the last epoch is the best one, `last/` holds links to
+`final/` and `adapter/`, not a second copy). Then the run is marked done. During the run
 `checkpoints/` holds the latest epoch (adapter, optimizer, scheduler, random states) to resume from; it is removed once
 the run is done (a job stopped before that merges again from it).
 
@@ -662,7 +664,8 @@ one row per val score sample and check (epoch, dataset, qid, agent, y, q, the wo
 expected Brier score, the most probable and the teacher's word). A resumed run drops the rows of `train_log/` after
 its checkpoint.
 
-**Choosing a run.** Each finished run is served as `{student}_sft_{run}`: compare the runs with dra_inference's uq stage on the
+**Choosing a run.** Each finished run is served as `{student}_sft_{run}` (its best epoch) and `{student}_sft_{run}_last`
+(its last epoch): compare the runs with dra_inference's uq stage on the
 val split ([Evaluating a trained model](#evaluating-a-trained-model)) (s_T AUROC, the format failures, the component metrics), then start stage rl from one with
 `--init-model {run}`. Without `--init-model` (or with the student's name) stage rl starts from the base student, so RL
 alone and SFT then RL can be compared. The start names the RL run: `{student}/rl` (served as `{student}_rl`) from the

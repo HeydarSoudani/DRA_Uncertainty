@@ -22,7 +22,8 @@ loss, and its name ends with the patience (``..._p1``).  A
 finished run is not trained again; a stopped or failed one resumes from its
 last epoch; a run another job holds stops the call.
 
-Each finished run is served as ``{student}_sft_{run}``: compare the runs
+Each finished run is served as ``{student}_sft_{run}`` (its best epoch) and
+``{student}_sft_{run}_last`` (its last epoch): compare the runs
 with dra_inference's uq stage on the val split; stage rl starts from one with
 ``--init-model {run}``.
 
@@ -109,4 +110,4 @@ def run_sft(cfg: TrainingConfig) -> None:
 
     _summary(cfg, paths)
     print(f"{TAG} compare the finished runs with dra_inference --stage uq --uq-method belief_model --uq-model "
-          f"{cfg.shared.belief_student}_sft_{{run}} on the val split, then --stage rl --init-model {{run}}", flush=True)
+          f"{cfg.shared.belief_student}_sft_{{run}} (the best epoch) or ..._sft_{{run}}_last (the last epoch) on the val split, then --stage rl --init-model {{run}}", flush=True)

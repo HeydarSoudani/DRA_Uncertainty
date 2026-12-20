@@ -30,7 +30,7 @@ import yaml
 from data_component.layout import TRAINING_SPLITS
 from data_component.training_runs.config import RunsConfig, load_config as load_data_config
 from utils.models import (
-    BELIEF_TRAINING_ROOT, SFT_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
+    BELIEF_TRAINING_ROOT, SFT_DIR, SFT_LAST_DIR, SFT_RUNS_DIR, TRAINED_FINAL_DIR,
     STUDENT_BELIEF_MODELS, TRAINED_RUN_NAMES, UQ_BACKENDS, UQ_MODEL_ROUTES, resolve_uq_model, rl_run_folder, rl_served_name,
     trained_belief_checkpoint, uq_model_label,
 )
@@ -396,8 +396,13 @@ class RunPaths:
         return self.sft_runs_dir / name
 
     def sft_run_final(self, name: str) -> Path:
-        """The merged model of SFT run *name* (served as ``{student}_sft_{name}``)."""
+        """The merged model of the best epoch of SFT run *name* (served as ``{student}_sft_{name}``)."""
         return self.sft_run_dir(name) / TRAINED_FINAL_DIR
+
+    def sft_run_last(self, name: str) -> Path:
+        """The folder of the last epoch of SFT run *name*: its merged model ``final/`` (served as
+        ``{student}_sft_{name}_last``) and LoRA ``adapter/``."""
+        return self.sft_run_dir(name) / SFT_LAST_DIR
 
     def rl_dir(self, beliefs: str, sft_run: Optional[str] = None) -> Path:
         """The RL run of *beliefs* from the base student (*sft_run* None) or from SFT run *sft_run*."""

@@ -6,7 +6,7 @@
 #
 # Loads the Snellius 2025 module stack (Python 3.13.5 + CUDA + Java), activates
 # the project venv, and exports the project env vars. Used identically by the
-# interactive helper (scripts/run_interactive_node.sh) and the SBATCH scripts
+# interactive helper (scripts/run_interactive_node_gpu.sh) and the SBATCH scripts
 # (scripts/run_*.sh), so interactive and batch runs share one environment.
 #
 # Replaces the old Anaconda3/2024.06 `base` conda env (Python 3.12). The venv is

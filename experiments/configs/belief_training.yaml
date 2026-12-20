@@ -83,7 +83,8 @@ samples_prepare:
 # it is a shorter run on that share of the queries, named ..._q{percent} (e.g. lr0.0001_s0_ep2_q25); with
 # early_stopping_patience set (--patience) the name ends with _p{N} (e.g. lr0.0001_s0_ep5_p1).  A finished run is not trained
 # again, a stopped or failed one resumes from its last epoch, a run of other settings or samples stops
-# the stage (remove its folder).  Each finished run is served as {student}_sft_{run}; compare them
+# the stage (remove its folder).  Each finished run keeps two models: its best epoch (final/, served as {student}_sft_{run}) and
+# its last epoch (last/final/, served as {student}_sft_{run}_last); compare them
 # with dra_inference's uq stage on val; stage rl starts from one with --init-model {run} (from the base student without it).  Optimizer: AdamW, no weight decay, linear decay
 # after the warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults).
 sft:
