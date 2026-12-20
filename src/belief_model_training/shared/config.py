@@ -49,8 +49,8 @@ RL_BELIEFS = (GOLD_INIT, OWN_INIT)
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
-#: The metrics ``sft.select_metric`` may name, each with True when higher is better: the
-#: teacher-forced ``val_mean_loss``, or one of the validation chains' (``shared.validation``):
+#: The metrics ``sft.select_metric`` and ``rl.select_metric`` may name, each with True when higher
+#: is better: the teacher-forced ``val_mean_loss`` (stage sft only), or one of the validation chains' (``shared.validation``):
 #: the final score s_T (no prefix) or the rule-based score (``rule_``) against y, the evidence
 #: and false uptake of the belief updates, the gate rate.
 SELECT_METRICS = {
@@ -150,7 +150,7 @@ class SFTConfig:
     val_vllm_gpu_memory_utilization: float = 0.6
     # The metric that picks the epoch merged and drives early stopping (SELECT_METRICS: a metric of
     # the validation chains, e.g. auroc, the mean per-dataset AUROC of s_T; or val_mean_loss, the
-    # teacher-forced loss); a tie keeps the earlier epoch.
+    # teacher-forced loss); on a tie the lower Brier score of s_T wins, then the earlier epoch.
     select_metric: str = "auroc"
     # Samples per optimizer step (Agent-BRACE: 32), whatever the GPUs: a run
     # trains on one GPU.
@@ -234,11 +234,14 @@ class RLConfig:
     # Tokens of one forward pass (rows x the longest, padded); null = shared.max_seq_len.
     max_tokens_per_micro_batch: Optional[int] = 16384
     gradient_checkpointing: float = 1.0                # the share of the decoder layers (as sft's)
-    # Validation (greedy chains on the val episodes; selects the merged model
-    # by the mean per-dataset AUROC of s_T) before training and every val_every iterations, on at most
-    # val_max_episodes episodes (a seeded pick; null = all).
+    # Validation (stage sft's validation chains, ``shared.validation``: greedy, from the student's own
+    # init call whatever ``beliefs``) before training and every val_every iterations, on at most
+    # val_max_episodes episodes (the seeded pick of stage sft; null = all; 0 = none: the last
+    # iteration is merged).  select_metric picks the iteration merged (SELECT_METRICS, a metric of
+    # the validation chains; on a tie the lower Brier score of s_T wins, then the earlier one).
     val_every: int = 10
     val_max_episodes: Optional[int] = 120
+    select_metric: str = "auroc"
     # The vLLM engine on each GPU, next to the trainer (no sleep: a fixed share of the memory).
     vllm_gpu_memory_utilization: float = 0.45
     vllm_max_num_seqs: int = 256
@@ -370,6 +373,12 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
            rc.val_every, rc.save_every) < 1:
         raise ValueError("rl.num_iterations, episodes_per_batch, ppo_epochs, ppo_mini_batch_chains, lora_r, "
                          "val_every and save_every must be >= 1")
+    if rc.select_metric not in SELECT_METRICS or rc.select_metric == "val_mean_loss":
+        raise ValueError(f"rl.select_metric: one of {sorted(m for m in SELECT_METRICS if m != 'val_mean_loss')}, "
+                         f"got {rc.select_metric!r}")
+    if rc.val_max_episodes is not None and (isinstance(rc.val_max_episodes, bool)
+                                            or not isinstance(rc.val_max_episodes, int) or rc.val_max_episodes < 0):
+        raise ValueError(f"rl.val_max_episodes: null (all) or an integer >= 0, got {rc.val_max_episodes!r}")
     if rc.max_tokens_per_micro_batch is not None and rc.max_tokens_per_micro_batch < 1:
         raise ValueError("rl.max_tokens_per_micro_batch must be >= 1 (or null)")
     if not 0 < rc.vllm_gpu_memory_utilization < 1:

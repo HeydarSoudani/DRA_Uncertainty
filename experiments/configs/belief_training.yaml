@@ -105,7 +105,7 @@ sft:
   # uptake, gate rate (metrics.json "rollout"; per chain train_log/val_chains.jsonl).  A chain without s_T scores 0.5.
   val_max_episodes: null              # a seeded pick of the val episodes; null = all; 0 = no chain (select_metric must then be val_mean_loss)
   val_vllm_gpu_memory_utilization: 0.6  # the validation engine's share of the GPU (the trainer holds its weights and optimizer meanwhile)
-  select_metric: auroc                # picks the epoch merged and drives early stopping (a tie keeps the earlier epoch): auroc (mean per-dataset AUROC of s_T), auroc_pooled, brier, ece, prr, tau_b, prr_g_last, prr_g_traj, the same with rule_ (rule-based score), evidence_uptake, false_uptake, gate_rate; or val_mean_loss (teacher-forced loss)
+  select_metric: auroc                # picks the epoch merged and drives early stopping (on a tie the lower Brier score of s_T wins, then the earlier epoch): auroc (mean per-dataset AUROC of s_T), auroc_pooled, brier, ece, prr, tau_b, prr_g_last, prr_g_traj, the same with rule_ (rule-based score), evidence_uptake, false_uptake, gate_rate; or val_mean_loss (teacher-forced loss)
   global_batch_size: 32               # samples per optimizer step (Agent-BRACE), whatever the GPUs (a run uses one)
   warmup_ratio: 0.03
   logging_steps: 5
@@ -159,8 +159,9 @@ rl:
   use_rollout_log_probs: false        # log pi_old: false = recomputed by the trainer (veRL); true = vLLM's (one forward pass less; once rollout_logprob_gap is small on a GPU)
   max_tokens_per_micro_batch: 16384   # tokens per forward pass (padded rows x the longest); null = shared.max_seq_len
   gradient_checkpointing: true
-  val_every: 10                       # validation (greedy chains on the val episodes; selects the merged LoRA by the mean per-dataset AUROC of s_T)
-  val_max_episodes: 120               # a seeded pick of the val episodes; null = all
+  val_every: 10                       # validation every val_every iterations (and before training): stage sft's validation chains (greedy, from the student's own init call whatever beliefs; the same rows and metrics)
+  val_max_episodes: 120               # a seeded pick of the val episodes (stage sft's: the same episodes at the same cap); null = all; 0 = no validation (the last iteration is merged)
+  select_metric: auroc                # picks the iteration merged (on a tie the lower Brier score of s_T wins, then the earlier one; step 0, the start model, when none beats it): any chain metric of sft.select_metric (not val_mean_loss)
   vllm_gpu_memory_utilization: 0.45   # each GPU's vLLM share (the trainer uses the rest; no sleep)
   vllm_max_num_seqs: 256
   vllm_enable_prefix_caching: true

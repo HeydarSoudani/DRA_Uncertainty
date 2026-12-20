@@ -1,20 +1,26 @@
 """Validation by belief chains: the student runs as at inference on the val
 RL episodes (the frozen agent's val trajectories) and its scores are
-measured against the agent's correctness y (stage sft, after every epoch).
+measured against the agent's correctness y (stage sft, after every epoch;
+stage rl, every ``rl.val_every`` iterations): the same episodes
+(``pick_episodes``), chains, rows, metrics and selection rule for both.
 
-A validation chain (``run_validation``): the student's own init call, its
-update on every search step, the final update and the final score, greedy
-(temperature 0), every call as at inference (parse retries asked; a reply
-cut at ``rl.max_reply_tokens``), on a vLLM engine started for the
-validation with the model's merged weights (``shared.student.merged_weights``
-through CUDA IPC) and shut down after it, so the trainer keeps the GPU
-between validations.
+A validation chain (``validate_chains``): the student's own init call
+(whatever beliefs the run trains from), its update on every search step,
+the final update and the final score, greedy (temperature 0), every call
+as at inference (parse retries asked; a reply cut at
+``rl.max_reply_tokens``), on a running vLLM engine that holds the weights
+to validate: stage rl's own engines (one per rank, each its share of the
+episodes), or for stage sft (``run_validation``) one started for the
+validation with the model's merged weights
+(``shared.student.merged_weights`` through CUDA IPC) and shut down after
+it, so the trainer keeps the GPU between validations.
 
 Per chain (``chain_row``): its episode (dataset, qid, agent, y), the final
-score s_T and its word, the rule-based score (the mean status probability
+score s_T and its word, the reward of that word (stage rl's, 0 at a failed
+gate), the rule-based score (the mean status probability
 of the final beliefs), the gate, the error, the evidence and false uptake
 of its updates and the golds g_last / g_traj (below), and its text
-(``rl.chain_log.chain_text``).  A chain without s_T (no parsed final score,
+(``chain_view.chain_text``).  A chain without s_T (no parsed final score,
 or stopped by an error) is scored MISSING_SCORE, so a broken chain counts
 against the model (the rule-based score too).
 
@@ -41,12 +47,14 @@ and of the belief updates (``evaluation.uq.belief_model.update``):
 ``evidence_uptake`` and ``false_uptake``, per query the share of its
 evidence (no-evidence) steps where s_t rises, the mean over the queries
 with one.  Also the counts (chains, with s_T, errors), the gate rate, the
-mean scores per outcome and the reply tokens.  The golds and the uptakes
+mean reward, the mean scores per outcome and the reply tokens.  The golds and the uptakes
 need the query's gold documents (its qrels at its run's
 ``min_relevance_score``): a query without one has none.
 
 ``SELECT_METRICS`` (``shared.config``) names the metrics that may pick
-an epoch; ``better`` compares two values of one (a tie is no gain).
+an epoch (``sft.select_metric``) or an iteration (``rl.select_metric``);
+``improved`` compares two validations on one (``better``: on a tie the
+lower Brier score of s_T wins, a tie there too keeps the earlier one).
 """
 
 import math
@@ -60,8 +68,9 @@ from data_component.training_runs.runs import DocumentStore, Episode
 from utils.progress import StepBar
 
 from .calibration import calibration_metrics
+from .chain_view import chain_sample, chain_text, episode_fields, first_score_call
 from .config import OWN_INIT, SELECT_METRICS
-from .reward import chain_gate, mean, score_word
+from .reward import chain_gate, mean, score_reward, score_word
 
 #: The score of a chain without one (s_T or rule-based): a broken chain counts against the model.
 MISSING_SCORE = 0.5
@@ -145,36 +154,60 @@ def golds(chain, relevant: Set[str], groups) -> Dict[str, Optional[float]]:
 
 
 def chain_row(chain) -> Dict[str, Any]:
-    """The row of a validation chain (its epoch set by the caller)."""
-    from ..rl.chain_log import chain_text, first_score_call
-
+    """The row of a validation chain (its epoch or iteration set by the caller)."""
     ep = chain.episode
     relevant, groups = gold_of(ep)
     call = first_score_call(chain)
+    gate = bool(chain_gate(chain))
     s_rule = (chain.final or {}).get("certainty_formula")
     evidence, false = uptake(chain.steps, relevant)
     return {
-        "dataset": ep.dataset, "qid": ep.qid, "agent_model": ep.agent_model, "y": float(ep.y),
+        **episode_fields(chain),
         "s_T": _round(chain.s_T if chain.s_T is not None else MISSING_SCORE), "s_T_missing": chain.s_T is None,
         "word": score_word(call.reply, call.finish_reason) if call is not None else None,
+        "reward": _round(float(gate) * score_reward(call.reply, ep.y, call.finish_reason)) if call is not None else 0.0,
         "s_rule": _round(s_rule if s_rule is not None else MISSING_SCORE), "s_rule_missing": s_rule is None,
-        "gate": bool(chain_gate(chain)), "error": chain.error, "steps": len(chain.steps),
+        "gate": gate, "error": chain.error, "steps": len(chain.steps),
         "gold_docs": len(relevant), "evidence_uptake": _round(evidence), "false_uptake": _round(false),
         **golds(chain, relevant, groups), **chain_text(chain),
     }
 
 
+def validate_chains(episodes: List[Episode], engine, store: DocumentStore, cfg,
+                    desc: Optional[str] = None, sample_keys: Optional[Set[str]] = None) -> List[Dict[str, Any]]:
+    """One validation chain per episode of *episodes* (see the module
+    docstring) on the running *engine*, which holds the weights to
+    validate; the rows of the chains (``chain_row``), those of the episodes
+    in *sample_keys* with the chain in full (``sample``,
+    ``chain_view.chain_sample``); *desc*: a bar over the chains."""
+    from ..rl.rollout import run_chains
+
+    if not episodes:
+        return []
+    bar = StepBar(len(episodes), desc, unit="chain", report_every=REPORT_EVERY) if desc else None
+    try:
+        chains = run_chains([(ep, OWN_INIT) for ep in episodes], engine, store, 0.0,
+                            on_done=bar.update if bar else None, max_reply_tokens=cfg.rl.max_reply_tokens,
+                            stop_failed=False)
+    finally:
+        if bar:
+            bar.close()
+    rows = []
+    for ch in chains:
+        row = chain_row(ch)
+        if sample_keys and ch.episode.key in sample_keys:
+            row["sample"] = chain_sample(ch)
+        rows.append(row)
+    return rows
+
+
 def run_validation(model, episodes: List[Episode], store: DocumentStore, cfg, engine_factory: Callable[[], Any],
                    desc: Optional[str] = None, sample_keys: Optional[Set[str]] = None) -> List[Dict[str, Any]]:
-    """One validation chain per episode of *episodes* (see the module
-    docstring) by the PEFT *model*, on the engine *engine_factory* starts
-    (shut down at the end); the rows of the chains (``chain_row``), those
-    of the episodes in *sample_keys* with the chain in full (``sample``);
-    *desc*: a bar over the chains."""
+    """``validate_chains`` of the PEFT *model* on an engine of its own
+    (stage sft): *engine_factory* starts it, the model's merged weights
+    are sent to it, and it is shut down at the end."""
     import torch
 
-    from ..rl.chain_log import val_sample
-    from ..rl.rollout import run_chains
     from .student import merged_weights
 
     if not episodes:
@@ -182,25 +215,13 @@ def run_validation(model, episodes: List[Episode], store: DocumentStore, cfg, en
     if torch.cuda.is_available():
         torch.cuda.empty_cache()  # the trainer's cached blocks, for the engine's share
     engine = engine_factory()
-    bar = StepBar(len(episodes), desc, unit="chain", report_every=REPORT_EVERY) if desc else None
     try:
         engine.update_weights(merged_weights(model))
-        chains = run_chains([(ep, OWN_INIT) for ep in episodes], engine, store, 0.0,
-                            on_done=bar.update if bar else None, max_reply_tokens=cfg.rl.max_reply_tokens,
-                            stop_failed=False)
+        return validate_chains(episodes, engine, store, cfg, desc, sample_keys)
     finally:
-        if bar:
-            bar.close()
         engine.shutdown()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-    rows = []
-    for ch in chains:
-        row = chain_row(ch)
-        if sample_keys and ch.episode.key in sample_keys:
-            row["sample"] = val_sample(ch)
-        rows.append(row)
-    return rows
 
 
 # ── Metrics ─────────────────────────────────────────────────────────────────
@@ -236,7 +257,8 @@ def validation_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "n": len(rows), "n_y1": int(sum(r["y"] for r in rows)),
         "with_s_T": sum(not r["s_T_missing"] for r in rows), "chain_errors": sum(r["error"] is not None for r in rows),
-        "gate_rate": mean(float(r["gate"]) for r in rows), "steps_per_chain": mean(r["steps"] for r in rows),
+        "gate_rate": mean(float(r["gate"]) for r in rows), "reward": mean(r["reward"] for r in rows),
+        "steps_per_chain": mean(r["steps"] for r in rows),
         "with_gold_docs": sum(r["gold_docs"] > 0 for r in rows),
     }
     if not rows:
@@ -254,23 +276,41 @@ def validation_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-def better(value: Optional[float], best: Optional[float], metric: str) -> bool:
-    """*value* of *metric* beats *best* (None: none yet); a value of None never does, a tie neither."""
+def better(value: Optional[float], best: Optional[float], metric: str,
+           brier: Optional[float] = None, best_brier: Optional[float] = None) -> bool:
+    """*value* of *metric* beats *best* (None: none yet); a value of None
+    never does.  On a tie the lower Brier score of s_T wins (*brier*
+    against *best_brier*); a tie there too (or no Brier score) is no gain,
+    so the earlier validation is kept."""
     if value is None:
         return False
     if best is None:
         return True
+    if value == best:
+        return brier is not None and best_brier is not None and brier < best_brier
     return value > best if SELECT_METRICS[metric] else value < best
+
+
+def improved(v: Optional[Dict[str, Any]], best: Optional[Dict[str, Any]], metric: str) -> bool:
+    """The validation metrics *v* beat those of the best validation so far
+    (*best*, None: none yet) on *metric* (``better``, the Brier score of
+    s_T on a tie); without the metric, *v* is the best only while no
+    validation has it."""
+    v, best = v or {}, best or {}
+    value, old = v.get(metric), best.get(metric)
+    return better(value, old, metric, v.get("brier"), best.get("brier")) or (value is None and old is None)
 
 
 def _num(value: Any, fmt: str = ".3f") -> str:
     return "-" if value is None else format(value, fmt)
 
 
-def metrics_text(m: Dict[str, Any]) -> str:
-    """A validation's metrics in one line."""
+def metrics_text(m: Dict[str, Any], short: bool = False) -> str:
+    """A validation's metrics in one line (*short*: the AUROC and Brier score of s_T only)."""
     if not m.get("n"):
         return "no chain"
+    if short:
+        return f"s_T AUROC {_num(m.get('auroc'))}, Brier {_num(m.get('brier'), '.4f')}"
     by_dataset = ", ".join(f"{d} {_num(a)}" for d, a in (m.get("auroc_by_dataset") or {}).items())
     ci = m.get("auroc_pooled_ci") or [None, None]
     return (f"s_T AUROC {_num(m.get('auroc'))} ({by_dataset or '-'}; pooled {_num(m.get('auroc_pooled'))} "
@@ -278,5 +318,5 @@ def metrics_text(m: Dict[str, Any]) -> str:
             f"PRR {_num(m.get('prr'))}, tau_b {_num(m.get('tau_b'))}, PRR g_last {_num(m.get('prr_g_last'))}, "
             f"g_traj {_num(m.get('prr_g_traj'))} | rule-based AUROC {_num(m.get('rule_auroc'))}, "
             f"Brier {_num(m.get('rule_brier'), '.4f')} | uptake evidence {_num(m.get('evidence_uptake'))}, "
-            f"false {_num(m.get('false_uptake'))} | gate {_num(m.get('gate_rate'))}, s_T {m.get('with_s_T')}/"
-            f"{m['n']}, errors {m.get('chain_errors')}")
+            f"false {_num(m.get('false_uptake'))} | reward {_num(m.get('reward'), '.4f')}, gate "
+            f"{_num(m.get('gate_rate'))}, s_T {m.get('with_s_T')}/{m['n']}, errors {m.get('chain_errors')}")

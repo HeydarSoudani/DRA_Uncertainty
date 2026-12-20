@@ -644,7 +644,7 @@ checkpointed layers or more tokens per pass run out of memory; packed ~2.1k toke
 **Validation and outputs.** After every epoch the validation loss per task (token mean over its val samples) and
 their mean (`val_mean_loss`, each task weighing the same), and the validation chains (below). The epoch best on
 `sft.select_metric` (default `auroc`: the mean per-dataset AUROC of s_T of the validation chains; `val_mean_loss`: the
-lowest loss; a tie keeps the earlier epoch; without the metric: the last) is merged into `runs/{run}/final/`, its LoRA kept as `adapter/`. The last epoch trained is kept too: merged into
+lowest loss; on a tie the lower Brier score of s_T wins, then the earlier epoch; without the metric: the last) is merged into `runs/{run}/final/`, its LoRA kept as `adapter/`. The last epoch trained is kept too: merged into
 `runs/{run}/last/final/`, its LoRA as `last/adapter/` (when the last epoch is the best one, `last/` holds links to
 `final/` and `adapter/`, not a second copy). Then the run is marked done. During the run
 `checkpoints/` holds the latest epoch (adapter, optimizer, scheduler, random states) to resume from; it is removed once
@@ -661,8 +661,9 @@ an error) scores 0.5, the rule-based score too, so a broken chain counts against
 and the rule-based score (`rule_`): AUROC (mean per dataset, per dataset, pooled with a bootstrap CI), Brier, ECE,
 PRR@0.5, Kendall tau-b, PRR@0.5 with g_last and g_traj as the quality (the evaluation's belief score golds; 0 attached
 gold documents for a chain with no final record); the evidence and false uptake of the updates (mean over queries);
-the gate rate, chains with s_T, errors, mean steps, reply tokens per call kind. `sft.select_metric` may name any of
-them (`shared/config.py` `SELECT_METRICS`).
+the gate rate, the mean reward of the written word (stage rl's), chains with s_T, errors, mean steps, reply tokens
+per call kind. `sft.select_metric` may name any of them (`shared/config.py` `SELECT_METRICS`). Stage rl validates with
+the same module (the same episodes at the same cap, chains, rows, metrics and selection rule).
 
 **Score check** (`sft/score_check.py`), before training (epoch 0) and after every epoch: on each val score sample whose
 teacher reply writes a word, the student's distribution q over the 7 words where that reply writes it, read as stage
@@ -776,11 +777,14 @@ log-probability is taken first, without gradient, then each row is backpropagate
 summed over the ranks, so the replicas take identical steps. After the update each rank writes the merged weights
 (start + LoRA, bf16) into its own engine through vLLM's CUDA IPC weight transfer (same GPU, no disk).
 
-**Validation**, before training and every `val_every` iterations: one greedy chain per val episode; s_T (the
-probability of the word the reply wrote) against y: the AUROC of each dataset and their mean, the pooled AUROC, the
-Brier score, the mean reward of the written word and the gate rate (`validation.jsonl`), on at most `val_max_episodes`
-(120, a seeded pick), dealt to the ranks. Each validation keeps its LoRA (`adapters/step_{n}/`); the one with the best
-mean per-dataset AUROC (Brier on a tie; the start model's, a zero LoRA at step 0, when none beats it) is merged into
+**Validation**, before training and every `val_every` iterations: stage sft's validation chains
+(`shared/validation.py`, the section above) on each rank's own engine: one greedy chain per val episode from the
+student's own init call, as at inference (whatever `rl.beliefs`: a gold run is validated from its own beliefs too), on
+at most `val_max_episodes` (120; the seeded pick of stage sft, so the same episodes at the same cap), dealt to the
+ranks; the same rows (`train_log/validation_rows.jsonl`) and metrics (`validation.jsonl`), a chain without s_T scored
+0.5. Each validation keeps its LoRA (`adapters/step_{n}/`); the one best on `rl.select_metric` (default `auroc`, the
+mean per-dataset AUROC of s_T; any chain metric of `SELECT_METRICS`; on a tie the lower Brier score of s_T wins, then
+the earlier one; the start model's, a zero LoRA at step 0, when none beats it) is merged into
 `final/` at the end: the datasets' shares of correct answers differ, so the
 pooled AUROC also pays for telling the datasets apart. With no val episodes (or
 `val_max_episodes` 0), the last iteration's LoRA is merged.

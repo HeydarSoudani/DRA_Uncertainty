@@ -19,7 +19,8 @@ optimizer, scheduler, random states; only the latest kept) that a later
 job resumes from.  The best epoch is the best on ``sft.select_metric``
 (``shared.config.SELECT_METRICS``: a metric of the validation chains, by
 default ``auroc``, the mean per-dataset AUROC of s_T; or
-``val_mean_loss``); a tie keeps the earlier epoch, and an epoch without
+``val_mean_loss``); on a tie the epoch with the lower Brier score of s_T
+wins (a tie there too keeps the earlier epoch), and an epoch without
 the metric is the best only while no epoch has it.  Without
 ``sft.early_stopping_patience`` (null) every one of ``sft.num_epochs``
 epochs trains; with it set, the run stops after that many epochs in a row
@@ -355,18 +356,17 @@ def _count_by_dataset(episodes: List[Episode]) -> Dict[str, int]:
     return dict(sorted(out.items()))
 
 
-def selection_value(entry: Dict[str, Any], metric: str) -> Optional[float]:
-    """The value of the selection *metric* (``sft.select_metric``) in an epoch's *entry*:
-    ``val_mean_loss`` or a metric of its validation chains (``rollout``); None without one."""
-    if metric == "val_mean_loss":
-        return entry.get("val_mean_loss")
-    return (entry.get("rollout") or {}).get(metric)
+def selection_metrics(entry: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What an epoch's *entry* is selected on (``sft.select_metric``, ``validation.improved``): the
+    metrics of its validation chains (``rollout``) and its ``val_mean_loss``; None without an entry."""
+    if entry is None:
+        return None
+    return {**(entry.get("rollout") or {}), "val_mean_loss": entry.get("val_mean_loss")}
 
 
-def best_value(metrics: Dict[str, Any], metric: str) -> Optional[float]:
-    """The selection *metric*'s value of the run's best epoch so far (None: no epoch, or no value)."""
-    entry = next((e for e in metrics["epochs"] if e["epoch"] == metrics["best_epoch"]), None)
-    return selection_value(entry, metric) if entry is not None else None
+def best_entry(metrics: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The entry of the run's best epoch so far (None: no epoch yet)."""
+    return next((e for e in metrics["epochs"] if e["epoch"] == metrics["best_epoch"]), None)
 
 
 def val_episodes(cfg: TrainingConfig, paths: RunPaths, spec: RunSpec, tag: str) -> List[Episode]:
@@ -628,9 +628,11 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
             "peak_memory_gb": torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else None,
         })
         metrics["wall_time_s"] += time.time() - start
-        # The best epoch: the better value of the metric; without it, the latest while no epoch has one.
-        value, best = selection_value(metrics["epochs"][-1], metric), best_value(metrics, metric)
-        improved = validation.better(value, best, metric) or (value is None and best is None)
+        # The best epoch: the better value of the metric (the lower Brier score of s_T on a tie); without
+        # it, the latest while no epoch has one.
+        now = selection_metrics(metrics["epochs"][-1])
+        value = now.get(metric)
+        improved = validation.improved(now, selection_metrics(best_entry(metrics)), metric)
         if improved:
             metrics["best_epoch"] = epoch + 1
         print(f"{tag} epoch {epoch + 1}/{sc.num_epochs} done in {tqdm.format_interval(time.time() - start)} "

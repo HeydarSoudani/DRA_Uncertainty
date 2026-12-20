@@ -11,7 +11,8 @@ plots and analysis after the run (the run's summary files stay at its top).
 * stage rl (the RL run's folder, ``train_log/``): ``chains.jsonl``, one row
   per training chain; ``validation_rows.jsonl``, one row per val chain and
   validation; ``validation_samples.jsonl``, the replies of a few fixed val
-  chains at every validation (``rl.chain_log``).
+  chains at every validation (``rl.chain_log``; the validation's rows:
+  ``shared.validation``, as stage sft's).
 
 Every row carries its step, epoch or iteration: a resumed run drops the
 rows after its checkpoint (``drop_rows_after``) and writes them again.

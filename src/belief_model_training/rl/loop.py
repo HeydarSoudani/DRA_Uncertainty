@@ -39,14 +39,17 @@ iteration, synchronous and on-policy:
              arXiv 2508.11800, as RLCR and Turtel et al. train) -> the
              merged weights into each rank's engine (CUDA IPC)
 
-Validation, before training and every ``val_every`` iterations: one greedy
-chain per val episode (at most ``val_max_episodes``, dealt to the ranks);
-s_T against y (AUROC per dataset and their mean, the pooled AUROC, Brier)
-and the mean reward of the written word.  Each validation keeps its LoRA
-(``adapters/step_{n}/``); the one with the best mean per-dataset AUROC (the
-datasets' base rates differ, so the pooled AUROC also pays for telling the
-datasets apart; Brier on a tie; the start model's, a zero LoRA at step 0,
-when none beats it) is merged into ``final/`` at the end,
+Validation, before training and every ``val_every`` iterations: stage
+sft's validation chains (``shared.validation``: the same seeded pick of the
+val episodes, at most ``val_max_episodes``, dealt to the ranks; one greedy
+chain per episode from the student's own init call, as at inference,
+whatever ``rl.beliefs``; the same rows and metrics, a chain without s_T
+scored 0.5) on each rank's engine.  Each validation keeps its LoRA
+(``adapters/step_{n}/``); the one best on ``rl.select_metric`` (default
+``auroc``, the mean per-dataset AUROC of s_T: the datasets' base rates
+differ, so the pooled AUROC also pays for telling the datasets apart; the
+lower Brier score on a tie, then the earlier one; the start model's, a
+zero LoRA at step 0, when none beats it) is merged into ``final/`` at the end,
 the served ``{student}_rl`` / ``{student}_rl_own_init`` (from an SFT run:
 ``{student}_sft_{name}_rl`` / ``..._rl_own_init``).  With no val
 episodes (or ``val_max_episodes`` 0) the last iteration's LoRA is merged.
@@ -67,8 +70,8 @@ share of correct answers, its entropy, its share on the two end words, the
 probability left outside the scale), the label loss, samples, PPO KL, clip
 fraction, entropy, the gradient's norm and those of its policy and label
 parts, reply tokens, truncated share, stopped chains, chain errors, seconds
-per phase); per validation
-AUROC and Brier against the best so far; per checkpoint its time.
+per phase); per validation its metrics (``validation.metrics_text``)
+against the best so far; per checkpoint its time.
 
 Outputs (``{student}/rl/`` or ``{student}/rl_own_init/`` from the base
 student; ``{student}/sft/runs/{name}/rl/`` or ``.../rl_own_init/`` from SFT
@@ -77,8 +80,8 @@ run *name*): ``config.json``
 line per iteration, with the totals so far: chains, generated tokens, the
 seconds of every job's iterations, validations and checkpoints),
 ``validation.jsonl`` (one line per validation), ``train_log/`` (per chain:
-``chains.jsonl``, ``validation_rows.jsonl``, ``validation_samples.jsonl``;
-``rl.chain_log``), ``adapters/step_{n}/`` (at every validation),
+``chains.jsonl``, ``rl.chain_log``; ``validation_rows.jsonl``,
+``validation_samples.jsonl``, ``shared.validation``), ``adapters/step_{n}/`` (at every validation),
 ``checkpoint/``, ``status.json``, ``final/``; ``logs/rank{r}.log`` of the
 ranks after the first.
 """
@@ -105,16 +108,17 @@ from utils.models import SFT_DIR, student_weights
 from utils.progress import StepBar, elapsed_eta
 
 from ..samples_prepare.run import load_selected_episodes, read_samples_stats
-from ..shared.calibration import calibration_metrics
+from ..shared import validation
 from ..shared.chain import SCORE, ChainResult
+from ..shared.chain_view import first_score_call
 from ..shared.config import TRAIN, VAL, RunPaths, TrainingConfig
 from ..shared.labels import label_rows
-from ..shared.reward import TRUNCATED, chain_gate, expected_reward, label_scale, mean, score_reward
+from ..shared.reward import TRUNCATED, chain_gate, expected_reward, label_scale
 from ..shared.train_log import (
     RL_CHAINS, RL_FILES, RL_VAL_ROWS, RL_VAL_SAMPLES, TRAIN_LOG, append_rows, drop_rows_after, log_path,
 )
 from . import dist
-from .chain_log import VAL_SAMPLE_EPISODES, chain_rows, chain_stats, first_score_call, val_row, val_sample
+from .chain_log import chain_rows, chain_stats
 from .rollout import PROMPT_TOO_LONG, run_chains
 from .trainer import Sample, Unit
 
@@ -285,57 +289,8 @@ def rollout_stats(parts: List[Dict[str, float]]) -> Dict[str, Any]:
     }
 
 
-# ── Validation ──────────────────────────────────────────────────────────────
-
-def validate_rows(val: List[Episode], engine, store: DocumentStore, cfg: TrainingConfig,
-                  desc: Optional[str] = None, samples: Optional[set] = None) -> List[Dict[str, Any]]:
-    """One greedy chain per episode of *val*: its row (``chain_log.val_row``:
-    dataset, y, s_T, the reward of the word it wrote, its gate, its text);
-    the chains of the episodes whose key is in *samples* also in full
-    (``sample``, ``chain_log.val_sample``); *desc*: a progress bar over the chains."""
-    rows = []
-    for ch in _chains([(ep, cfg.rl.beliefs) for ep in val], engine, store, 0.0, desc, cfg, training=False):
-        gate = chain_gate(ch)
-        first = first_score_call(ch)
-        r = score_reward(first.reply, ch.episode.y, first.finish_reason) if first else 0.0
-        row = val_row(ch, gate, r)
-        if samples and ch.episode.key in samples:
-            row["sample"] = val_sample(ch)
-        rows.append(row)
-    return rows
-
-
-def validation_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """s_T against y (``calibration_metrics``): ``auroc``, the mean of the
-    per-dataset AUROCs (the datasets with both outcomes;
-    ``auroc_by_dataset``), ``auroc_pooled`` over every row, ``brier`` and
-    ``brier_by_dataset``, ``mean_s_T`` (and per outcome); the reward of the
-    written words and the gate rate."""
-    out: Dict[str, Any] = {"n": len(rows), "with_s_T": sum(r["s_T"] is not None for r in rows),
-                           "reward": mean(r["reward"] for r in rows), "gate_rate": mean(r["gate"] for r in rows)}
-    cal = calibration_metrics(rows, "s_T")
-    cal.pop("n_scored")
-    for name in ("mean", "mean_y1", "mean_y0"):
-        if name in cal:
-            cal[name.replace("mean", "mean_s_T", 1)] = cal.pop(name)
-    out.update(cal)
-    return out
-
-
 def _num(value: Any, fmt: str) -> str:
     return "-" if value is None else format(value, fmt)
-
-
-def _validation_text(v: Dict[str, Any], short: bool = False) -> str:
-    """A validation row in a few words (the mean per-dataset AUROC and the
-    Brier of s_T against y; with not *short* also each dataset's and the
-    pooled AUROC, the reward, gate and counts)."""
-    text = f"AUROC {_num(v.get('auroc'), '.3f')}, Brier {_num(v.get('brier'), '.4f')}"
-    if short:
-        return text
-    by_dataset = ", ".join(f"{d} {_num(a, '.3f')}" for d, a in (v.get("auroc_by_dataset") or {}).items())
-    return (f"{text} (AUROC per dataset: {by_dataset or '-'}; pooled {_num(v.get('auroc_pooled'), '.3f')}), reward {_num(v.get('reward'), '.4f')}, gate {_num(v.get('gate_rate'), '.3f')}, "
-            f"mean s_T {_num(v.get('mean_s_T'), '.3f')} (n {v.get('n')}, with s_T {v.get('with_s_T')})")
 
 
 def _iteration_text(row: Dict[str, Any]) -> str:
@@ -360,14 +315,6 @@ def _iteration_text(row: Dict[str, Any]) -> str:
             f"{100 * row['truncated_rate']:.1f}%, stopped {row['chains_stopped']}/{row['chains']}, "
             f"errors {row['chain_errors']} | rollout {row['rollout_seconds']}s "
             f"score {row['score_seconds']}s update {row['update_seconds']}s sync {row['sync_seconds']}s")
-
-
-def _better(v: Dict[str, Any], best: Optional[Dict[str, Any]]) -> bool:
-    def key(m):
-        a = m.get("auroc")
-        b = m.get("brier")
-        return (a if a is not None else -1.0, -(b if b is not None else 1.0))
-    return best is None or key(v) > key(best)
 
 
 # ── Episodes ────────────────────────────────────────────────────────────────
@@ -507,15 +454,14 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
         run_dir.mkdir(parents=True, exist_ok=True)
 
     episodes = load_selected_episodes(cfg, paths, TRAIN, tag=f"{TAG} rl")
-    val = load_selected_episodes(cfg, paths, VAL, tag=f"{TAG} val")
+    # The validation episodes: the seeded pick of stage sft's validation chains (``validation.pick_episodes``).
+    val = validation.pick_episodes(load_selected_episodes(cfg, paths, VAL, tag=f"{TAG} val"), sh.seed,
+                                   rc.val_max_episodes)
     if not episodes:
         raise SystemExit(f"{TAG} no rl episode: run create_training_data.py --stage generate on the train split, "
                          "then --stage samples_prepare")
-    random.Random(sh.seed).shuffle(val)
-    if rc.val_max_episodes is not None:
-        val = val[:rc.val_max_episodes]
     my_val = my_share(val, ranks)
-    val_samples = {ep.key for ep in val[:VAL_SAMPLE_EPISODES]}  # the same episodes at every validation
+    val_samples = {ep.key for ep in val[:validation.SAMPLE_EPISODES]}  # the same episodes at every validation
 
     store = DocumentStore()
     processor = load_processor(init)
@@ -553,21 +499,24 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
             return best
         t0 = time.time()
         desc = f"{TAG} validation {iteration} (rank {ranks.rank}: {len(my_val)} of {len(val)} episodes)"
-        rows = [r for part in dist.gather(ranks, validate_rows(my_val, engine, store, cfg, desc, val_samples))
+        rows = [r for part in dist.gather(ranks, validation.validate_chains(my_val, engine, store, cfg, desc,
+                                                                            val_samples))
                 for r in part]
         improved = False
         if ranks.main:
             samples = [{"iteration": iteration, **r.pop("sample")} for r in rows if "sample" in r]
             append_rows(log_path(run_dir, RL_VAL_ROWS), [{"iteration": iteration, **r} for r in rows])
             append_rows(log_path(run_dir, RL_VAL_SAMPLES), samples)
-            v = {"iteration": iteration, **validation_metrics(rows), "seconds": round(time.time() - t0, 1),
+            v = {"iteration": iteration, **validation.validation_metrics(rows), "seconds": round(time.time() - t0, 1),
                  "chains_total": totals["chains"], "elapsed_seconds": round(totals["seconds"] + time.time() - t0, 1)}
             _log(run_dir / VAL_FILE, v)
             trainer.save(_adapter_dir(run_dir, iteration))  # the replicas are identical
-            improved = _better(v, best)
-            say(f"{TAG} validation {iteration}: {_validation_text(v)} in {tqdm.format_interval(v['seconds'])}; "
-                + ("new best" if improved else f"best still iteration {best['iteration']} "
-                   f"({_validation_text(best, short=True)})") + f"; adapter {_adapter_dir(run_dir, iteration)}")
+            improved = validation.improved(v, best, rc.select_metric)
+            say(f"{TAG} validation {iteration}: {validation.metrics_text(v)} in "
+                f"{tqdm.format_interval(v['seconds'])}; "
+                + (f"new best {rc.select_metric}" if improved else f"best still iteration {best['iteration']} "
+                   f"({validation.metrics_text(best, short=True)})")
+                + f"; adapter {_adapter_dir(run_dir, iteration)}")
             if improved:
                 best = v
         return dist.broadcast(ranks, best)
