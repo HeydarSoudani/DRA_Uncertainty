@@ -10,14 +10,23 @@ After every epoch: the validation loss per task (token mean over the task's
 val samples; their mean ``val_mean_loss``, each task weighing the same) and
 per dataset and task, the score check on the val score samples
 (``score_check``: the student's words against y; also before training,
-epoch 0; logged, not used to pick an epoch), the adapter of the best epoch so far (``best_adapter/``), and a checkpoint
-(adapter, optimizer, scheduler, random states; only the latest kept) that
-a later job resumes from.  Without ``sft.early_stopping_patience`` (null)
-every one of ``sft.num_epochs`` epochs trains; with it set, the run stops
-after that many epochs in a row without a lower ``val_mean_loss`` (the
-learning-rate schedule still spans ``sft.num_epochs``; without validation
-samples it never stops early).  At the end two models are kept: the best
-epoch's adapter (without validation samples: the last epoch's) is merged
+epoch 0; logged only), the validation chains (``shared.validation``: the
+student's own chains on the val RL episodes, at most
+``sft.val_max_episodes``, their scores against y, the uptake of their
+updates; also before training, epoch 0, the base student's), the adapter
+of the best epoch so far (``best_adapter/``), and a checkpoint (adapter,
+optimizer, scheduler, random states; only the latest kept) that a later
+job resumes from.  The best epoch is the best on ``sft.select_metric``
+(``shared.config.SELECT_METRICS``: a metric of the validation chains, by
+default ``auroc``, the mean per-dataset AUROC of s_T; or
+``val_mean_loss``); a tie keeps the earlier epoch, and an epoch without
+the metric is the best only while no epoch has it.  Without
+``sft.early_stopping_patience`` (null) every one of ``sft.num_epochs``
+epochs trains; with it set, the run stops after that many epochs in a row
+without a better ``sft.select_metric`` (the learning-rate schedule still
+spans ``sft.num_epochs``; without the metric it never stops early).  At
+the end two models are kept: the best epoch's adapter (without the
+metric: the last epoch's) is merged
 into ``final/`` and kept as ``adapter/``, and the adapter of the last epoch
 trained is merged into ``last/final/`` and kept as ``last/adapter/`` (when
 the last epoch is the best one, ``last/`` holds links to the best epoch's
@@ -27,19 +36,24 @@ removed.  A loss that is not finite stops the run (marked failed).
 Files of a run (``{student}/sft/runs/{name}/``): ``config.json`` (the
 fingerprint, the settings, the stats of stage samples_prepare), ``metrics.json`` (status,
 per epoch the train loss (and per task), the validation loss per task and
-per dataset, the score check and its seconds; the score check before
-training, best and last epoch, sample and reply-token counts per task, tokens per
+per dataset, the score check, the validation chains' metrics
+(``rollout``) and their seconds; the score check and the chains' metrics
+before training (``score_check_start``, ``rollout_start``), the selection
+metric, best and last epoch, sample and reply-token counts per task, tokens per
 second, peak memory, wall time), ``train_log/`` (``steps.jsonl``: one row
 per logged step, written as it trains; ``val_scores.jsonl``: one row per
-val score sample and check; ``shared.train_log``), ``adapter/``,
+val score sample and check; ``val_chains.jsonl``: one row per validation
+chain and epoch; ``val_chain_samples.jsonl``: a few fixed chains in full
+per epoch; ``shared.train_log``), ``adapter/``,
 ``final/``, ``last/``.  A resumed run drops the rows of ``train_log/`` after its
 checkpoint.
 
 Its lines: one every ``sft.logging_steps`` steps (epoch, step and share of
 the run, elapsed time and ETA of this job, the step's loss and its moving
 average, learning rate, gradient norm, tokens per second, peak memory), a
-progress line per quarter of each validation, one per epoch, checkpoint
-and merge, each with its time.
+progress line per quarter of each validation and of each validation's
+chains, one per validation's metrics, one per epoch, checkpoint and merge,
+each with its time.
 """
 
 import copy
@@ -49,22 +63,26 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
 from tqdm import tqdm
 
+from data_component.training_runs.runs import DocumentStore, Episode
 from utils.models import TRAINED_FINAL_DIR, sft_last_served_name, student_weights
 from utils.progress import StepBar, elapsed_eta
 
+from ..samples_prepare.run import load_selected_episodes
 from ..samples_prepare.sample_files import read_sft_samples
+from ..shared import validation
 from ..shared.chain import SCORE
-from ..shared.config import SFT_TASKS, TRAIN, VAL, RunPaths, TrainingConfig
+from ..shared.config import SELECT_METRICS, SFT_TASKS, TRAIN, VAL, RunPaths, TrainingConfig
 from ..shared.student import (
     load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer, tokenize_sample,
 )
 from ..shared.train_log import (
-    SFT_STEPS, SFT_VAL_SCORES, TRAIN_LOG, append_rows, drop_rows_after, log_path,
+    SFT_EPOCH_FILES, SFT_STEPS, SFT_VAL_CHAIN_SAMPLES, SFT_VAL_CHAINS, SFT_VAL_SCORES, TRAIN_LOG, append_rows,
+    drop_rows_after, log_path,
 )
 from . import batching, score_check
 from .runs import (
@@ -320,6 +338,52 @@ def accumulate_gradients(model, samples: List[Dict[str, Any]], lengths: List[int
     return step_loss, tokens, per_sample
 
 
+def _default_engine(weights: str, cfg: TrainingConfig):
+    """The vLLM engine of a validation's chains: the start weights (the trained ones are sent after it
+    starts), ``sft.val_vllm_gpu_memory_utilization`` of the GPU, stage rl's engine settings."""
+    from ..rl.rollout import AsyncRolloutEngine
+
+    return AsyncRolloutEngine(weights, gpu_memory_utilization=cfg.sft.val_vllm_gpu_memory_utilization,
+                              max_model_len=cfg.shared.max_seq_len, max_num_seqs=cfg.rl.vllm_max_num_seqs,
+                              enable_prefix_caching=cfg.rl.vllm_enable_prefix_caching, seed=cfg.shared.seed)
+
+
+def _count_by_dataset(episodes: List[Episode]) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for ep in episodes:
+        out[ep.dataset] = out.get(ep.dataset, 0) + 1
+    return dict(sorted(out.items()))
+
+
+def selection_value(entry: Dict[str, Any], metric: str) -> Optional[float]:
+    """The value of the selection *metric* (``sft.select_metric``) in an epoch's *entry*:
+    ``val_mean_loss`` or a metric of its validation chains (``rollout``); None without one."""
+    if metric == "val_mean_loss":
+        return entry.get("val_mean_loss")
+    return (entry.get("rollout") or {}).get(metric)
+
+
+def best_value(metrics: Dict[str, Any], metric: str) -> Optional[float]:
+    """The selection *metric*'s value of the run's best epoch so far (None: no epoch, or no value)."""
+    entry = next((e for e in metrics["epochs"] if e["epoch"] == metrics["best_epoch"]), None)
+    return selection_value(entry, metric) if entry is not None else None
+
+
+def val_episodes(cfg: TrainingConfig, paths: RunPaths, spec: RunSpec, tag: str) -> List[Episode]:
+    """The episodes of the validation chains (``sft.val_max_episodes``; none at 0): the val RL episodes
+    of stage samples_prepare, with ``sft.query_fraction`` below 1 the same share of each dataset's
+    queries (``select_queries``), in a seeded order, the first ``sft.val_max_episodes`` (null = all)."""
+    sc, sh = cfg.sft, cfg.shared
+    if sc.val_max_episodes == 0:
+        return []
+    episodes = load_selected_episodes(cfg, paths, VAL, tag=f"{tag} validation chains")
+    queries = None
+    if spec.query_fraction < 1:
+        queries = select_queries([{"dataset": ep.dataset, "qid": ep.qid} for ep in episodes],
+                                 spec.query_fraction, sh.seed)
+    return validation.pick_episodes(episodes, sh.seed, sc.val_max_episodes, queries)
+
+
 def _epochs_without_gain(metrics: Dict[str, Any]) -> int:
     """Epochs trained since the best one (0 without validation: every epoch counts as the best)."""
     if not metrics["epochs"] or metrics["best_epoch"] is None:
@@ -332,8 +396,11 @@ def _peak_memory_gb(device: torch.device) -> Optional[float]:
 
 
 def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, sets: SampleSets,
-              fp: Dict[str, Any], samples_stats: Dict[str, Any]) -> None:
-    """Trains run *spec* to its ``final/`` (resumed from its latest checkpoint when there is one)."""
+              fp: Dict[str, Any], samples_stats: Dict[str, Any],
+              engine_factory: Optional[Callable[[str, TrainingConfig], Any]] = None) -> None:
+    """Trains run *spec* to its ``final/`` (resumed from its latest checkpoint when there is one);
+    *engine_factory* (the start weights, the config): the engine of the validation chains (None:
+    vLLM's, ``_default_engine``)."""
     from peft import LoraConfig, TaskType, get_peft_model
     from transformers import get_linear_schedule_with_warmup
 
@@ -348,6 +415,13 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         raise SystemExit(f"{tag} no train sample in {paths.sft_samples(TRAIN)}: run the stages generate "
                          "(create_training_data.py) and teacher on the train and val splits, then samples_prepare")
     val = {task: samples for task, samples in sets.val.items() if samples}
+    metric = sc.select_metric
+    chain_episodes = val_episodes(cfg, paths, spec, tag)
+    if metric != "val_mean_loss" and not chain_episodes:
+        raise SystemExit(f"{tag} sft.select_metric {metric} is a metric of the validation chains, but there is no "
+                         f"val RL episode ({paths.rl_episodes(VAL)}): run samples_prepare on the val split, or set "
+                         "sft.select_metric val_mean_loss")
+    sample_keys = {ep.key for ep in chain_episodes[:validation.SAMPLE_EPISODES]}
     lengths = [len(s["input_ids"]) for s in train]
     replies = [batching.reply_tokens(s) for s in train]
     steps_per_epoch = math.ceil(len(train) / sc.global_batch_size)
@@ -359,6 +433,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     torch.manual_seed(spec.seed)
     random.seed(spec.seed)
     weights = student_weights(sh.belief_student)
+    store = DocumentStore()
     model = load_student(weights)
     checkpointed = set_gradient_checkpointing(model, sc.gradient_checkpointing)
     model = get_peft_model(model, LoraConfig(
@@ -392,14 +467,15 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         if old_log and not log_path(run_dir, SFT_STEPS).exists():
             append_rows(log_path(run_dir, SFT_STEPS), old_log)
         drop_rows_after(log_path(run_dir, SFT_STEPS), "step", done * steps_per_epoch)
-        drop_rows_after(log_path(run_dir, SFT_VAL_SCORES), "epoch", done)
+        for name in SFT_EPOCH_FILES:
+            drop_rows_after(log_path(run_dir, name), "epoch", done)
         print(f"{tag} resumed after epoch {done} ({checkpoint})", flush=True)
     else:
         shutil.rmtree(run_dir / BEST_ADAPTER, ignore_errors=True)
         shutil.rmtree(run_dir / TRAIN_LOG, ignore_errors=True)
         metrics = {"run": spec.name, "learning_rate": spec.learning_rate, "seed": spec.seed,
                    "num_epochs": spec.num_epochs, "query_fraction": spec.query_fraction,
-                   "early_stopping_patience": spec.patience, "status": RUNNING,
+                   "early_stopping_patience": spec.patience, "select_metric": metric, "status": RUNNING,
                    "samples": sets.counts(), "steps_per_epoch": steps_per_epoch, "total_steps": total_steps,
                    "warmup_steps": warmup_steps, "epochs": [], "best_epoch": None,
                    "wall_time_s": 0.0}
@@ -417,10 +493,16 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         f"{len(model.get_base_model().get_decoder().layers)} layers",
         f"  steps          {total_steps} ({steps_per_epoch} per epoch, {sc.num_epochs} epochs), warmup {warmup_steps}",
         f"  optimizer      AdamW lr {spec.learning_rate:g}, linear decay, seed {spec.seed}",
-        "  checkpoint     the lowest val_mean_loss (the mean of the tasks' validation losses)" if val
+        f"  validation     {len(chain_episodes)} chains (the student's own, greedy) on the val RL episodes "
+        f"({', '.join(f'{d} {n}' for d, n in _count_by_dataset(chain_episodes).items()) or 'none'}), "
+        f"vLLM share {sc.val_vllm_gpu_memory_utilization:g} of the GPU",
+        f"  checkpoint     the {'lowest' if not SELECT_METRICS[metric] else 'highest'} {metric} "
+        + ("(the mean of the tasks' validation losses)" if metric == "val_mean_loss" else "of the validation chains")
+        if (val if metric == "val_mean_loss" else chain_episodes)
         else "  checkpoint     the last epoch (no validation sample)",
         "  early stop     off" if spec.patience is None
-        else f"  early stop     after {spec.patience} epoch(s) without a lower val_mean_loss" if val
+        else f"  early stop     after {spec.patience} epoch(s) without a better {metric}"
+        if (val if metric == "val_mean_loss" else chain_episodes)
         else f"  early stop     off (patience {spec.patience}, but no validation sample)",
     ]), flush=True)
 
@@ -459,16 +541,37 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         metrics["score_check_start"] = run_score_check(0)
         write_json(run_dir / METRICS_FILE, metrics)
 
+    def start_engine():
+        return (engine_factory or _default_engine)(weights, cfg)
+
+    def run_chains_check(epoch: int) -> Optional[Dict[str, Any]]:
+        """The validation chains of *epoch* (0: before training): their rows logged, their metrics returned."""
+        if not chain_episodes:
+            return None
+        t0 = time.time()
+        rows = validation.run_validation(model, chain_episodes, store, cfg, start_engine,
+                                         desc=f"{tag} validation chains epoch {epoch}", sample_keys=sample_keys)
+        samples = [{"epoch": epoch, **r.pop("sample")} for r in rows if "sample" in r]
+        append_rows(log_path(run_dir, SFT_VAL_CHAINS), [{"epoch": epoch, **r} for r in rows])
+        append_rows(log_path(run_dir, SFT_VAL_CHAIN_SAMPLES), samples)
+        summary = {**validation.validation_metrics(rows), "seconds": round(time.time() - t0, 1)}
+        print(f"{tag} validation chains epoch {epoch}: {validation.metrics_text(summary)} in "
+              f"{tqdm.format_interval(summary['seconds'])}", flush=True)
+        return summary
+
+    if not metrics["epochs"] and "rollout_start" not in metrics:
+        metrics["rollout_start"] = run_chains_check(0)
+        write_json(run_dir / METRICS_FILE, metrics)
+
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
-    best = min((e["val_mean_loss"] for e in metrics["epochs"] if e["val_mean_loss"] is not None), default=math.inf)
     progress = _Progress(total_steps, len(metrics["epochs"]) * steps_per_epoch)
     for epoch in range(len(metrics["epochs"]), sc.num_epochs):
         # Checked before each epoch, so a job that stops after the deciding checkpoint stops here too.
         stale = _epochs_without_gain(metrics)
         if spec.patience is not None and stale >= spec.patience:
             metrics["stopped_early_after_epoch"] = epoch
-            print(f"{tag} early stop after epoch {epoch}: {stale} epoch(s) without a lower validation loss "
+            print(f"{tag} early stop after epoch {epoch}: {stale} epoch(s) without a better {metric} "
                   f"(patience {spec.patience}); best epoch {metrics['best_epoch']}", flush=True)
             break
         start, tokens, epoch_loss, epoch_replies = time.time(), 0, 0.0, 0
@@ -515,23 +618,26 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
         if val_mean is not None and not math.isfinite(val_mean):
             raise RuntimeError(f"non-finite validation loss {val_loss} after epoch {epoch + 1}")
         score = run_score_check(epoch + 1)
+        rollout = run_chains_check(epoch + 1)
         metrics["epochs"].append({
             "epoch": epoch + 1, "train_loss": epoch_loss / max(1, epoch_replies),
             "train_loss_by_task": _token_means(task_loss, task_replies), "val_loss": val_loss,
             "val_mean_loss": val_mean, "val_loss_by_dataset": val_by_dataset, "score_check": score,
+            "rollout": rollout,
             "train_time_s": train_time, "tokens_per_s": tokens / train_time,
             "peak_memory_gb": torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else None,
         })
         metrics["wall_time_s"] += time.time() - start
-        improved = val_mean is None or val_mean < best
+        # The best epoch: the better value of the metric; without it, the latest while no epoch has one.
+        value, best = selection_value(metrics["epochs"][-1], metric), best_value(metrics, metric)
+        improved = validation.better(value, best, metric) or (value is None and best is None)
         if improved:
-            best = val_mean if val_mean is not None else best
             metrics["best_epoch"] = epoch + 1
         print(f"{tag} epoch {epoch + 1}/{sc.num_epochs} done in {tqdm.format_interval(time.time() - start)} "
               f"[{progress.timing()}]: train loss {metrics['epochs'][-1]['train_loss']:.4f}"
               + (f", val {', '.join(f'{t} {v:.4f}' for t, v in val_loss.items())}, mean {val_mean:.4f}"
-                 if val_loss else "") + f", best epoch {metrics['best_epoch']}"
-              + (" (new best)" if improved and val_loss else ""), flush=True)
+                 if val_loss else "") + f"; {metric} {_num(value, '.4f')}, best epoch {metrics['best_epoch']}"
+              + (" (new best)" if improved and value is not None else ""), flush=True)
         # The checkpoint first: a job stopped before the copy of the best adapter resumes from it.
         t0 = time.time()
         _save_checkpoint(run_dir, epoch + 1, model, optimizer, scheduler, metrics)

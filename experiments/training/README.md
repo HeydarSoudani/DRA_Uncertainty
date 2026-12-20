@@ -232,7 +232,7 @@ here, in the data creation, so every training pipeline holds out the same querie
 | Split | Queries | Used by (belief model training) |
 |---|---|---|
 | `train` | 90% | SFT samples (the queries stage teacher ran on) and RL episodes (every generated query) |
-| `val` | 10% | sft: validation loss; rl: validation; evaluation of the trained models; trained on by neither |
+| `val` | 10% | sft: validation chains (the epoch merged) and loss; rl: validation; evaluation of the trained models; trained on by neither |
 
 A query keeps the split it has in the queries file, so no query moves
 when the dataset grows, and `--limit` on one split never reaches the queries of another. The new queries of a
@@ -595,24 +595,25 @@ are among those of a larger one and they do not depend on the learning rate or t
 (neutral updates, scores by y) then hold only roughly, and the validation losses compare between runs of the same
 share only (the uq stage on the val split compares any runs). The time is about linear in the share.
 `--patience N` (`sft.early_stopping_patience`, null by default: off) stops the run after N epochs in a row without a
-lower mean validation loss (the learning-rate schedule still spans `--epochs`; the best epoch is merged either way;
-without validation samples it never stops early); its name ends with the patience (`lr0.0001_s0_ep5_p1`), so it is
+better `sft.select_metric` (the learning-rate schedule still spans `--epochs`; the best epoch is merged either way;
+without the metric it never stops early); its name ends with the patience (`lr0.0001_s0_ep5_p1`), so it is
 another run than the one without early stopping (a done run keeps no checkpoint to go on from).
 A finished run is not trained again; a stopped one (time limit) or a failed one (an error, a loss that is not finite:
 marked `failed` with its error) resumes from its last finished epoch on the next call with the same flags. A run held
 by another live job (a lock file in the run folder: the SLURM job, host and process; a lock whose process or job is
 gone is taken over) stops the call. A run made with other settings or other prepared samples (its `config.json`
-fingerprint: the student, the teacher, the sha256 of the sample files, the hyperparameters (the patience only when set), and for a run on a share of the queries the sha256 of the queries picked) stops the stage before any training: remove its folder to train it again. `runs.json` lists every run of the student (settings, status, best
-epoch, validation, hours, error).
+fingerprint: the student, the teacher, the sha256 of the sample files, the hyperparameters (the patience only when set; the selection metric and `val_max_episodes`, not the validation engine's GPU share), for a run on a share of the queries the sha256 of the queries picked, and with validation chains the sha256 of the val RL episodes and `rl.max_reply_tokens`) stops the stage before any training: remove its folder to train it again. Runs made before the validation chains (selected by the loss) therefore stop a call with the new defaults. `runs.json` lists every run of the student (settings, status, best
+epoch, the selection metric and its value at the best and last epoch, the val AUROC and loss, hours, error).
 
 **Progress lines** of a run: every `sft.logging_steps` steps the epoch, step and share of the run, this job's elapsed
 time and ETA, the step's loss and its moving average, learning rate, gradient norm, tokens per second and peak memory;
-a line per quarter of each validation; per epoch the losses (and whether it is the new best), then the checkpoint and,
-at the end, the merge, each with its time.
+a line per quarter of each validation and of each validation's chains; per validation the chains' metrics; per epoch
+the losses and the selection metric (and whether it is the new best), then the checkpoint and, at the end, the merge,
+each with its time.
 
 **Training** (`sft/trainer.py`, `sft/batching.py`): LoRA (r 64, alpha 128, dropout 0.05; attention, Gated DeltaNet and
-MLP projections), `--epochs` epochs (5 by default; all trained, or fewer with `--patience`; the epoch with the lowest
-mean validation loss is merged), 32 samples per optimizer step (`sft.global_batch_size`, as Agent-BRACE),
+MLP projections), `--epochs` epochs (5 by default; all trained, or fewer with `--patience`; the epoch best on
+`sft.select_metric` is merged), 32 samples per optimizer step (`sft.global_batch_size`, as Agent-BRACE),
 AdamW without weight decay, linear decay after a 3% warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults,
 in a plain PyTorch loop). The loss is the cross entropy on the reply and the end-of-turn token (the token that closes
 an assistant turn in the chat template, `<|im_end|>`), summed over the step's samples and divided by their reply
@@ -641,28 +642,46 @@ tokens 6.2k tokens/s, 32 GB (5.5k with the padding mask); half at 16384 (the YAM
 checkpointed layers or more tokens per pass run out of memory; packed ~2.1k tokens/s; validation ~20k tokens/s.
 
 **Validation and outputs.** After every epoch the validation loss per task (token mean over its val samples) and
-their mean (`val_mean_loss`, each task weighing the same); the epoch with the lowest mean (no val sample: the last) is
-merged into `runs/{run}/final/`, its LoRA kept as `adapter/`. The last epoch trained is kept too: merged into
+their mean (`val_mean_loss`, each task weighing the same), and the validation chains (below). The epoch best on
+`sft.select_metric` (default `auroc`: the mean per-dataset AUROC of s_T of the validation chains; `val_mean_loss`: the
+lowest loss; a tie keeps the earlier epoch; without the metric: the last) is merged into `runs/{run}/final/`, its LoRA kept as `adapter/`. The last epoch trained is kept too: merged into
 `runs/{run}/last/final/`, its LoRA as `last/adapter/` (when the last epoch is the best one, `last/` holds links to
 `final/` and `adapter/`, not a second copy). Then the run is marked done. During the run
 `checkpoints/` holds the latest epoch (adapter, optimizer, scheduler, random states) to resume from; it is removed once
 the run is done (a job stopped before that merges again from it).
 
+**Validation chains** (`shared/validation.py`), before training (epoch 0, the base student) and after every epoch:
+on each val RL episode (the frozen agent's val trajectories; at most `sft.val_max_episodes`, a seeded pick, null = all,
+0 = none; with `--fraction` the same share of each dataset's val queries) the student runs its own chain as at
+inference: its init call, an update per search step, the final update and the final score, greedy, replies cut at
+`rl.max_reply_tokens`. The chains run on a vLLM engine started for each validation with
+`sft.val_vllm_gpu_memory_utilization` of the GPU (stage rl's engine settings), loaded with the epoch's merged weights
+through CUDA IPC and shut down after it, so training keeps the whole GPU. A chain without s_T (no parsed final score,
+an error) scores 0.5, the rule-based score too, so a broken chain counts against the epoch. Per validation, for s_T
+and the rule-based score (`rule_`): AUROC (mean per dataset, per dataset, pooled with a bootstrap CI), Brier, ECE,
+PRR@0.5, Kendall tau-b, PRR@0.5 with g_last and g_traj as the quality (the evaluation's belief score golds; 0 attached
+gold documents for a chain with no final record); the evidence and false uptake of the updates (mean over queries);
+the gate rate, chains with s_T, errors, mean steps, reply tokens per call kind. `sft.select_metric` may name any of
+them (`shared/config.py` `SELECT_METRICS`).
+
 **Score check** (`sft/score_check.py`), before training (epoch 0) and after every epoch: on each val score sample whose
 teacher reply writes a word, the student's distribution q over the 7 words where that reply writes it, read as stage
-rl reads it (`shared/labels.py`), and its mean probability p = sum_k q_k p_k. Logged only (the best epoch is still
-the lowest `val_mean_loss`): p against y (Brier, AUROC per dataset and their mean, pooled; mean p per outcome), the
+rl reads it (`shared/labels.py`), and its mean probability p = sum_k q_k p_k. Logged only: p against y (Brier, AUROC per dataset and their mean, pooled; mean p per outcome), the
 expected Brier score (stage rl's label loss) and how often the most probable word is the teacher's.
 
 Files: `metrics.json`: status, per epoch the train loss (and per task, `train_loss_by_task`), the validation loss per
 task and per dataset and task (`val_loss_by_dataset`), the score check (`score_check`, with its seconds), tokens per
-second and peak memory; the score check before training (`score_check_start`), the best epoch, the samples, dropped
+second and peak memory, the validation chains' metrics (`rollout`, with its seconds); the score check and the chains'
+metrics before training (`score_check_start`, `rollout_start`), the selection metric, the best epoch, the samples, dropped
 samples and reply tokens per task, the packing check, the wall time. `config.json`: the fingerprint, the settings, the
 `stats.json` of stage samples_prepare. `train_log/steps.jsonl`: one row per logged step (step, epoch, loss and its moving average,
 lr, gradient norm, tokens per second, the run's seconds so far), written as it trains. `train_log/val_scores.jsonl`:
 one row per val score sample and check (epoch, dataset, qid, agent, y, q, the words' probability together, p, the
-expected Brier score, the most probable and the teacher's word). A resumed run drops the rows of `train_log/` after
-its checkpoint.
+expected Brier score, the most probable and the teacher's word). `train_log/val_chains.jsonl`: one row per validation
+chain and epoch (dataset, qid, agent, y, s_T and its word, the rule-based score, whether each was missing, gate,
+error, steps, gold documents, evidence and false uptake, g_last, g_traj, calls and reply tokens per kind, beliefs,
+final statuses, issues). `train_log/val_chain_samples.jsonl`: the first 8 chains of the seeded order in full at every
+epoch. A resumed run drops the rows of `train_log/` after its checkpoint.
 
 **Choosing a run.** Each finished run is served as `{student}_sft_{run}` (its best epoch) and `{student}_sft_{run}_last`
 (its last epoch): compare the runs with dra_inference's uq stage on the

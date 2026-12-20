@@ -28,7 +28,9 @@ their train / val split and the frozen agents' generated runs on them).
               sft.query_fraction, 1): a shorter run on that share of the queries of each
               dataset, train and val alike, named ..._q{percent}; --patience N
               (default sft.early_stopping_patience, null = off): early stopping after N
-              epochs without a lower validation loss, named ..._p{N}; merged into
+              epochs without a better sft.select_metric, named ..._p{N}; the epoch
+              best on sft.select_metric (default auroc of the validation
+              chains) merged into
               {BELIEF_TRAINING_ROOT}/{student}/sft/runs/{run}/final and served as
               {student}_sft_{run}
     rl        outcome training on belief chains of the prepared episodes: a Brier loss on
@@ -193,9 +195,9 @@ def _parse_args() -> tuple[argparse.Namespace, argparse.ArgumentParser]:
     parser.add_argument("--belief-student", type=str, default=None, help="sft, rl: the student belief model, a local base --uq-model of dra_inference (default: shared.belief_student); its trained models are served as {student}_sft_{run} (each finished sft run), {student}_rl, {student}_rl_own_init (rl from the base student), {student}_sft_{run}_rl, {student}_sft_{run}_rl_own_init (rl from an sft run).")
     parser.add_argument("--lr", type=_positive_float, default=None, help="sft: the learning rate of the run (default: sft.learning_rate of the YAML, 1e-4, the usual LoRA rate; Agent-BRACE, full fine-tune: 2e-5).")
     parser.add_argument("--seed", type=int, default=None, help="sft: the seed of the run: LoRA init, dropout, sample order (default: sft.seed of the YAML).")
-    parser.add_argument("--epochs", type=_positive_int, default=None, help="sft: the epochs of the run (fewer with --patience): the epoch with the lowest validation loss is merged; it sets the learning-rate schedule, so it is part of the run's name (default: sft.num_epochs of the YAML).")
+    parser.add_argument("--epochs", type=_positive_int, default=None, help="sft: the epochs of the run (fewer with --patience): the epoch best on sft.select_metric is merged; it sets the learning-rate schedule, so it is part of the run's name (default: sft.num_epochs of the YAML).")
     parser.add_argument("--fraction", type=_fraction, default=None, help="sft: the share of the queries the run uses, in (0, 1]: the same share of each dataset's queries, in the train and the val set alike, a query with all its samples; a shorter run to try settings, named with the share in percent (lr0.0001_s0_ep2_q25); the queries of a smaller share are among those of a larger one and do not depend on --lr or --seed (default: sft.query_fraction of the YAML, 1 = every query).")
-    parser.add_argument("--patience", type=_positive_int, default=None, help="sft: early stopping: stop after N epochs in a row without a lower mean validation loss (the learning-rate schedule still spans --epochs; the best epoch is merged either way); part of the run's name (lr0.0001_s0_ep5_p1) (default: sft.early_stopping_patience of the YAML, null = off, every epoch trains).")
+    parser.add_argument("--patience", type=_positive_int, default=None, help="sft: early stopping: stop after N epochs in a row without a better sft.select_metric (the learning-rate schedule still spans --epochs; the best epoch is merged either way); part of the run's name (lr0.0001_s0_ep5_p1) (default: sft.early_stopping_patience of the YAML, null = off, every epoch trains).")
     # ── RL Training ───────────────────────────────────────────--------------
     parser.add_argument("--init-model", type=str, default=None, help="rl: the model RL starts from: the base --belief-student (the default, or its name, e.g. qwen3.5_4b) or a finished sft run of it (e.g. lr0.0001_s0_ep5, or its served name qwen3.5_4b_sft_lr0.0001_s0_ep5); it names the run (default: rl.init_model).")
     parser.add_argument("--beliefs", type=str, default=None, choices=RL_BELIEFS, help="rl: starting beliefs, gold (run rl) or own, the student's init call (run rl_own_init) (default: rl.beliefs).")

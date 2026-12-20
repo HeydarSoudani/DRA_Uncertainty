@@ -49,6 +49,17 @@ RL_BELIEFS = (GOLD_INIT, OWN_INIT)
 RL_RUNS = {GOLD_INIT: "rl", OWN_INIT: "rl_own_init"}
 #: The tasks of the one student model (the call kinds of ``chain``: init, update, score).
 SFT_TASKS = ("init", "update", "score")
+#: The metrics ``sft.select_metric`` may name, each with True when higher is better: the
+#: teacher-forced ``val_mean_loss``, or one of the validation chains' (``shared.validation``):
+#: the final score s_T (no prefix) or the rule-based score (``rule_``) against y, the evidence
+#: and false uptake of the belief updates, the gate rate.
+SELECT_METRICS = {
+    "val_mean_loss": False,
+    **{f"{prefix}{name}": higher for prefix in ("", "rule_") for name, higher in (
+        ("auroc", True), ("auroc_pooled", True), ("brier", False), ("ece", False), ("prr", True),
+        ("tau_b", True), ("prr_g_last", True), ("prr_g_traj", True))},
+    "evidence_uptake": True, "false_uptake": False, "gate_rate": True,
+}
 assert set(RL_RUNS.values()) == set(TRAINED_RUN_NAMES)
 
 
@@ -117,8 +128,8 @@ class SFTConfig:
     # seed sets the LoRA init, the dropout and the sample order.
     learning_rate: float = 1e-4
     seed: int = 0
-    # Epochs of the run (fewer with early stopping); the epoch with the
-    # lowest validation loss is merged.
+    # Epochs of the run (fewer with early stopping); the epoch best on
+    # select_metric is merged.
     num_epochs: int = 5
     # The share of the queries of the prepared samples a run uses (the flag
     # --fraction; 1: all): the same share of each dataset's queries, in the
@@ -126,10 +137,21 @@ class SFTConfig:
     # A shorter run to try settings; below 1 it is part of the run's name.
     query_fraction: float = 1.0
     # Early stopping (the flag --patience): null = off, every epoch trains;
-    # n >= 1 = stop after n epochs in a row without a lower validation loss
+    # n >= 1 = stop after n epochs in a row without a better select_metric
     # (the learning-rate schedule still spans num_epochs; the best epoch is
     # merged either way).  Set, it is part of the run's name (``_p{n}``).
     early_stopping_patience: Optional[int] = None
+    # Validation chains, before training and after every epoch (``shared.validation``): the
+    # student's own chain (its init call, its updates, the final update and score; greedy, as at
+    # inference) on each val RL episode (the frozen agent's val trajectories), on at most
+    # val_max_episodes of them (a seeded pick; null = all; 0 = none, then select_metric must be
+    # val_mean_loss), on a vLLM engine started for each validation with this share of the GPU.
+    val_max_episodes: Optional[int] = None
+    val_vllm_gpu_memory_utilization: float = 0.6
+    # The metric that picks the epoch merged and drives early stopping (SELECT_METRICS: a metric of
+    # the validation chains, e.g. auroc, the mean per-dataset AUROC of s_T; or val_mean_loss, the
+    # teacher-forced loss); a tie keeps the earlier epoch.
+    select_metric: str = "auroc"
     # Samples per optimizer step (Agent-BRACE: 32), whatever the GPUs: a run
     # trains on one GPU.
     global_batch_size: int = 32
@@ -323,6 +345,16 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
         raise ValueError(f"sft.early_stopping_patience: null (off) or an integer >= 1, got {sc.early_stopping_patience!r}")
     if sc.max_tokens_per_micro_batch is not None and sc.max_tokens_per_micro_batch < 1:
         raise ValueError("sft.max_tokens_per_micro_batch must be >= 1 (or null)")
+    if sc.select_metric not in SELECT_METRICS:
+        raise ValueError(f"sft.select_metric: one of {sorted(SELECT_METRICS)}, got {sc.select_metric!r}")
+    if sc.val_max_episodes is not None and (isinstance(sc.val_max_episodes, bool)
+                                            or not isinstance(sc.val_max_episodes, int) or sc.val_max_episodes < 0):
+        raise ValueError(f"sft.val_max_episodes: null (all) or an integer >= 0, got {sc.val_max_episodes!r}")
+    if sc.val_max_episodes == 0 and sc.select_metric != "val_mean_loss":
+        raise ValueError(f"sft.val_max_episodes 0 runs no validation chain: sft.select_metric must be val_mean_loss, "
+                         f"not {sc.select_metric!r}")
+    if not 0 < sc.val_vllm_gpu_memory_utilization < 1:
+        raise ValueError("sft.val_vllm_gpu_memory_utilization must be in (0, 1)")
     for section in (sc, cfg.rl):
         section.gradient_checkpointing = _share(section.gradient_checkpointing,
                                                 f"{'sft' if section is sc else 'rl'}.gradient_checkpointing")

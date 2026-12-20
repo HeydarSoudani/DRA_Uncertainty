@@ -10,8 +10,9 @@ of ``select_queries``.  A run with early stopping (``sft.early_stopping_patience
 the flag --patience) is another run too, named with the patience
 (``lr0.0001_s0_ep5_p1``): a done run keeps no checkpoint to go on from.  Its ``config.json`` holds the settings
 that make its model (the fingerprint: the student, the teacher's prepared
-samples, the hyperparameters; not how the samples share a forward pass,
-which changes no loss); a run made with another fingerprint is not
+samples, the hyperparameters, how the epoch merged is chosen; not how the
+samples share a forward pass, which changes no loss, nor the GPU share of
+the validation engine); a run made with another fingerprint is not
 resumed or reused: the stage stops and names the folder to remove.
 
 A run is claimed with an exclusive lock file (``.lock``: the SLURM job, the
@@ -48,7 +49,8 @@ RUNS_FILE, SAMPLES_FILE = "runs.json", "samples.json"
 CHECKPOINTS, BEST_ADAPTER, ADAPTER = "checkpoints", "best_adapter", "adapter"
 DONE, RUNNING, FAILED = "done", "running", "failed"
 #: The sft settings that do not change the model (how samples share a forward pass, the logs).
-_NOT_IN_FINGERPRINT = {"packing", "max_tokens_per_micro_batch", "gradient_checkpointing", "logging_steps"}
+_NOT_IN_FINGERPRINT = {"packing", "max_tokens_per_micro_batch", "gradient_checkpointing", "logging_steps",
+                       "val_vllm_gpu_memory_utilization"}
 #: A lock file younger than this with no owner written yet is being written (not stale).
 _FRESH_LOCK_S = 60
 
@@ -123,7 +125,8 @@ def fingerprint(cfg: TrainingConfig, paths: RunPaths, digests: Dict[str, Optiona
     """What makes the run's model (see the module docstring).  ``sft.query_fraction``
     and the queries it picks (``queries_sha256``: they also depend on ``shared.seed``) only below 1,
     ``sft.early_stopping_patience`` only when set (a run without them keeps the fingerprint it had
-    before the settings)."""
+    before the settings).  With validation chains (``sft.val_max_episodes`` not 0) also their
+    episodes (``val_episodes_sha256``) and reply cap (``rl.max_reply_tokens``)."""
     sft = {k: v for k, v in cfg.to_dict()["sft"].items() if k not in _NOT_IN_FINGERPRINT}
     fp = {
         "student": cfg.shared.belief_student,
@@ -138,6 +141,9 @@ def fingerprint(cfg: TrainingConfig, paths: RunPaths, digests: Dict[str, Optiona
         del sft["query_fraction"]
     else:
         fp["queries_sha256"] = queries_digest(paths, sft["query_fraction"], cfg.shared.seed)
+    if sft["val_max_episodes"] != 0:
+        fp["val_episodes_sha256"] = _file_digest(paths.rl_episodes(TRAINING_SPLITS[1]))
+        fp["val_max_reply_tokens"] = cfg.rl.max_reply_tokens
     return fp
 
 
@@ -276,6 +282,11 @@ def run_rows(paths: RunPaths) -> List[Dict[str, Any]]:
             "stopped_early_after_epoch": m.get("stopped_early_after_epoch"),
             "status": m.get("status") or ("claimed" if lock else "not started"),
             "epochs_done": len(m.get("epochs", [])), "best_epoch": m.get("best_epoch"),
+            # Runs before the validation chains were chosen by val_mean_loss.
+            "select_metric": m.get("select_metric", "val_mean_loss"),
+            "best_select_value": _selection(best, m.get("select_metric", "val_mean_loss")),
+            "last_select_value": _selection(last, m.get("select_metric", "val_mean_loss")),
+            "best_val_auroc": (best.get("rollout") or {}).get("auroc"),
             "best_val_mean_loss": best.get("val_mean_loss"), "val_loss": best.get("val_loss"),
             "last_val_mean_loss": last.get("val_mean_loss"), "last_val_loss": last.get("val_loss"),
             "wall_time_s": m.get("wall_time_s"), "served_as": None, "last_served_as": None, "error": m.get("error"),
@@ -284,14 +295,23 @@ def run_rows(paths: RunPaths) -> List[Dict[str, Any]]:
     return rows
 
 
+def _selection(entry: Dict[str, Any], metric: str) -> Optional[float]:
+    if metric == "val_mean_loss":
+        return entry.get("val_mean_loss")
+    return (entry.get("rollout") or {}).get(metric)
+
+
 def format_rows(rows: List[Dict[str, Any]]) -> str:
-    lines = [f"  {'run':<24} {'status':<12} {'epochs':>6} {'best':>4} {'val mean loss':>13} {'of the last':>11}  hours"]
+    def num(x):
+        return f"{x:.4f}" if x is not None else "-"
+
+    lines = [f"  {'run':<24} {'status':<12} {'epochs':>6} {'best':>4} {'selected by':<14} {'best':>7} "
+             f"{'last':>7} {'val mean loss':>13}  hours"]
     for r in rows:
-        loss = f"{r['best_val_mean_loss']:.4f}" if r["best_val_mean_loss"] is not None else "-"
-        last = f"{r['last_val_mean_loss']:.4f}" if r["last_val_mean_loss"] is not None else "-"
         hours = f"{r['wall_time_s'] / 3600:.2f}" if r["wall_time_s"] else "-"
         lines.append(f"  {r['run']:<24} {r['status']:<12} {r['epochs_done']:>6} {r['best_epoch'] or '-':>4} "
-                     f"{loss:>13} {last:>11}  {hours}")
+                     f"{r['select_metric']:<14} {num(r['best_select_value']):>7} {num(r['last_select_value']):>7} "
+                     f"{num(r['best_val_mean_loss']):>13}  {hours}")
     return "\n".join(lines)
 
 

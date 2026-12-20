@@ -17,8 +17,14 @@ flags --lr, --seed, --epochs), named ``lr{lr}_s{seed}_ep{epochs}``
 the queries of each dataset, train and val alike (a shorter run to try
 settings; ``runs.select_queries``), and its name ends with the share
 (``..._q25``).  With ``sft.early_stopping_patience`` set (the flag
---patience) it stops after that many epochs without a lower validation
-loss, and its name ends with the patience (``..._p1``).  A
+--patience) it stops after that many epochs without a better
+``sft.select_metric``, and its name ends with the patience (``..._p1``).
+
+The epoch merged is the best on ``sft.select_metric``: by default
+``auroc``, the mean per-dataset AUROC of s_T of the validation chains (the
+student's own belief chains on the val RL episodes, run after every epoch
+on a vLLM engine started for them; ``shared.validation``); ``val_mean_loss``
+picks by the teacher-forced validation loss.  A
 finished run is not trained again; a stopped or failed one resumes from its
 last epoch; a run another job holds stops the call.
 
@@ -95,7 +101,7 @@ def run_sft(cfg: TrainingConfig) -> None:
         if unvalidated and any(sets.val.values()):
             print(f"{TAG} warning: no val sample of {', '.join(unvalidated)}"
                   + (f" at {100 * spec.query_fraction:g}% of the queries" if spec.query_fraction < 1 else "")
-                  + ": val_mean_loss (the epoch merged, early stopping) is over the other tasks only", flush=True)
+                  + ": val_mean_loss is over the other tasks only", flush=True)
         if spec.query_fraction >= 1:
             # Before any training: the counts sft.task_repeat is set from (those of every query).
             write_json(paths.sft_dir / SAMPLES_FILE, {"max_seq_len": cfg.shared.max_seq_len,

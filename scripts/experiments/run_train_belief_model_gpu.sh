@@ -33,7 +33,7 @@ LR=1e-4                           # sft: learning rate of the run
 SEED=0                            # sft: seed of the run
 EPOCHS=5                          # sft: epochs of the run (fewer with PATIENCE; the best validation epoch is merged); q5/q20 tests (2026-12-17): best epoch 1, epoch 2 overfits
 FRACTION=1.0                      # sft: share of the queries the run uses, in (0, 1]; below 1: a shorter run to try settings, named ..._q{percent}
-PATIENCE=                         # sft: empty = no early stopping (every epoch trains); N = stop after N epochs without a lower validation loss, named ..._p{N}
+PATIENCE=                         # sft: empty = no early stopping (every epoch trains); N = stop after N epochs without a better sft.select_metric, named ..._p{N}
 INIT_MODEL=                       # rl: empty = the base BELIEF_STUDENT; or a finished sft run of it (run or served name, e.g. lr0.0001_s0_ep5; lr0.0001_s0_ep5_p1: early stopping with patience 1, best epoch 1)
 GPUS=1                            # H100s for the stages that use GPUs (sft: always 1)
 

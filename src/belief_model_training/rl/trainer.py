@@ -56,17 +56,15 @@ import torch
 from ..sft import batching
 from ..shared.config import TrainingConfig
 from ..shared.reward import label_scale
-from ..shared.student import load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer
+from ..shared.student import (
+    load_adapter, load_student, merged_weights, save_adapter, set_gradient_checkpointing, text_tokenizer,
+)
 from .dist import Ranks, all_reduce_grads, sum_floats
 from ..shared.labels import LabelRows
 from .ppo import policy_token_losses
 
 #: Reply tokens per chunk of the LM head (log-probs and entropy), in fp32.
 LOGIT_CHUNK = 1024
-#: The LoRA adapter's name in PEFT.
-ADAPTER = "default"
-#: Parameters vLLM does not load (language_model_only) or does not have (no draft model).
-NOT_SENT = ("model.visual.", "mtp.")
 
 
 @dataclass
@@ -153,34 +151,8 @@ class BeliefPPOTrainer:
 
     def merged_weights(self) -> Tuple[Callable[[], List[Tuple[str, Tuple[int, ...], torch.dtype]]],
                                       Callable[[], Iterator[Tuple[str, torch.Tensor]]]]:
-        """``(metadata, iterator)`` of the merged weights vLLM loads (see the
-        module docstring): the checkpoint name, shape and bf16 dtype of each,
-        and a fresh pass over ``(name, tensor)``, one merged tensor at a time."""
-        base = self.model.get_base_model()
-        entries = []
-        for name, param in base.named_parameters():
-            if ".lora_" in name:
-                continue
-            clean = name.replace(".base_layer.", ".")
-            if clean.startswith(NOT_SENT):
-                continue
-            lora = None
-            if ".base_layer." in name and name.endswith(".weight"):
-                lora = base.get_submodule(name[:-len(".base_layer.weight")])
-            entries.append((clean, param, lora))
-
-        def metadata():
-            return [(clean, tuple(p.shape), torch.bfloat16) for clean, p, _ in entries]
-
-        @torch.no_grad()
-        def tensors():
-            for clean, p, lora in entries:
-                if lora is None or ADAPTER not in getattr(lora, "lora_A", {}):
-                    yield clean, p.detach().to(torch.bfloat16)
-                else:
-                    yield clean, (p.float() + lora.get_delta_weight(ADAPTER).float()).to(torch.bfloat16)
-
-        return metadata, tensors
+        """``(metadata, iterator)`` of the merged weights vLLM loads (``shared.student.merged_weights``)."""
+        return merged_weights(self.model)
 
     def merge_and_save(self, adapter_dir, target, processor) -> None:
         """The adapter of *adapter_dir* merged into the start weights, saved

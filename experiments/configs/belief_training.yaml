@@ -94,14 +94,23 @@ sft:
   lora_target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]  # attention, Gated DeltaNet, MLP
   learning_rate: 1.0e-4               # --lr; the usual LoRA rate, about 10x a full fine-tune's (Agent-BRACE, full: 2e-5)
   seed: 0                             # --seed; LoRA init, dropout and sample order
-  num_epochs: 5                       # --epochs; all train (fewer with early stopping), the epoch with the lowest mean validation loss is merged
+  num_epochs: 5                       # --epochs; all train (fewer with early stopping), the epoch best on select_metric is merged
   query_fraction: 1.0                 # --fraction; share of the queries used, in (0, 1]: the same share of each dataset's queries, train and val alike, a query with all its samples (picked with shared.seed; a smaller share's queries are among a larger one's); below 1: a shorter run to try settings (the time is about linear in it)
-  early_stopping_patience: null       # --patience; null = off (every epoch trains); N = stop after N epochs in a row without a lower mean validation loss (the learning-rate schedule still spans num_epochs), run named ..._p{N} (e.g. lr0.0001_s0_ep5_p1)
+  early_stopping_patience: null       # --patience; null = off (every epoch trains); N = stop after N epochs in a row without a better select_metric (the learning-rate schedule still spans num_epochs), run named ..._p{N} (e.g. lr0.0001_s0_ep5_p1)
+  # Validation chains, before training (epoch 0, the base student) and after every epoch: the student's own
+  # chain (its init, updates, final update and score; greedy, as at inference; replies cut at rl.max_reply_tokens)
+  # on each val RL episode (the frozen agent's val trajectories), on a vLLM engine started for each validation
+  # (stage rl's engine settings) and shut down after it.  Per epoch: s_T and the rule-based score against y
+  # (AUROC mean per dataset and pooled, Brier, ECE, PRR, tau_b, PRR with g_last / g_traj), evidence and false
+  # uptake, gate rate (metrics.json "rollout"; per chain train_log/val_chains.jsonl).  A chain without s_T scores 0.5.
+  val_max_episodes: null              # a seeded pick of the val episodes; null = all; 0 = no chain (select_metric must then be val_mean_loss)
+  val_vllm_gpu_memory_utilization: 0.6  # the validation engine's share of the GPU (the trainer holds its weights and optimizer meanwhile)
+  select_metric: auroc                # picks the epoch merged and drives early stopping (a tie keeps the earlier epoch): auroc (mean per-dataset AUROC of s_T), auroc_pooled, brier, ece, prr, tau_b, prr_g_last, prr_g_traj, the same with rule_ (rule-based score), evidence_uptake, false_uptake, gate_rate; or val_mean_loss (teacher-forced loss)
   global_batch_size: 32               # samples per optimizer step (Agent-BRACE), whatever the GPUs (a run uses one)
   warmup_ratio: 0.03
   logging_steps: 5
-  # One model for the three tasks (init, update, score); validation loss per task (token mean), the epoch
-  # with the lowest mean of them is merged.  {task: n}: each train sample of the task used n times
+  # One model for the three tasks (init, update, score); validation loss per task (token mean), logged
+  # (select_metric val_mean_loss: the epoch with the lowest mean of them is merged).  {task: n}: each train sample of the task used n times
   # per epoch (not listed: 1); set from the reply tokens per task ({student}/sft/samples.json, written before training):
   # the loss is a token mean, so a task weighs by its reply tokens.  Samples of qwen3.8_27b_vllm (2026-12-17), reply
   # tokens at repeat 1: update 93%, init 5%, score 2%; with these repeats about 84%, 9%, 7%.

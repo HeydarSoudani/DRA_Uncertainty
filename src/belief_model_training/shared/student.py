@@ -135,6 +135,46 @@ def load_adapter(model, source: Path) -> None:
     set_peft_model_state_dict(model, load_file(str(Path(source) / "adapter_model.safetensors")))
 
 
+#: The LoRA adapter's name in PEFT.
+ADAPTER_NAME = "default"
+#: Parameters vLLM does not load (language_model_only) or does not have (no draft model).
+NOT_SENT = ("model.visual.", "mtp.")
+
+
+def merged_weights(model):
+    """``(metadata, iterator)`` of the weights vLLM loads from the PEFT
+    *model* (stage rl's trainer, stage sft's validation): the start weights
+    plus the LoRA's (W + BA) in bf16, by checkpoint name; the vision encoder
+    is not sent.  ``metadata()``: the name, shape and dtype of each;
+    ``iterator()``: a fresh pass over ``(name, tensor)``, one merged tensor
+    at a time."""
+    base = model.get_base_model()
+    entries = []
+    for name, param in base.named_parameters():
+        if ".lora_" in name:
+            continue
+        clean = name.replace(".base_layer.", ".")
+        if clean.startswith(NOT_SENT):
+            continue
+        lora = None
+        if ".base_layer." in name and name.endswith(".weight"):
+            lora = base.get_submodule(name[:-len(".base_layer.weight")])
+        entries.append((clean, param, lora))
+
+    def metadata():
+        return [(clean, tuple(p.shape), torch.bfloat16) for clean, p, _ in entries]
+
+    @torch.no_grad()
+    def tensors():
+        for clean, p, lora in entries:
+            if lora is None or ADAPTER_NAME not in getattr(lora, "lora_A", {}):
+                yield clean, p.detach().to(torch.bfloat16)
+            else:
+                yield clean, (p.float() + lora.get_delta_weight(ADAPTER_NAME).float()).to(torch.bfloat16)
+
+    return metadata, tensors
+
+
 def load_processor(path: str):
     """The tokenizer, or the processor of a vision-language checkpoint,
     saved next to the weights (``vllm serve`` needs its files)."""
