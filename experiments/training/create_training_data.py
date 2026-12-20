@@ -162,8 +162,8 @@ if __name__ == "__main__":
 # python experiments/training/create_training_data.py --stage data_relevance --dataset trqa_wiki12_val
 # python experiments/training/create_training_data.py --stage data_relevance --dataset trqa_ecommerce_val
 
-# python experiments/training/create_training_data.py --stage generate --dataset infoseek_hard --subset train,val --quiet --limit 10
-# python experiments/training/create_training_data.py --stage generate --dataset webshaper --subset train,val --quiet --limit 50
-# python experiments/training/create_training_data.py --stage generate --dataset frames --subset train,val --quiet --limit 50
-# python experiments/training/create_training_data.py --stage generate --dataset openresearcher --subset train,val --quiet --limit 50
-# python experiments/training/create_training_data.py --stage generate --dataset trqa_wiki12_val --subset train,val --quiet --limit 50
+# python experiments/training/create_training_data.py --stage generate --dataset infoseek_hard --subset train --quiet --limit 10
+# python experiments/training/create_training_data.py --stage generate --dataset webshaper --subset train --quiet --limit 50
+# python experiments/training/create_training_data.py --stage generate --dataset frames --subset train --quiet --limit 50
+# python experiments/training/create_training_data.py --stage generate --dataset openresearcher --subset train --quiet --limit 50
+# python experiments/training/create_training_data.py --stage generate --dataset trqa_wiki12_val --subset val --quiet --limit 50
