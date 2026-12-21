@@ -61,6 +61,7 @@ Output structure: see OUTPUT STRUCTURE at the end of this file.
 """
 
 import argparse
+import contextlib
 import time
 import warnings
 import logging
@@ -142,6 +143,21 @@ def _resolve_args(args, extras):
     args.agent_model_cli = args.agent_model
     args.agent_model = AGENT_MODEL_ALIAS.get(args.agent_model, args.agent_model)
 
+    # ── The uncertainty-aware agent's frozen belief model (--belief-model) ──
+    # On the belief model method's backend (vllm; the hidden uq_backend
+    # override moves it); unset or none: the agent's run without the block.
+    args.agent_belief = None
+    if args.belief_model not in (None, "none"):
+        if args.agent_model != "belief_dra":
+            raise SystemExit(f"--belief-model is the belief model of the uncertainty-aware agents "
+                             f"(--agent-model belief_dra_*), not of {args.agent_model_cli}; "
+                             "the uq stage's belief model is --uq-model")
+        from uncertainty_quantification import method_class
+        from uncertainty_quantification.shared.uq_llm import method_route
+        route = method_route(method_class("belief_model"), args.belief_model, args.uq_backend)
+        args.agent_belief = {"name": args.belief_model, "model": route.model, "label": route.label,
+                             "backend": route.backend}
+
     # ── Resolve the sampling temperature from the agent ────────────────────-
     # Left on auto (null in the YAML), each agent gets the value it was tuned
     # at; an explicit --llm-temperature / YAML value wins for every agent.
@@ -183,6 +199,10 @@ def main():
     workers = 1
     stage_gpus = []
     visible_before = None
+    # The belief model's server of an uncertainty-aware agent (vllm), beside
+    # the agent's for the generate stage; closed by the stage's end.
+    belief_server = contextlib.ExitStack()
+    belief_stopping = None
 
     def _pipeline_kwargs() -> dict:
         kwargs = assemble_pipeline_kwargs(args, workers, verbose)
@@ -192,6 +212,8 @@ def main():
             "vllm_manager": vllm_manager,
             "stage_gpus": stage_gpus,
             "cuda_visible_devices_before": visible_before,
+            "belief_server": belief_server,
+            "belief_stopping": belief_stopping,
             "judge_model": args.judge_model,
             "query_ids_file": args.query_ids_file,
             "rerank_top_k": args.rerank_top_k,
@@ -229,6 +251,7 @@ def main():
             # the vLLM servers start, shared by the query threads.  Held only
             # by the generate stage's holder, which it empties when it frees
             # them (no reference here keeps them through --stage all).
+            belief_stopping = _serve_agent_belief(args, belief_server)
             gen_plan = plan_generate(args, vllm_manager, len(plan.queries), plan.prompt_date,
                                      load_models=lambda: _load_search_models(args))
             workers, stage_gpus, visible_before = gen_plan.workers, gen_plan.gpu_ids, gen_plan.visible_before
@@ -255,6 +278,36 @@ def main():
         time.sleep(0.5)
         cleanup_event_loop()
         vllm_manager.shutdown()
+        belief_server.close()
+
+
+def _serve_agent_belief(args, stack):
+    """Start the server of the uncertainty-aware agent's belief model
+    (``args.agent_belief``) for the generate stage, inside *stack*; returns
+    its ``stopping`` event (None: no server started here: no belief model,
+    one on OpenRouter, or yours at ``$UQ_VLLM_API_BASE``).
+
+    Beside a local agent server the belief model takes the fewest GPUs that
+    hold it and the agent's server and the retriever the others
+    (``args.gpu_ids`` is set to them); beside an API agent it takes every
+    GPU, the retriever sharing the last."""
+    belief = args.agent_belief
+    if not belief or belief["backend"] != "vllm":
+        return None
+    from pipeline.resources import in_process_models, uq_model_server
+    from utils.models import resolve_agent_backend
+    if args.gpu_ids is not None:
+        raise SystemExit("--gpu-ids with a local belief model (--belief-model on vllm): the GPUs are planned "
+                         "for both servers; leave gpu_ids unset")
+    agent_vllm = resolve_agent_backend(args.agent_model_cli, args.agent_backend)[0] == "vllm"
+    local_gb = 0.0 if agent_vllm else float(sum(gb for _name, gb in in_process_models(args)))
+    gpus = stack.enter_context(uq_model_server(belief["model"], "[Belief]", local_gpu_gb=local_gb,
+                                               agent_server=agent_vllm))
+    if gpus is None:
+        return None
+    if gpus.method_gpus is not None:
+        args.gpu_ids = ",".join(gpus.method_gpus)
+    return gpus.stopping
 
 
 def _load_search_models(args) -> dict:
@@ -299,6 +352,7 @@ def parse_args():
     parser.add_argument("--agent-model", type=str, default="oss_20b", choices=list(AGENT_MODEL_TO_LLM), help="Agent to run; the LLM is selected automatically from the agent. cpm_report = Writing-as-Reasoning (report generation); searchr1/research/stepsearch/react/selfask/searcho1 = Reasoning-augmented retrieval; glm/oss_20b/oss_120b/tongyi = vendor-specific ReAct agents.")
     parser.add_argument("--agent-backend", type=str, default="vllm", choices=list(AGENT_BACKENDS), help="Where the agent runs: vllm (a local vLLM server on the job's GPUs, shared with the retriever; the token logprobs of every call saved in logprobs/) or api (OpenRouter, the same requests and sampling, hosts pinned; the job's GPU serves the retriever only: ask for one). Both for oss_20b, oss_120b and glm; api on an agent without an OpenRouter route stops (other agents run where they run). Part of the run folder's name ({agent}_{backend}_{model}): the uq and eval stages of a run need its value.")
     # ── Uncertainty quantification ─────────────────────────────────────────
+    parser.add_argument("--belief-model", type=str, default=None, choices=["none", *UQ_MODEL_ROUTES], help="The frozen belief model of an uncertainty-aware agent (--agent-model belief_dra_27b, belief_dra_9b or a trained one, {student}_sft_{run}[_rl]): after every search the agent is shown the belief this model holds, in a <belief_state> block. One of the --uq-model names, on the belief model method's backend (vllm: a server of its own beside the agent's, so a job with a local agent needs 2 GPUs or more; the hidden uq_backend override api puts it on OpenRouter). Its beliefs are made from the question (silver), never from the dataset's annotations. Unset or none: the agent runs without the block (the control). Part of the run folder's name ({agent}_{backend}_{model}_belief-{belief model} or ..._nobelief); the records are saved per query in belief_live/. Not the uq stage's belief model (--uq-model).")
     parser.add_argument("--uq-method", type=str, default="belief_model", help="Uncertainty quantification methods of the uq stage, comma-separated, run in order (src/uncertainty_quantification UQ_METHODS): " + "; ".join(f"{name}: {cls.description}" for name, cls in UQ_METHODS.items()).replace("%", "%%") + ". A method not for the dataset's task (verbalized_confidence on a report dataset) is skipped.")
     parser.add_argument("--uq-model", type=str, default=DEFAULT_BELIEF_MODEL, choices=list(UQ_MODEL_ROUTES), help="The LLM of the uq methods that call one (their runs uq/{method}/{model}_{backend}/, one per model and backend; src/utils/models.py UQ_MODEL_ROUTES): qwen3.8_27b (the default; vllm: Qwen/Qwen3.8-27B-FP8; api: openrouter/qwen/qwen3.8-27b, fp8 hosts), qwen3.6_27b (vllm: Qwen/Qwen3.6-27B-FP8; api: openrouter/qwen/qwen3.6-27b, fp8 hosts), qwen3.5_9b (vllm: Qwen/Qwen3.5-9B; api: openrouter/qwen/qwen3.5-9b, bf16 hosts), qwen3.5_4b and the trained belief models (vllm only). The backend is the method's: vllm (one server for the stage on the job's GPUs, a copy per GPU) for every method that calls it (belief_model, crg, p_true, verb_1s, hedging, dog, sufficient_context); api (OpenRouter, hosts pinned, no GPU) only for the sampling methods' judge calls, or when the model has no vllm route. p_true on api needs an OpenRouter host returning token logprobs (src/utils/models.py LOGPROB_OPENROUTER_PROVIDER: qwen3.8_27b and qwen3.6_27b -> Reka; qwen3.5_9b has none). The inference config's hidden uq_backend (auto | vllm | api) puts every method on one backend, e.g. a short debug run of belief_model on api. The belief model uses the LLM for its three calls: belief init (banked under the LLM id), belief update and final score; every baseline uses it too.")
     parser.add_argument("--belief-source", type=str, default=None, choices=list(BELIEF_SOURCES), help="belief_model method: its beliefs, gold (made from the dataset's annotations: trqa_test's members, the training datasets' rows) or silver (extracted by --uq-model). A choice only on trqa_test, musique (gold: its hops) and the training datasets; elsewhere the dataset's own source is used (bamboogle: silver, it has no gold). Default: belief_source of the YAML (gold when unset); a trained belief model (--uq-model {student}_sft_{run}, {student}_rl, {student}_rl_own_init): the beliefs it was trained from (silver for rl_own_init, gold for the others).")

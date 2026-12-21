@@ -37,7 +37,8 @@ def run_pipeline(plan: RunPlan, data_path: str, agent_model: str = "cpm_report",
                                   data_path=data_path, split=plan.split)
 
     if stage in GENERATES and plan.queries:
-        run_generate_stage(plan, agent_model, kwargs["llm_model"], verbose, workers, kwargs)
+        run_generate_stage(plan, agent_model, kwargs["llm_model"], verbose, workers,
+                           {**kwargs, "data_path": data_path})
     if stage in QUANTIFIES:
         run_uq(plan, verbose, {**kwargs, "data_path": data_path})
 

@@ -240,6 +240,6 @@ final_score, beliefs, references, agent_turn, reply, errors
 - The final record is null without an answer turn, and when the final
   update's call raised before any reply (the uq stage reruns the
   query).
-- Training (`belief_model_training`) is not adapted to this split yet: its
+- Training (`training_component.belief_model`) is not adapted to this split yet: its
   chain tags both final calls as the score call, and its SFT samples read
   the final update's step line as one more update sample.

@@ -109,6 +109,9 @@ class ServerSpec:
     reasoning_parser: Optional[str] = None      # --reasoning-parser: the reply's reasoning apart from its text
     tool_strict_level: Optional[str] = None     # --tool-strict-level: auto | function | parameter (None: the parser's default)
     lora: Optional[Tuple[str, str]] = None      # (alias, adapter): --lora-modules alias=adapter
+    # --served-model-name: the name a client sends when it is not ``model``
+    # (weights that two servers serve, each under its own name).
+    served_name: Optional[str] = None
     max_lora_rank: Optional[int] = None
     extra_args: Tuple[str, ...] = ()
     # An agent's KV cache tokens per generate thread: the auto thread count
@@ -121,7 +124,7 @@ class ServerSpec:
     @property
     def name(self) -> str:
         """The model name a client sends."""
-        return self.lora[0] if self.lora else self.model
+        return self.lora[0] if self.lora else (self.served_name or self.model)
 
     @property
     def api_base(self) -> str:
@@ -135,6 +138,18 @@ def _agent(model: str, label: str, extra_args: Tuple[str, ...] = (), **kw) -> Se
     settings: ``utils.models.AGENT_SAMPLING``); *extra_args* follow."""
     return ServerSpec(model=model, port=AGENT_PORT, role="agent", label=label,
                       extra_args=("--generation-config", "vllm", *extra_args), **kw)
+
+
+def _belief_dra(model: str, label: str, **kw) -> ServerSpec:
+    """The server of the uncertainty-aware agent on the weights *model*
+    (the teacher, the base student, a trained checkpoint): a context of
+    131072 tokens for every one, so a student runs in the context its
+    teacher's trajectories had.  Its training is shorter
+    (``shared.max_seq_len`` of experiments/configs/dra_training.yaml: a
+    longer SFT conversation is left out, an RL rollout stops there)."""
+    from utils.models import BELIEF_DRA_SERVED_PREFIX
+    return _agent(model, label, ("--language-model-only",), served_name=f"{BELIEF_DRA_SERVED_PREFIX}{model}",
+                  max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True, **kw)
 
 
 def _reranker(model: str, label: str, **kw) -> ServerSpec:
@@ -216,6 +231,13 @@ _SPECS: Tuple[ServerSpec, ...] = (
     _agent("Alibaba-NLP/Tongyi-DeepResearch-30B-A3B", "Tongyi-DeepResearch-30B", tp_size=2,
            max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
            model_gb=61.0, tool_parser="hermes"),                           # MoE, kv_heads=4
+    # The uncertainty-aware agent (belief_dra) on its base LLMs, which are uq
+    # models too (below): served under a name of the agent's own
+    # (utils.models.agent_server_model).  Their uq specs' sizes; text only;
+    # no reasoning parser (the agent splits the reply's thinking itself) and
+    # no speculative decoding (the token logprobs stay the model's).
+    _belief_dra("Qwen/Qwen3.8-27B-FP8", "belief DRA Qwen3.8-27B-FP8", model_gb=30.0, allowed_tp=(1, 2, 4)),
+    _belief_dra("Qwen/Qwen3.5-9B", "belief DRA Qwen3.5-9B", dtype="bfloat16", model_gb=19.0, allowed_tp=(1, 2)),
     _agent("openbmb/AgentCPM-Report", "AgentCPM-Report", model_gb=16.0, allowed_tp=(1, 2)),
     # The original's context budget: 128000 tokens (prompt and one call's
     # 16384), within the model's 262144.
@@ -300,6 +322,22 @@ def _trained_belief_specs() -> List[ServerSpec]:
     ]
 
 
+def _trained_dra_specs() -> List[ServerSpec]:
+    """The trained uncertainty-aware agents (``utils.models.TRAINED_DRA_RUNS``):
+    their checkpoint path, served with their student's settings."""
+    from utils.models import (AGENT_MODEL_TO_LLM, BELIEF_DRA_SERVED_PREFIX, TRAINED_DRA_RUNS,
+                              trained_dra_checkpoint)
+
+    by_name = {spec.name: spec for spec in _SPECS}
+    specs = []
+    for name, (student, run) in TRAINED_DRA_RUNS.items():
+        base = by_name[f"{BELIEF_DRA_SERVED_PREFIX}{AGENT_MODEL_TO_LLM[student]}"]
+        checkpoint = str(trained_dra_checkpoint(student, run))
+        specs.append(dataclasses.replace(base, model=checkpoint, label=f"belief DRA {name}",
+                                         served_name=f"{BELIEF_DRA_SERVED_PREFIX}{checkpoint}"))
+    return specs
+
+
 def _index(specs: Iterable[ServerSpec]) -> Dict[str, ServerSpec]:
     index: Dict[str, ServerSpec] = {}
     for spec in specs:
@@ -309,7 +347,7 @@ def _index(specs: Iterable[ServerSpec]) -> Dict[str, ServerSpec]:
     return index
 
 
-SERVERS: Dict[str, ServerSpec] = _index([*_SPECS, *_trained_belief_specs()])
+SERVERS: Dict[str, ServerSpec] = _index([*_SPECS, *_trained_belief_specs(), *_trained_dra_specs()])
 
 
 class VLLMServerError(RuntimeError):

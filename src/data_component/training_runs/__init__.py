@@ -1,5 +1,5 @@
 """The generated runs of the training datasets: what every training
-pipeline starts from (the belief model's, ``belief_model_training``; the
+pipeline starts from (the belief model's, ``training_component.belief_model``; the
 deep research agent's, to come).  The last of the three stages of
 ``experiments/training/create_training_data.py --stage NAME``:
 

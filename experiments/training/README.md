@@ -1,13 +1,13 @@
 # Training
 
-This file describes how the training data is made and how the belief model is trained on it. Three scripts in
+This file describes how the training data is made and how the belief model and the agent are trained on it. Three scripts in
 `experiments/training/`, one stage per call each:
 
 | Script | Stages | Settings | Code |
 |---|---|---|---|
 | `create_training_data.py` | `data_prepare`, `data_relevance`, `generate` | `experiments/configs/training_data.yaml` | `src/data_component/training_runs`, `src/data_component/training_datasets` |
-| `train_belief_model.py` | `teacher`, `samples_prepare`, `sft`, `rl` | `experiments/configs/belief_training.yaml` | `src/belief_model_training` |
-| `train_dra_model.py` | none yet (a placeholder: deep research agent training is not written) | | |
+| `train_belief_model.py` | `teacher`, `samples_prepare`, `sft`, `rl` | `experiments/configs/belief_training.yaml` | `src/training_component/belief_model` |
+| `train_dra_model.py` | `teacher`, `samples_prepare`, `sft`, `rl` | `experiments/configs/dra_training.yaml` | `src/training_component/dra_model` |
 
 The training data is common to every training pipeline: the training datasets with their train / val split, and the
 frozen agents' generated runs on them. Belief model training reads it and adds what only it needs (the teacher's
@@ -43,7 +43,7 @@ Agent-BRACE's.
 
 Every training call runs the inference `BeliefModel` (`uncertainty_quantification.methods.belief_model`, built by its
 `build_belief_model`, as the uq method builds it) over a saved trajectory
-(`src/belief_model_training/shared/chain.py`), driven as the uq stage drives it (reset, one `observe` per search
+(`src/training_component/belief_model/shared/chain.py`), driven as the uq stage drives it (reset, one `observe` per search
 iteration, `finish_answer` on the saved reasoning and answer); only its LLM client is swapped. A replay client returns
 the teacher's saved replies (SFT), a sampling client the student's replies (RL). The init source, the updater and the
 final scorer each get their own view of that client, so every call is recorded with the kind of the component that
@@ -447,7 +447,7 @@ generated in steps). The runs are dra_inference's
 so the documents and agent turns of every step are fixed, and the student's chains are run over the saved
 trajectories in belief model training. The runs are common to every training pipeline: nothing in them is the belief model's.
 
-**Episodes** (`src/data_component/training_runs/runs.py`; with their gold beliefs: `src/belief_model_training/shared/runs.py`). An episode is a finished query of a run with a judged answer (a query whose judge failed is
+**Episodes** (`src/data_component/training_runs/runs.py`; with their gold beliefs: `src/training_component/belief_model/shared/runs.py`). An episode is a finished query of a run with a judged answer (a query whose judge failed is
 left out) and a final answer; belief model training adds its gold beliefs (`runs.read_gold_rows`: the teacher's banked ones, see stages teacher and samples_prepare): its search
 iterations and the
 answer turn's reasoning and answer as the uq stage reads them (`uncertainty_quantification.shared.read_saved_query`), y, its gold beliefs, and the run's corpus,
@@ -611,7 +611,7 @@ a line per quarter of each validation and of each validation's chains; per valid
 the losses and the selection metric (and whether it is the new best), then the checkpoint and, at the end, the merge,
 each with its time.
 
-**Training** (`sft/trainer.py`, `sft/batching.py`): LoRA (r 64, alpha 128, dropout 0.05; attention, Gated DeltaNet and
+**Training** (`sft/trainer.py`, `training_component/common/batching.py`): LoRA (r 64, alpha 128, dropout 0.05; attention, Gated DeltaNet and
 MLP projections), `--epochs` epochs (5 by default; all trained, or fewer with `--patience`; the epoch best on
 `sft.select_metric` is merged), 32 samples per optimizer step (`sft.global_batch_size`, as Agent-BRACE),
 AdamW without weight decay, linear decay after a 3% warmup, gradient norm clipped at 1.0, bf16 (HF Trainer's defaults,
@@ -756,7 +756,7 @@ gradient; its label losses stay. With `train_belief_text: false` only the label 
 student samples: the comparison that shows what the outcome adds to the belief text, and the run to start with (its
 update costs about a tenth of the compute: the final-score calls only).
 
-**GPUs** (`rl/loop.py`, `rl/dist.py`). One process (rank) per GPU of the job (1 to 4), each with its own vLLM engine
+**GPUs** (`rl/loop.py`, `training_component/common/dist.py`). One process (rank) per GPU of the job (1 to 4), each with its own vLLM engine
 (`vllm_gpu_memory_utilization` of the GPU, no sleep) and its own copy of the trainer; the standard colocated layout
 (veRL's hybrid engine), synchronous and on-policy. Every rank draws the same episodes; they are dealt to the ranks by
 their search steps so the ranks finish together, and a group stays on one rank (its advantages need no exchange). The
@@ -851,3 +851,74 @@ The datasets: the val splits and the test sets (BrowseComp-Plus, trqa_test, the 
 not in the training data, multi_clue ones come from webshaper). Headline: s_T AUROC and Brier against y.
 
 Not coded yet: the check that the final score uses the belief (s_T with and without the belief).
+
+## Agent training
+
+This section describes the training of the uncertainty-aware agent (`train_dra_model.py`): the agent, the stages, the
+output, and what is checked. The belief model is frozen here and only the agent is trained. The code is
+`src/training_component/dra_model`; what it shares with belief model training (student loading, batching, PPO, the rollout
+engine, checkpoints, run files) is `src/training_component/common`.
+
+### The agent
+
+`belief_dra` (`src/deep_research_agents/agents/belief_dra.py`) thinks in the model's native reasoning, then writes one
+`<search>` or `<answer>`. After every search it reads a `<tool_response>` user message with the passages
+(`<observation>`) and the belief the frozen belief model holds at that step (`<belief_state>`: one statement per
+belief, no number, no passage list). The first block follows the question. Without a belief model the same loop runs
+with no block (the control).
+
+| Name | Model | Role |
+|---|---|---|
+| `belief_dra_27b` | Qwen3.8-27B-FP8 | teacher (`shared.dra_teacher`, `--dra-teacher`) |
+| `belief_dra_9b` | Qwen3.5-9B | student (`shared.dra_student`, `--dra-student`) |
+| `belief_dra_9b_sft_{run}`, `..._last`, `..._rl` | a trained student | served from its `final/` |
+
+In dra_inference: `--agent-model belief_dra_27b --belief-model qwen3.8_27b` (any `--uq-model` name, or `none`). The
+belief model runs on `--uq-backend`; on vllm it is a server of its own beside the agent's, so the job needs two GPUs
+or more. The run folder ends in `_belief-{model}_{backend}` or `_nobelief`. Beside the usual run files a run holds
+`belief_live/{qid}.jsonl|md` (the belief records of the query) and `chat/{qid}.json` (the conversation as the model
+read it, the SFT sample's source). The agent's beliefs are always made from the question (silver), never from gold
+annotations.
+
+### Stages
+
+| Stage | What it does | Flags | Output |
+|---|---|---|---|
+| `teacher` | dra_inference `--stage generate` with the teacher agent and the belief model on each split | `--dataset`, `--subset` (required), `--limit`, `--retriever`, `--dra-teacher`, `--teacher-backend`, `--belief-model`, `--quiet` | the teacher's runs (dra_inference layout) |
+| `samples_prepare` | keeps the teacher's conversations that pass the rules below, lists the RL questions | `--dataset` | `samples/{retriever}/{teacher}/sft_samples/{split}.jsonl`, `rl_questions/{split}.jsonl`, `stats.json` |
+| `sft` | LoRA on the kept conversations, loss on the agent's turns only (reasoning and action); the epoch with the lowest validation loss is merged | `--lr`, `--seed`, `--epochs`, `--fraction`, `--patience` | `{student}/sft/runs/{run}/final/`, `last/final/` |
+| `rl` | live rollouts of the student with the belief model, reward = judged correctness of the answer, advantage = reward minus the question's group mean, clipped PPO on a pick of each trajectory's turns; the validation with the best accuracy is merged | `--init-model` (required) | `{student}/sft/runs/{run}/rl/final/` |
+
+A teacher conversation is dropped for the first reason that holds: `no_chat`, `forced` (ended by the turn cap or a
+full context), `not_judged`, `wrong`, `invalid_turn`, `no_search`, `repeated_search`, `too_many_searches`
+(`samples_prepare.max_searches`). `stats.json` counts each. A conversation longer than `shared.max_seq_len` tokens is
+left out by stage sft, which prints the count.
+
+`{teacher}` is `{dra_teacher}_{teacher_backend}_{belief label}`, e.g. `belief_dra_27b_vllm_qwen3.8_27b_vllm` or
+`belief_dra_27b_vllm_nobelief`. The output root is `/projects/0/prjs0834/heydars/DRA_training/dra_training`, moved
+with `DRA_AGENT_TRAINING_OUTPUT_ROOT`. The control is the same four stages with `--belief-model none`.
+
+In RL a rollout that ends without an answer of its own (the turn cap, a full context) has reward 0. A turn without an
+action (none written, or the turn cut off while thinking) is shown the invalid-action message and the rollout goes
+on. A rollout that failed outside the policy (a belief call, the retriever) is left out of the update; in validation
+it counts as wrong. The reward is the outcome alone for now; search-count and uncertainty terms are not written.
+
+A rollout runs with dra_inference's caps: `rl.max_turns` null is the inference config's `max_iteration`,
+`rl.max_turn_tokens` is 8192 (the agent's tokens per call), each turn stops at the agent's stop strings. The context
+is `shared.max_seq_len` (32768), shorter than the inference server's 131072. Training rollouts sample at
+`rl.temperature` with no top-p or top-k cut (the sampled log-probs are the policy's); validation samples as
+dra_inference does (temperature 0.6, top-p 0.95, top-k 20), seeded per question, so the same draws repeat at every
+validation. The belief model does not make its final update and final score in a rollout (no record is read).
+
+```bash
+python experiments/training/train_dra_model.py --stage teacher --dataset infoseek_hard --subset train,val --quiet
+python experiments/training/train_dra_model.py --stage samples_prepare --dataset infoseek_hard
+python experiments/training/train_dra_model.py --stage sft --lr 1e-4 --seed 0 --epochs 3
+python experiments/training/train_dra_model.py --stage rl --init-model qwen3.8_27b_vllm_lr0.0001_s0_ep3
+python experiments/inference/dra_inference.py --stage generate --agent-model belief_dra_9b_sft_qwen3.8_27b_vllm_lr0.0001_s0_ep3 --belief-model qwen3.8_27b --dataset infoseek_hard --subset val
+```
+
+### Status
+
+Nothing of the agent's training has run on a GPU or against a real model. The values marked `(GPU: not checked)` in
+the config are first choices.

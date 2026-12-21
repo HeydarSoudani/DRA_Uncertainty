@@ -2,7 +2,7 @@
 the training's settings as its flags (nothing of the pipeline is repeated
 here).  Stage generate runs its generate stage; a training pipeline runs
 its other stages the same way (belief model training: the teacher's uq
-stage, ``belief_model_training.shared.inference``).
+stage, ``training_component.belief_model.shared.inference``).
 """
 
 import subprocess

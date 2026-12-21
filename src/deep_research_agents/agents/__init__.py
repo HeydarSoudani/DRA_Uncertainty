@@ -14,6 +14,7 @@ from .drtulu import DrTulu_Agent
 from .glm import GLM_Agent
 from .oss import OSS_Agent
 from .tongyi import TongyiDR_Agent
+from .belief_dra import BeliefDRA_Agent
 # Registry constants
 REASONING_AGENTS = frozenset({
     "react",
@@ -29,6 +30,7 @@ REASONING_AGENTS = frozenset({
     "tongyi",
     "cpm_explore",
     "cpm_report",
+    "belief_dra",
 })
 ALL_AGENTS         = sorted(REASONING_AGENTS)
 
@@ -46,6 +48,7 @@ AGENT_MAP = {
     "tongyi": TongyiDR_Agent,
     "cpm_explore": CPMExplore,
     "cpm_report": CPMReport,
+    "belief_dra": BeliefDRA_Agent,
 }
 
 __all__ = [
@@ -64,6 +67,7 @@ __all__ = [
     "GLM_Agent",
     "OSS_Agent",
     "TongyiDR_Agent",
+    "BeliefDRA_Agent",
     "REASONING_AGENTS",
     "CPMExplore",
     "ALL_AGENTS",

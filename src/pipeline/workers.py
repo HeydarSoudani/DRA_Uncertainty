@@ -7,6 +7,7 @@ stage's (``pipeline.generate_stage``) and the uq stage's
 of the generate stage, whichever thread runs it.
 """
 
+import json
 import logging
 import queue
 import threading
@@ -117,6 +118,19 @@ def run_query(agent, run_dir, query_id: str, query_text: str, *, agent_model: st
         if keep is not None and not keep():
             logger.warning("Query %s ended after the stage stopped: not saved (run again on resume)", query_id)
             return None
+        # The uncertainty-aware agent's belief records, saved before the
+        # query's files (a query with a finished trajectory has them).
+        belief = result.pop("belief", None)
+        if belief is not None:
+            from uncertainty_quantification.methods.belief_model import save_live_belief
+            save_live_belief(run_dir, query_id, query_text, belief)
+        # Its conversation as sent (``chat/{qid}.json``): the sample of its training.
+        chat = result.pop("chat", None)
+        if chat is not None:
+            from utils.io import atomic_write_text
+            path = Path(run_dir) / "chat" / f"{query_id}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(path, json.dumps(chat, ensure_ascii=False))
         result["cited_docs_ranked_list"] = ranked_cited_docs(result)
         # The generation as the agent returned it, before the References
         # section (which also renumbers docid citations): the answer the

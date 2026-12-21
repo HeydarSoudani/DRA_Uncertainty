@@ -52,7 +52,7 @@ class Episode:
     # Correctness of the agent's final answer.
     y: bool
     # Gold beliefs: [{id, text, kind, ...}]; empty as read here.  Belief model training attaches its
-    # teacher's banked ones, made from the dataset's annotation (belief_model_training.shared.runs).
+    # teacher's banked ones, made from the dataset's annotation (training_component.belief_model.shared.runs).
     gold_beliefs: List[Dict[str, Any]]
     corpus_path: str
     retriever_name: str

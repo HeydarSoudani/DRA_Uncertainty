@@ -52,7 +52,7 @@ TEACHER = "qwen3.8_27b_vllm"
 
 
 def episodes(cfg, dataset: str, n: int):
-    from belief_model_training.shared.runs import load_episodes
+    from training_component.belief_model.shared.runs import load_episodes
 
     eps = load_episodes(cfg.inference_output, [dataset], "val", ["oss_20b"], cfg.runs.retriever, TEACHER,
                         cfg.runs.agent_backend, tag="[check]")
@@ -64,7 +64,7 @@ def episodes(cfg, dataset: str, n: int):
 def kernels() -> dict:
     import importlib.util
 
-    from belief_model_training.shared.student import attention_implementation
+    from training_component.common.student import attention_implementation
 
     out = {m: importlib.util.find_spec(m) is not None for m in ("causal_conv1d", "flash_attn", "fla")}
     out["trainer_attention"] = attention_implementation()
@@ -156,12 +156,13 @@ def _all_samples(groups, fallback_rng):
 def check_engine(args, cfg) -> None:
     import torch
 
-    from belief_model_training.rl import dist
-    from belief_model_training.rl.loop import rollout_groups, rollout_stats, rollout_sums, score_groups
-    from belief_model_training.rl.rollout import AsyncRolloutEngine
-    from belief_model_training.rl.trainer import BeliefPPOTrainer, Sample
+    from training_component.common import dist
+    from training_component.belief_model.rl.loop import rollout_groups, rollout_stats, rollout_sums, score_groups
+    from training_component.common.engine import AsyncRolloutEngine
+    from training_component.belief_model.rl.trainer import BeliefPPOTrainer, Sample
     from data_component.training_runs.runs import DocumentStore
-    from belief_model_training.shared.student import end_of_turn_id, load_processor, text_tokenizer
+    from training_component.belief_model.shared.prompt import chat_prompt, end_of_turn_id
+    from training_component.common.student import load_processor, text_tokenizer
 
     out_dir = Path(args.out)
     rc = cfg.rl
@@ -184,7 +185,7 @@ def check_engine(args, cfg) -> None:
         t = time.time()
         engine = AsyncRolloutEngine(args.model, gpu_memory_utilization=rc.vllm_gpu_memory_utilization,
                                     max_model_len=cfg.shared.max_seq_len, max_num_seqs=rc.vllm_max_num_seqs,
-                                    enable_prefix_caching=rc.vllm_enable_prefix_caching)
+                                    enable_prefix_caching=rc.vllm_enable_prefix_caching, chat_prompt_fn=chat_prompt)
         report["engine_start_s"] = round(time.time() - t, 1)
     report["memory_after_engine_gb"] = used_gb()
     store = DocumentStore()
@@ -344,8 +345,8 @@ def check_engine(args, cfg) -> None:
 
 
 def _patch(cfg, args, out: Path):
-    from belief_model_training.rl import loop
-    from belief_model_training.shared.config import RunPaths
+    from training_component.belief_model.rl import loop
+    from training_component.belief_model.shared.config import RunPaths
 
     eps = episodes(cfg, args.dataset, 2 * cfg.rl.episodes_per_batch + 8)
     train, val = eps[:-8], eps[-8:]
@@ -358,12 +359,12 @@ def _patch(cfg, args, out: Path):
 def _rank(rank, world, port, args):
     cfg = _config(args)
     _patch(cfg, args, Path(args.out) / "loop")
-    from belief_model_training.rl import loop
+    from training_component.belief_model.rl import loop
     loop.rank_main(rank, world, port, cfg)
 
 
 def _config(args, iterations=None):
-    from belief_model_training.shared.config import load_config
+    from training_component.belief_model.shared.config import load_config
 
     return load_config(str(REPO / "experiments/configs/belief_training.yaml"), {
         "rl.num_iterations": iterations or args.iterations, "rl.val_every": 1, "rl.save_every": 1,
@@ -405,7 +406,8 @@ def _loop_summary(out: Path) -> None:
 def _train_log_summary(run: Path, iterations) -> None:
     """The run's per-chain logs (``shared.train_log``): rows per iteration of
     each file, and that the resume wrote no iteration twice."""
-    from belief_model_training.shared.train_log import RL_FILES, log_path
+    from training_component.belief_model.shared.train_log import RL_FILES
+    from training_component.common.train_log import log_path
 
     unique = len(iterations) == len(set(iterations))
     print(f"[check] metrics.jsonl iterations {iterations}: {'each once' if unique else 'DUPLICATED'}", flush=True)
@@ -420,7 +422,7 @@ def _train_log_summary(run: Path, iterations) -> None:
 
 
 def check_loop(args) -> None:
-    from belief_model_training.shared.student import visible_gpus
+    from training_component.common.student import visible_gpus
 
     out = Path(args.out) / "loop"
     shutil.rmtree(out, ignore_errors=True)
@@ -437,7 +439,7 @@ def _loop_rounds(args, out: Path, gpus, monitor: "GpuMonitor") -> None:
     import multiprocessing as mp
     import os
 
-    from belief_model_training.rl import dist
+    from training_component.common import dist
 
     for rounds, iterations in (("first", args.iterations), ("resume", args.iterations + 1)):
         args_round = argparse.Namespace(**{**vars(args), "iterations": iterations})
@@ -479,7 +481,7 @@ def main() -> None:
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="a setting of the YAML for this run, e.g. rl.vllm_gpu_memory_utilization=0.3 (repeatable)")
     args = ap.parse_args()
-    from belief_model_training.shared.student import quiet_libraries
+    from training_component.common.student import quiet_libraries
     quiet_libraries()
     if args.check == "engine":
         cfg = _config(args)

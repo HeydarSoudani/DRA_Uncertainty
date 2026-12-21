@@ -43,8 +43,10 @@ src/
 ├── uncertainty_quantification/  uncertainty methods (registry UQ_METHODS: 20 methods in 16 folders of methods/,
 │                             e.g. methods/belief_model/ (beliefs, belief state, signals, judges),
 │                             methods/verbalized_confidence/, methods/white_box/ (4 methods)); shared/ (the saved run)
-├── belief_model_training/    teacher runs, sample preparation, SFT and RL of the belief model (teacher and
-│                             evaluation run dra_inference --stage uq)
+├── training_component/       training of the students: common/ (student, batching, PPO, multi-GPU ranks, rollout
+│                             engine, checkpoints, run files), belief_model/ (teacher runs, sample preparation, SFT and
+│                             RL of the belief model; teacher and evaluation run dra_inference --stage uq), dra_model/
+│                             (the same stages for the uncertainty-aware agent)
 ├── evaluation/               scoring of a run, one package per metrics.md group
 ├── data_component/           datasets on disk: layout, loaders, doc lookup, annotation rows; one folder per job:
 │                             download/, trqa_test/, indexing/, training_datasets/ (dataset build stages),
@@ -53,7 +55,8 @@ src/
                               citations, JSON/JSONL I/O, YAML configs, progress bars, run_files/ (the run directory)
 experiments/
 ├── inference/                dra_inference.py
-├── training/                 create_training_data.py (the training data), train_belief_model.py, train_dra_model.py (placeholder)
+├── training/                 create_training_data.py (the training data), train_belief_model.py (the belief model),
+│                             train_dra_model.py (the uncertainty-aware agent)
 └── configs/                  YAML defaults of every script
 scripts/                      Slurm wrappers (run_*.sh)
 data/                         belief banks ({dataset}/belief_bank/{kind}/{model}, training_datasets/belief_bank), the training

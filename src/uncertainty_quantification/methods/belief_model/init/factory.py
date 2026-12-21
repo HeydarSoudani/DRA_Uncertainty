@@ -159,7 +159,7 @@ def build_belief_source(
     *belief_model* extracts the beliefs from the question and writes
     the gold belief texts; *max_beliefs* caps the extraction (None:
     uncapped).  *fallback* false: a query without gold beliefs gets none
-    (stage teacher, ``belief_model_training.teacher.run``).  *data_root*:
+    (stage teacher, ``training_component.belief_model.teacher.run``).  *data_root*:
     the folder of the files the gold beliefs are made from (the run's
     ``--data-path``; None: ``layout.dataset_root``)."""
     if not belief_model:

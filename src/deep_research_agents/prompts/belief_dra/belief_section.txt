@@ -1,0 +1,3 @@
+
+Belief state:
+With the question and after each observation, a block between <belief_state> and </belief_state> is shown. It is written by a separate model, not by you. It lists the facts the question depends on, each with an id (B1, B2, ...; a fact may refer to another by its id), and states how certain the passages read so far make each fact, in one of these words, from least to most certain: {scale}. The block describes the evidence read so far; the passages are the source of what is true.

@@ -11,7 +11,7 @@ key is an error.  The command line's flags overwrite their keys
 
 ``runs`` names the inference runs stage generate makes: a training pipeline
 reads the same section to find them (belief model training:
-``belief_model_training.shared.config``, its ``shared.training_data_config``),
+``training_component.belief_model.shared.config``, its ``shared.training_data_config``),
 so the datasets, agents, retriever and agent backend have one home.
 """
 

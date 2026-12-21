@@ -1,4 +1,4 @@
-"""Belief model training, one stage per call (``src/belief_model_training``),
+"""Belief model training, one stage per call (``src/training_component/belief_model``),
 on the training data of create_training_data.py (the training datasets with
 their train / val split and the frozen agents' generated runs on them).
 
@@ -47,7 +47,7 @@ run (the training README, "Evaluating a trained model").
 
 Training trains one uncertainty method, the belief model: stage
 teacher runs dra_inference's uq stage with --uq-method
-belief_model (belief_model_training.shared.inference.UQ_METHOD) and the
+belief_model (training_component.belief_model.shared.inference.UQ_METHOD) and the
 agent's verbalized confidence as a baseline (BASELINE_UQ_METHODS, no LLM
 call), both scored in the run's eval/metrics.md; training reads the belief
 model's files only.
@@ -86,7 +86,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from belief_model_training.shared.config import RL_BELIEFS, load_config
+from training_component.belief_model.shared.config import RL_BELIEFS, load_config
 from data_component.training_runs.cli import agents_arg, config_overrides, given_flags, splits_arg
 from utils.models import AGENT_BACKENDS, UQ_BACKENDS
 
@@ -158,19 +158,19 @@ def main() -> None:
     agents = args.agent_model or list(cfg.runs.agent_models)
 
     if stage == "teacher":
-        from belief_model_training.teacher.run import run_teacher
+        from training_component.belief_model.teacher.run import run_teacher
         run_teacher(cfg, args.dataset, args.subset, agents, args.limit)
     elif stage == "samples_prepare":
-        from belief_model_training.samples_prepare.run import run_samples_prepare
+        from training_component.belief_model.samples_prepare.run import run_samples_prepare
         # A comma list: spaces stripped, each dataset once (in order).
         datasets = list(dict.fromkeys(d.strip() for d in args.dataset.split(",") if d.strip())) \
             if args.dataset else None
         run_samples_prepare(cfg, datasets or None, args.subset, agents)
     elif stage == "sft":
-        from belief_model_training.sft.train import run_sft
+        from training_component.belief_model.sft.train import run_sft
         run_sft(cfg)
     else:
-        from belief_model_training.rl.loop import run_rl
+        from training_component.belief_model.rl.loop import run_rl
         run_rl(cfg)
 
 

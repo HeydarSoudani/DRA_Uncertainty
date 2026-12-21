@@ -229,6 +229,9 @@ def assemble_pipeline_kwargs(args, workers: int, verbose: bool) -> dict:
     pipeline_kwargs["workers"] = workers
     pipeline_kwargs["agent_model_cli"] = args.agent_model_cli
     pipeline_kwargs["agent_backend"] = args.agent_backend
+    # The uncertainty-aware agent's frozen belief model (--belief-model's
+    # route: name, model, label, backend; None: no belief block).
+    pipeline_kwargs["agent_belief"] = getattr(args, "agent_belief", None)
     return pipeline_kwargs
 
 

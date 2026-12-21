@@ -114,7 +114,8 @@ def step_to_line(step: Dict[str, Any], label: str) -> Dict[str, Any]:
     """Reduce one trajectory step to a compact JSONL line.
 
     Search steps carry ``search_query`` + ``seen_docs`` (+ ``think`` only when
-    present, i.e. on the first subquery of an iteration).  Terminal steps carry
+    present, i.e. on the first subquery of an iteration; + ``belief_state``,
+    the belief block shown after the search, for the uncertainty-aware agent).  Terminal steps carry
     ``action_type`` (``answer`` for a step with only a ``prediction``) +
     ``generation``.  The full surfaced doc list is dropped.
 
@@ -143,6 +144,10 @@ def step_to_line(step: Dict[str, Any], label: str) -> Dict[str, Any]:
             line["tokens"] = step["tokens"]
         if step.get("search_step") is not None:
             line["search_step"] = step["search_step"]
+        if step.get("belief_state"):
+            # The belief block the agent was shown after this search
+            # (the uncertainty-aware agent, ``agents.belief_dra``).
+            line["belief_state"] = step["belief_state"]
         return line
 
     # Terminal / non-search step (answer, context_limit, max_iter_force, …).

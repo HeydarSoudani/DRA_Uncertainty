@@ -138,6 +138,7 @@ def build_agent(
     dp_rank: Optional[int] = None,
     request_timeout: float = 300,
     logprobs: bool = True,
+    belief=None,
 ):
     """Instantiate an agent and attach its search tool.
 
@@ -154,7 +155,10 @@ def build_agent(
     request on its endpoint (the run's ``request_timeout``, default as in
     ``pipeline.cli``; longer for an agent with long calls).  *logprobs*: its vLLM requests ask for the token
     logprobs, saved per query (False: none asked for, no
-    ``logprobs/{qid}.npz``).
+    ``logprobs/{qid}.npz``).  *belief*: the live belief model of the
+    uncertainty-aware agent (``belief_dra``:
+    ``uncertainty_quantification.methods.belief_model.LiveBelief``, one per
+    agent; None: its run without the belief block).
 
     The agent-specific keyword arguments are assembled into ``agent_kwargs``
     based on ``agent_model`` and forwarded to the agent constructor.
@@ -188,6 +192,8 @@ def build_agent(
     elif agent_model == "cpm_report":
         agent_kwargs["max_extend_steps"] = max_extend_steps
         agent_kwargs["hard_mode"] = hard_mode
+    elif agent_model == "belief_dra":
+        agent_kwargs["belief"] = belief
     # Report datasets get the report prompts (task from the dataset); a
     # report has no length limit.
     if agent_model in ("oss", "glm") and dataset is not None:

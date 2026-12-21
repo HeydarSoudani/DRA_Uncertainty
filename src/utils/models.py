@@ -6,6 +6,7 @@ without triggering circular dependencies.
 """
 
 import functools
+import os
 import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -42,6 +43,12 @@ AGENT_MODEL_TO_LLM: Dict[str, str] = {
     "selfask":     "Qwen/Qwen3.6-35B-A3B-FP8",
     "searcho1":    "Qwen/Qwen3.6-35B-A3B-FP8",
     "webweaver":   "Qwen/Qwen3.6-35B-A3B-FP8",
+    # The uncertainty-aware agent (deep_research_agents.agents.belief_dra):
+    # the teacher and the base student of its training
+    # (experiments/training/train_dra_model.py); the trained agents are
+    # added below (TRAINED_DRA_RUNS).
+    "belief_dra_27b": "Qwen/Qwen3.8-27B-FP8",
+    "belief_dra_9b":  "Qwen/Qwen3.5-9B",
 }
 
 
@@ -154,6 +161,53 @@ def trained_belief_checkpoint(student: str, run: str) -> Path:
     ``rl_own_init``, an SFT run ``sft/runs/{name}``, its last epoch
     ``sft/runs/{name}/last`` or an RL run in it, ``sft/runs/{name}/rl``) of *student*."""
     return BELIEF_TRAINING_ROOT / student / run / TRAINED_FINAL_DIR
+
+
+# ── The trained uncertainty-aware agents ─────────────────────────────────────
+# experiments/training/train_dra_model.py trains the agent ``belief_dra`` on a
+# base student (STUDENT_DRA_MODELS, an ``--agent-model`` name) beside a frozen
+# belief model.  Every finished run is an ``--agent-model`` of dra_inference,
+# served from its merged checkpoint (TRAINED_DRA_RUNS: name -> (student, run
+# folder under ``{DRA_TRAINING_ROOT}/{student}``)), with the layout of the
+# belief model's runs: ``{student}_sft_{name}`` (the best epoch of SFT run
+# *name*, ``sft/runs/{name}/final``), ``{student}_sft_{name}_last`` (its last
+# epoch) and ``{student}_sft_{name}_rl`` (the RL run that started from it,
+# ``sft/runs/{name}/rl/final``).
+DRA_TRAINING_ROOT = Path(os.environ.get("DRA_AGENT_TRAINING_OUTPUT_ROOT",
+                                        str(TRAINING_OUTPUT_ROOT.parent / "dra_training")))
+STUDENT_DRA_MODELS: Tuple[str, ...] = ("belief_dra_9b",)
+#: The teachers of the agent's training (``--dra-teacher``).
+TEACHER_DRA_MODELS: Tuple[str, ...] = ("belief_dra_27b",)
+#: The RL run of an SFT run (its folder in the SFT run's).
+DRA_RL_RUN = "rl"
+
+
+def _trained_dra_runs() -> Dict[str, Tuple[str, str]]:
+    """The finished training runs of the agent on disk (``final/`` written)."""
+    runs: Dict[str, Tuple[str, str]] = {}
+    for student in STUDENT_DRA_MODELS:
+        folder = DRA_TRAINING_ROOT / student / SFT_DIR / SFT_RUNS_DIR
+        if not folder.is_dir():
+            continue
+        for sft in sorted(folder.iterdir()):
+            if (sft / TRAINED_FINAL_DIR / "config.json").exists():
+                runs[f"{student}_{SFT_DIR}_{sft.name}"] = (student, sft_run_folder(sft.name))
+            if (sft / SFT_LAST_DIR / TRAINED_FINAL_DIR / "config.json").exists():
+                runs[sft_last_served_name(student, sft.name)] = (student, sft_last_folder(sft.name))
+            if (sft / DRA_RL_RUN / TRAINED_FINAL_DIR / "config.json").exists():
+                runs[rl_served_name(student, DRA_RL_RUN, sft.name)] = (student, rl_run_folder(DRA_RL_RUN, sft.name))
+    return runs
+
+
+TRAINED_DRA_RUNS: Dict[str, Tuple[str, str]] = _trained_dra_runs()
+
+
+def trained_dra_checkpoint(student: str, run: str) -> Path:
+    """The served checkpoint of the agent's training run in folder *run* of *student*."""
+    return DRA_TRAINING_ROOT / student / run / TRAINED_FINAL_DIR
+
+
+AGENT_MODEL_TO_LLM.update({name: str(trained_dra_checkpoint(*run)) for name, run in TRAINED_DRA_RUNS.items()})
 
 
 #: Where the uq model runs (``resolve_uq_model``): each method's own
@@ -292,7 +346,10 @@ LOGPROB_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
 AGENT_MODEL_ALIAS: Dict[str, str] = {
     "oss_20b":  "oss",
     "oss_120b": "oss",
+    "belief_dra_27b": "belief_dra",
+    "belief_dra_9b":  "belief_dra",
 }
+AGENT_MODEL_ALIAS.update({name: "belief_dra" for name in TRAINED_DRA_RUNS})
 
 
 def resolve_temperature(agent_model: str, explicit: Optional[float] = None) -> float:
@@ -378,6 +435,10 @@ def effective_max_output_tokens(agent_model: str, value: int) -> int:
 #: repetition_penalty 1.0; QwQ's 1.05), each turn stopped at
 #: ``<|end_search_query|>`` (Reason-in-Documents sends its own); thinking
 #: off, the instruct path (its prompt asks to think step by step).
+#: The uncertainty-aware agent (``belief_dra``, ours, a prompted or trained
+#: Qwen3.x): Qwen3's thinking-mode settings (temperature 0.6, top_p 0.95,
+#: top_k 20), its reasoning the model's own thinking; a turn ends with its
+#: action, stopped before a ``<tool_response>`` the model would write itself.
 _TAG_GREEDY: Dict[str, Any] = {"temperature": 0.0, "top_p": 1.0, "top_k": -1, "include_stop_str_in_output": True}
 AGENT_SAMPLING: Dict[str, Dict[str, Any]] = {
     "oss": {"temperature": 1.0, "top_p": 1.0, "reasoning_effort": "high"},
@@ -396,6 +457,7 @@ AGENT_SAMPLING: Dict[str, Dict[str, Any]] = {
     "selfask": {"temperature": 0.0, "top_p": 1.0, "stop": ["\nIntermediate answer:"]},
     "searcho1": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.0,
                  "stop": ["<|end_search_query|>"]},
+    "belief_dra": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "stop": ["\n<tool_response>", "<tool_response>"]},
 }
 
 #: The thinking switch of a request without a reasoning effort: vLLM's
@@ -406,7 +468,7 @@ AGENT_SAMPLING: Dict[str, Dict[str, Any]] = {
 #: instead.  AgentCPM-Report: off, as its generation server sends it.
 AGENT_THINKING: Dict[str, Optional[bool]] = {"glm": True, "cpm_report": False, "webweaver": False,
                                              "react": False, "selfask": False,
-                                             "searcho1": False}
+                                             "searcho1": False, "belief_dra": True}
 
 #: The output tokens of one call (``max_tokens`` of a call that passes none),
 #: for every agent: None = the agent's whole output budget
@@ -421,11 +483,13 @@ AGENT_THINKING: Dict[str, Optional[bool]] = {"glm": True, "cpm_report": False, "
 #: 40000 (its planner's; the writer sends its own 30000).  ReAct 800: one
 #: thought and action in our tag format (the notebook's 100 fit one line).
 #: Self-Ask 256 (its notebook's).  Search-o1 8192 (an instruct model's).
+#: belief_dra 8192: one turn's thinking and its action.
 AGENT_MAX_TOKENS_PER_CALL: Dict[str, Optional[int]] = {"oss": None, "glm": 4096, "searchr1": 500,
                                                        "stepsearch": 800, "research": 8192, "drtulu": 32000,
                                                        "tongyi": 10000, "cpm_explore": 16384,
                                                        "cpm_report": 2048, "webweaver": 40000, "react": 800,
-                                                       "selfask": 256, "searcho1": 8192}
+                                                       "selfask": 256, "searcho1": 8192,
+                                                       "belief_dra": 8192}
 
 #: The OpenRouter hosts each agent's calls are pinned to (no fallback: a run
 #: never moves to an unchecked host).  gpt-oss: these three parsed every
@@ -453,12 +517,23 @@ AGENT_OPENROUTER_PROVIDER: Dict[str, Dict[str, Any]] = {
 AGENT_TOP_LOGPROBS = 20
 
 
+#: The served name of the uncertainty-aware agent's LLM on its vLLM server:
+#: this prefix and the weights' name (or the trained checkpoint's path).
+BELIEF_DRA_SERVED_PREFIX = "belief_dra/"
+
+
 def agent_server_model(agent_model: str, llm_model: str) -> str:
     """The model id the vLLM server of *agent_model* (CLI or internal name)
     serves, its spec's name in ``reasoner_component.vllm_server.registry``:
-    the oss agent's server serves ``openai/<llm_model>``, every other agent's
-    *llm_model*."""
-    return f"openai/{llm_model}" if AGENT_MODEL_ALIAS.get(agent_model, agent_model) == "oss" else llm_model
+    the oss agent's server serves ``openai/<llm_model>``, the
+    uncertainty-aware agent's ``belief_dra/<llm_model>``, every other
+    agent's *llm_model*."""
+    agent = AGENT_MODEL_ALIAS.get(agent_model, agent_model)
+    if agent == "belief_dra":
+        # Its base LLMs are also uq models (one spec per served name): the
+        # agent's server serves them under a name of its own.
+        return f"{BELIEF_DRA_SERVED_PREFIX}{llm_model}"
+    return f"openai/{llm_model}" if agent == "oss" else llm_model
 
 
 def agent_sampling(agent_model: str) -> Dict[str, Any]:

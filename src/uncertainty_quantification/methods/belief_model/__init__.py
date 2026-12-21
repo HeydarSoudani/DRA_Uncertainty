@@ -15,10 +15,11 @@ Layout:
     text/           matching, passages (the agent's side as the belief model reads
                     it; the saved trajectory and the agent's turns are
                     ``uncertainty_quantification.shared``)
-    views/          belief_text (the belief as prompt text), log_view
+    views/          belief_text (the belief as prompt text, and as an agent's block), log_view
     eval_signals/   retrieval_gain (evaluation only)
     prompts/        system prompts and user templates
     method.py       BeliefModelUQ: the method of the uq stage (its files, its view)
+    live.py         LiveBelief: the belief model in an agent's loop (its belief block)
 
 Code outside the package imports from here, never from a module path.
 """
@@ -39,6 +40,7 @@ from .init.sources import BankedBeliefSource, BeliefSource, LLMBeliefSource, bel
 from .update.final_score import parse_final_score
 from .views.log_view import belief_md, init_md, verbose_print_belief, verbose_print_init
 from .belief_model import build_belief_model, call_failed
+from .live import BeliefFailed, LiveBelief, save_live_belief
 
 # The names code outside the package uses (and ``method.py``, through
 # ``from . import``).
@@ -56,4 +58,6 @@ __all__ = [
     "belief_md", "init_md", "verbose_print_belief", "verbose_print_init",
     # entry point
     "build_belief_model", "call_failed",
+    # live: the belief model in an agent's loop
+    "BeliefFailed", "LiveBelief", "save_live_belief",
 ]

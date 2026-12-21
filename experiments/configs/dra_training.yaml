@@ -1,0 +1,67 @@
+# Settings of the uncertainty-aware agent's training (experiments/training/train_dra_model.py;
+# src/training_component/dra_model/shared/config.py holds the same sections and keys, an unknown one is an error).
+# The agent thinks, searches and after every search reads the belief a frozen belief model holds
+# (a <belief_state> block); only the agent is trained.
+#
+# Values marked (GPU: not checked) are first choices from the literature and the belief model's
+# training, not yet measured on a GPU here.
+
+shared:
+  training_data_config: experiments/configs/training_data.yaml  # its `runs` section: the training datasets, the retriever and the inference config (its agent_models / agent_backend name the frozen agents' runs and are not read here)
+  dra_teacher: belief_dra_27b         # --dra-teacher: the teacher agent, an --agent-model of dra_inference (utils.models.TEACHER_DRA_MODELS; Qwen3.8-27B-FP8)
+  teacher_backend: vllm               # --teacher-backend: where the teacher agent runs (dra_inference --agent-backend; api needs an OpenRouter route for it, there is none yet)
+  dra_student: belief_dra_9b          # --dra-student: the student, a base --agent-model of dra_inference (utils.models.STUDENT_DRA_MODELS; Qwen3.5-9B)
+  belief_model: qwen3.8_27b           # --belief-model: the frozen belief model, a --uq-model of dra_inference (base or trained), or none = the same training without the belief block (the control)
+  belief_backend: vllm                # vllm | api: where the belief model runs (vllm: a server of its own beside the agent's, the job needs 2 GPUs or more; api: OpenRouter)
+  seed: 0
+  max_seq_len: 32768                  # longest student sequence in tokens: a longer SFT conversation is left out, an RL turn whose prompt reaches it ends the rollout (GPU: not checked; the first thing to measure against the teacher's conversation lengths, sft prints them)
+
+generate_stage:
+  workers: null                       # queries the teacher runs at once (dra_inference's workers override; null = auto)
+  quiet: false                        # true: dra_inference --quiet; --quiet sets it
+
+samples_prepare:
+  max_searches: null                  # an SFT sample has at most this many searches; null = no cap (the token cap is shared.max_seq_len, applied by stage sft)
+
+sft:
+  lora_r: 64
+  lora_alpha: 128
+  lora_dropout: 0.05
+  lora_target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]  # attention, Gated DeltaNet, MLP (as the belief model's training)
+  learning_rate: 1.0e-4               # --lr; the usual LoRA rate
+  seed: 0                             # --seed; LoRA init, dropout and sample order
+  num_epochs: 3                       # --epochs; the epoch with the lowest validation loss is merged
+  query_fraction: 1.0                 # --fraction; share of the queries of each dataset, train and val alike, in (0, 1]
+  early_stopping_patience: null       # --patience; null = off; N = stop after N epochs in a row without a lower validation loss
+  global_batch_size: 8                # conversations per optimizer step (a conversation is one long sequence) (GPU: not checked)
+  warmup_ratio: 0.03
+  logging_steps: 5
+  max_tokens_per_micro_batch: null    # tokens per forward pass; null = shared.max_seq_len (one long conversation per pass)
+  gradient_checkpointing: true        # share of the decoder layers recomputed in the backward pass (0-1; true = 1)
+
+rl:
+  init_model: null                    # --init-model (required): a finished sft run of the student, by its run name (e.g. qwen3.8_27b_vllm_lr0.0001_s0_ep3) or served name
+  num_iterations: 200
+  questions_per_batch: 16             # train questions per iteration
+  group_size: 4                       # rollouts per question (advantage = reward - the group's mean)
+  temperature: 1.0                    # training rollout temperature, the only sampling setting besides the inference stop strings (no top-p / top-k cut, so the sampled log-probs are the policy's); validation samples as dra_inference (belief_dra: 0.6, top-p 0.95, top-k 20), seeded per question
+  max_turns: null                     # a rollout's turn cap, in code only (never stated to the policy); reaching it ends the rollout with reward 0; null = the inference config's max_iteration (100), as the teacher and the evaluation run
+  max_turn_tokens: 8192               # most tokens of one sampled turn (reasoning and action): dra_inference's per call for belief_dra (utils.models.AGENT_MAX_TOKENS_PER_CALL)
+  turns_per_trajectory: 8             # turns of a trajectory the policy gradient is taken on (a random pick); null = every turn (GPU: not checked)
+  judge_model: null                   # the reward's judge; null = the evaluation's default judge
+  lora_r: 64                          # a fresh LoRA on the start model (targets: sft.lora_target_modules), no dropout
+  lora_alpha: 128
+  learning_rate: 1.0e-5
+  ppo_epochs: 1
+  ppo_mini_batch_trajectories: 16     # trajectories per optimizer step (64 rollouts: 4 steps per iteration)
+  clip_ratio_low: 0.2
+  clip_ratio_high: 0.2
+  clip_ratio_c: 3.0
+  grad_clip: 1.0
+  max_tokens_per_micro_batch: null    # tokens per forward pass (padded rows x the longest); null = shared.max_seq_len
+  gradient_checkpointing: true
+  val_every: 10                       # validation every val_every iterations (and before training): the inference sampling on the val questions, accuracy picks the iteration merged
+  val_max_questions: 100              # a seeded pick of the val questions; null = all
+  vllm_gpu_memory_utilization: 0.45   # the engine's share of the student's GPU (the trainer and the retriever's encoder use the rest) (GPU: not checked)
+  vllm_max_num_seqs: 64
+  save_every: 1

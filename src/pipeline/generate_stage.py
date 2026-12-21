@@ -70,6 +70,9 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
     # to its copy i mod copies, so a query's turns reuse that copy's prefix
     # cache (vLLM's own balancer sends each request to the least busy copy).
     copies = kwargs.get("agent_copies") or 0
+    # The uncertainty-aware agent: one live belief model per agent, on one
+    # shared belief source (None each: no belief block).
+    beliefs = live_beliefs(plan, kwargs, workers)
 
     def new_agent(i: int):
         return build_agent(
@@ -90,6 +93,7 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
             max_passage_tokens=kwargs["max_passage_tokens"],
             dp_rank=i % copies if copies > 1 else None,
             request_timeout=kwargs["request_timeout"],
+            belief=beliefs[i],
         )
 
     agents = [new_agent(0)]
@@ -130,6 +134,46 @@ def run_generate_stage(plan: RunPlan, agent_model: str, llm_model: str, verbose:
     models.clear()
     # 3) Collect, return GPU memory to CUDA, stop the vLLM servers.
     release_gpus(kwargs.get("vllm_manager"), kwargs["stage_gpus"], kwargs.get("cuda_visible_devices_before"))
+    # The belief model's server of the uncertainty-aware agent, started
+    # beside the agent's (experiments/inference/dra_inference.py): stopped
+    # here, so the uq stage of --stage all finds its GPUs and port free.
+    if kwargs.get("belief_server") is not None:
+        kwargs["belief_server"].close()
+
+
+def live_beliefs(plan: RunPlan, kwargs: dict, n: int) -> list:
+    """*n* live belief models of the uncertainty-aware agent
+    (``uncertainty_quantification.methods.belief_model.LiveBelief``), one
+    per agent thread (its own client and token meter), on one belief source
+    (the beliefs each made from the question by the belief model and banked:
+    ``pipeline.run_config.AGENT_BELIEF_SOURCE``); ``[None] * n`` without
+    ``kwargs["agent_belief"]`` (another agent, or its run without the
+    block)."""
+    belief = kwargs.get("agent_belief")
+    if not belief:
+        return [None] * n
+    from data_component.layout import DATASET_SPECS
+    from uncertainty_quantification.methods.belief_model import (
+        LiveBelief, belief_llm, build_belief_model, build_belief_source,
+    )
+
+    from .run_config import AGENT_BELIEF_SOURCE
+    source = build_belief_source(plan.dataset, plan.split, belief_model=belief["model"],
+                                 max_beliefs=kwargs["max_beliefs"], belief_source=AGENT_BELIEF_SOURCE,
+                                 data_root=kwargs.get("data_path"))
+    source.prepare()
+    print(f"Belief model of the agent: {belief['model']} ({belief['backend']}), beliefs made from the question")
+
+    def one() -> "LiveBelief":
+        llm = belief_llm(belief["model"])
+        return LiveBelief(build_belief_model(
+            source, update_llm=llm, score_llm=llm, model=belief["model"],
+            query_shape=DATASET_SPECS[plan.dataset].query_shape,
+            max_passage_tokens=kwargs["max_passage_tokens"], qrels=plan.qrels,
+            token_meter=getattr(llm, "token_meter", None),
+        ))
+
+    return [one() for _ in range(n)]
 
 
 def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, agent_model: str, llm_model: str,
@@ -143,7 +187,7 @@ def _run_sequential(agent, query_items: List[Tuple[str, str]], plan: RunPlan, ag
     # A query ending once the servers are stopping (SIGTERM) is not saved:
     # it may have failed by the stop (as in _run_threads).
     manager = kwargs.get("vllm_manager")
-    keep = StopFlags(manager.stopping if manager is not None else None).keep
+    keep = StopFlags(manager.stopping if manager is not None else None, kwargs.get("belief_stopping")).keep
     bars = None if verbose else WorkerBars(len(query_items), "Worker")
     for idx, (query_id, query_text) in enumerate(query_items, 1):
         status_cb = None
@@ -194,7 +238,7 @@ def _run_threads(agents: list, query_items: List[Tuple[str, str]], plan: RunPlan
     # A query ending after an interrupt's second one, or once the servers
     # are stopping, is not saved (it may have failed by the stop).
     manager = kwargs.get("vllm_manager")
-    flags = StopFlags(manager.stopping if manager is not None else None)
+    flags = StopFlags(manager.stopping if manager is not None else None, kwargs.get("belief_stopping"))
 
     def run_worker(worker: int) -> None:
         agent = agents[worker]

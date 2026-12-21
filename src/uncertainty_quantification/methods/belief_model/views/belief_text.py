@@ -91,6 +91,13 @@ def proposals_line(state: Any, k: int, label: str = "proposed") -> Optional[str]
     return f"{label}: " + ", ".join(names) if names else None
 
 
+def format_statements(state: Any) -> str:
+    """Every belief of *state* as an agent reads it (``live.LiveBelief``,
+    the belief block of its turns): its id and statement, one line each,
+    without the passages and the proposals."""
+    return "\n".join(f"{c.id}: {belief_statement(state, k)}" for k, c in enumerate(state.beliefs))
+
+
 def format_belief(state: Any) -> str:
     """Every belief of *state* (the belief update's and the final scorer's
     view): its id and statement, the passages assigned to its candidates

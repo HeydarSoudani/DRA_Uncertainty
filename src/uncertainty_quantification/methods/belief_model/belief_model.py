@@ -17,6 +17,7 @@ from .eval_signals.retrieval_gain import RetrievalGainSignal
 from .update.final_score import LLMFinalScorer, build_final_scorer
 from .update.signal import BeliefUpdateSignal
 from .update.updater import LLMBeliefUpdater, build_belief_updater
+from .views.belief_text import format_statements
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ def build_belief_model(belief_source: BeliefSource, *, update_llm: Any, score_ll
                        qrels: Optional[Dict[str, Dict[str, Any]]] = None,
                        token_meter: Any = None) -> "BeliefModel":
     """The belief model of the uq method (``method.BeliefModelUQ``) and of
-    belief training (``belief_model_training.shared.chain``), built in one
+    belief training (``training_component.belief_model.shared.chain``), built in one
     place: the belief updater on *update_llm*, the final scorer on
     *score_llm* (none for a report: s_T is the certainty of b_T), both
     under the name *model*, on *belief_source*.  The two clients are one
@@ -140,6 +141,14 @@ class BeliefModel:
             "belief_info": self._belief_info,
             "num_relevant": self._retrieval_gain.num_relevant,
         }
+
+    def statements(self) -> Optional[str]:
+        """The current belief as an agent reads it
+        (``views.belief_text.format_statements``: each belief's id and
+        statement, one line each); None without beliefs."""
+        if not self._tracks_state:
+            return None
+        return format_statements(self._belief.state)
 
     def meta(self) -> Dict[str, Any]:
         """Per-sample information for the meta line of the saved file.  The

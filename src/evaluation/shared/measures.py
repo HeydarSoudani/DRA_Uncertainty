@@ -1,5 +1,5 @@
 """The measures of the evaluation, one copy each (``auroc`` and ``brier``
-also used by ``belief_model_training.rl``).
+also used by ``training_component.belief_model.rl``).
 
     auroc         AUROC of a score for a binary label (Mann-Whitney U, ties
                   as halves); NaN when one class is missing

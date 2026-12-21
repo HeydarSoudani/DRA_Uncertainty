@@ -1,8 +1,8 @@
 # ============================================================================
 # Settings of experiments/training/train_belief_model.py (belief model
-# training, agent frozen; src/belief_model_training).  One section per stage
+# training, agent frozen; src/training_component/belief_model).  One section per stage
 # (uq_stage: stage teacher) plus `shared`.  The keys are the dataclass fields
-# of src/belief_model_training/shared/config.py.
+# of src/training_component/belief_model/shared/config.py.
 #
 # The training data (the training datasets, their train / val split, the
 # generated runs) is made by experiments/training/create_training_data.py with
@@ -54,7 +54,7 @@ uq_stage:
 # A split's episodes serve both phases: the SFT samples come from the episodes the teacher ran on, the RL
 # episodes from every generated episode.  First the stage banks the teacher's gold beliefs no uq run made
 # (LLM calls, banked ones read): those of the RL episodes kept.  The SFT samples are the teacher's good calls only (the student learns its
-# good behavior), judged with the belief model's component metrics (src/belief_model_training/samples_prepare/rules.py);
+# good behavior), judged with the belief model's component metrics (src/training_component/belief_model/samples_prepare/rules.py);
 # each sample has a bucket (the situation it shows):
 #   1. clean call: the reply passed the format gate, and an update reply has no UNCLEAN_REPLY issue
 #      (an unclean or retried reply is no sample; the belief carried on is the fixed one);

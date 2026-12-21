@@ -27,13 +27,19 @@ def build_run_name_for_pipeline(agent_model: str, llm_model: str, **kwargs) -> s
     Dataset/retriever/query_key info lives in the parent dataset_dir; the
     fixed searcher config lives in the run_config.json sidecar.
     """
-    from utils.models import resolve_agent_backend, model_display_name
+    from utils.models import AGENT_MODEL_ALIAS, resolve_agent_backend, model_display_name
 
     name = agent_model
     if agent_model == "react":
         name = "react_w_plan" if kwargs.get("use_plan", False) else "react_wo_plan"
     backend, _slug = resolve_agent_backend(agent_model, kwargs["agent_backend"])
-    return f"{name}_{backend}_{model_display_name(llm_model)}"
+    name = f"{name}_{backend}_{model_display_name(llm_model)}"
+    if AGENT_MODEL_ALIAS.get(agent_model, agent_model) == "belief_dra":
+        # The uncertainty-aware agent: one folder per frozen belief model
+        # (--belief-model), and one for its runs without the belief block.
+        belief = kwargs.get("agent_belief")
+        name += f"_belief-{belief['label']}" if belief else "_nobelief"
+    return name
 
 
 #: Sections of ``run_config.json`` that the trajectories of one run
@@ -91,6 +97,49 @@ def build_run_config(agent_model: str, llm_model: str, *, dataset: str, split: s
     # temperature): recorded as sent.
     sampling = agent_sampling(agent_model)
     max_output_tokens = effective_max_output_tokens(agent_model, kwargs["max_output_tokens_total"])
+    config = _run_config(agent_model, llm_model, backend, slug, sampling, max_output_tokens,
+                         dataset=dataset, split=split, query_key=query_key, **kwargs)
+    from utils.models import AGENT_MODEL_ALIAS
+    if AGENT_MODEL_ALIAS.get(agent_model, agent_model) == "belief_dra":
+        # The frozen belief model whose belief the agent reads every turn
+        # (None: its run without the block); locked with the agent section.
+        config["agent"]["belief"] = agent_belief_section(kwargs.get("agent_belief"), dataset,
+                                                         kwargs.get("max_beliefs"))
+    return config
+
+
+#: The beliefs of the uncertainty-aware agent's belief model: made by the
+#: model from the question (silver), never from the dataset's annotations,
+#: which would show the agent the structure of the gold answer.
+AGENT_BELIEF_SOURCE = "silver"
+
+
+def agent_belief_section(belief: Optional[Dict[str, Any]], dataset: str,
+                         max_beliefs: Optional[int]) -> Optional[Dict[str, Any]]:
+    """The ``agent.belief`` section of a run of the uncertainty-aware agent:
+    its belief model (*belief*: ``--belief-model``'s route, ``name``,
+    ``model``, ``label``, ``backend``), the source of its beliefs, the
+    belief cap, the schema of its records and the OpenRouter hosts of its
+    calls; None without a belief model."""
+    if not belief:
+        return None
+    from data_component.layout import effective_belief_source
+    from uncertainty_quantification.methods.belief_model.method import SCHEMA_VERSION
+    from uncertainty_quantification.shared.uq_llm import precision_pin
+    return {
+        "name": belief["name"], "model": belief["model"], "label": belief["label"], "backend": belief["backend"],
+        "belief_source": AGENT_BELIEF_SOURCE,
+        "belief_source_effective": effective_belief_source(AGENT_BELIEF_SOURCE, dataset),
+        "max_beliefs": max_beliefs,
+        "schema_version": SCHEMA_VERSION,
+        "openrouter_provider": precision_pin(belief["model"]),
+    }
+
+
+def _run_config(agent_model: str, llm_model: str, backend: str, slug: Optional[str], sampling: Dict[str, Any],
+                max_output_tokens: int, *, dataset: str, split: str, query_key: str, **kwargs) -> Dict[str, Any]:
+    """:func:`build_run_config`'s sections."""
+    from utils.models import AGENT_TOP_LOGPROBS, agent_tokens_per_call, model_display_name
     return {
         "dataset": {
             "dataset": dataset,

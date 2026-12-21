@@ -366,7 +366,9 @@ def server_command(spec: ServerSpec, tp_size: int, dp_size: int = 1) -> List[str
     (vLLM data parallel: one port, the requests spread over the copies)."""
     weights = served_weights(spec.model)
     cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", weights, "--port", str(spec.port)]
-    if weights != spec.model:
+    if spec.served_name:
+        cmd += ["--served-model-name", spec.served_name]
+    elif weights != spec.model:
         # Clients ask for the HF name, not the staged path.
         cmd += ["--served-model-name", spec.model]
     cmd += [
