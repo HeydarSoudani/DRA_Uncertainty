@@ -61,11 +61,11 @@ pass another file with `--config`. `--retriever` and `--agent-backend` overwrite
 `runs.agent_backend` (they name the runs stage generate makes), `--quiet` overwrites `generate.quiet`. Launchers:
 `scripts/experiments/run_create_training_data_gpu.sh` (data_relevance, generate) and
 `scripts/experiments/run_create_training_data_cpu.sh` (data_prepare, and data_relevance on api), as the dra_inference
-ones: settings at the top (plain values, every flag), run directly from any folder (not through sbatch, which they
-refuse); the script submits itself with what the stage needs and runs from the repo root, job named after the run.
-GPU script: GPUS H100s for generate (glm, oss_120b or every agent: GPUS >= 2), data_relevance a GPU only for the fact
-LLM (frames, webshaper, openresearcher), none (rome) when the stage's model is on api; 8 h. CPU script: CPUS CPUs, 2 GB
-each.
+ones: settings at the top (plain values, every flag), run directly from any folder (not through sbatch); the
+script submits itself and runs from the repo root. GPU script: job name, time, GPUs, CPUs, memory and partition are its
+`#SBATCH` lines, nothing in the script changes them; it stops when `--gpus` is too low: generate 1 (glm, oss_120b or
+every agent: 2), data_relevance 1 for the fact LLM (frames, webshaper, openresearcher), else 0. CPU script: its
+`#SBATCH` lines too, on staging.
 
 | Stage | Does | Flags | Output |
 |---|---|---|---|
@@ -86,9 +86,8 @@ overwrite their YAML keys. The teacher's backend, passed to dra_inference as its
 a flag left out keeps the YAML value.
 Launchers: `scripts/experiments/run_train_belief_model_gpu.sh` (teacher, samples_prepare, sft, rl)
 and `scripts/experiments/run_train_belief_model_cpu.sh` (teacher on api; samples_prepare, which reads the runs of `TEACHER_BACKEND`, default vllm, and calls no LLM once every gold belief is banked), as the data creation ones.
-GPU script: GPUS H100s for a stage whose model is on vllm (sft: always one GPU, one run per job, `LR`, `SEED`, `EPOCHS`;
-rl: one rank per GPU, any of 1-4); sft 12 h, rl 24 h,
-others 8 h. CPU script: CPUS CPUs, 2 GB each. Each stage gets only the flags it takes (the scripts' FLAGS
+GPU script: resources from its `#SBATCH` lines, 1 GPU or more (sft: one GPU, one run per job, `LR`, `SEED`, `EPOCHS`;
+rl: one rank per GPU, any of 1-4); sft takes ~2 h per epoch on all queries. CPU script: its `#SBATCH` lines too, on staging. Each stage gets only the flags it takes (the scripts' FLAGS
 lists mirror STAGE_FLAGS of the Python script: keep them in step); the stages with `--quiet` always get it.
 
 | Stage | Does | Flags | Output |

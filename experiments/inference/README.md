@@ -19,20 +19,21 @@ covers how to run it, the uncertainty methods (the belief model in detail), how 
 ## Running
 
 On Slurm, edit the settings at the top of the wrapper (`DATASET` / `SUBSET` / `RETRIEVER` / `AGENT_MODEL` / `STAGE` /
-`UQ_METHOD` / `GPUS` ...; plain values, the environment does not override them) and run it directly, from any folder
-(not through `sbatch`, which it refuses): outside a job it submits itself with the resources of `AGENT_BACKEND`
-(generate) or `UQ_METHOD` (uq: each method's backend, see [uq model backends](#uq-model-backends-vllm-and-api)) and
-runs from the repo root (inside a job, e.g. an interactive node, it runs in place on that job's resources):
+`UQ_METHOD` ...; plain values, the environment does not override them) and run it directly, from any folder
+(not through `sbatch`): outside a job it submits itself. The job name, time, GPUs, CPUs, memory and
+partition are the wrapper's `#SBATCH` lines, which nothing in the script changes; it only stops when `--gpus` is too low for the
+settings (each method's backend: [uq model backends](#uq-model-backends-vllm-and-api)). It runs from the repo root
+(inside a job, e.g. an interactive node, it runs in place on that job's resources):
 
 ```bash
-bash scripts/experiments/run_dra_inference_gpu.sh   # what it asks for, by the settings:
-#   STAGE=generate AGENT_BACKEND=vllm         GPUS H100s: agent server + retriever (oss_20b fits one; glm, oss_120b want 2+)
-#   STAGE=generate AGENT_BACKEND=api          1 H100 (the retriever's) and its 16 CPUs
-#   STAGE=uq UQ_METHOD=verbalized_confidence  no GPU (rome); also rupa, p_true, dog on api: CPU and OpenRouter methods
+bash scripts/experiments/run_dra_inference_gpu.sh   # the GPUs to set in #SBATCH --gpus, by the settings:
+#   STAGE=generate AGENT_BACKEND=vllm         1+ H100s: agent server + retriever (oss_20b fits one; glm, oss_120b want 2+)
+#   STAGE=generate AGENT_BACKEND=api          1 H100 (the retriever's)
+#   STAGE=uq UQ_METHOD=verbalized_confidence  no GPU; also rupa, p_true, dog on api: CPU and OpenRouter methods
 #   STAGE=uq UQ_METHOD=tracer                 1 H100: tracer, tracer_text, saup or a sampling method
-#   STAGE=uq UQ_METHOD=belief_model,crg       GPUS H100s: the uq model's vLLM server
-#   STAGE=eval                                no GPU (rome)
-bash scripts/experiments/run_dra_inference_cpu.sh   # uq (every LLM on OpenRouter) and eval: CPUS CPUs, 7 GB each
+#   STAGE=uq UQ_METHOD=belief_model,crg       1+ H100s: the uq model's vLLM server
+#   STAGE=eval                                no GPU (run_dra_inference_cpu.sh)
+bash scripts/experiments/run_dra_inference_cpu.sh   # uq (every LLM on OpenRouter) and eval, on staging: ~7 GB per CPU
 ```
 
 Underlying command:
@@ -168,8 +169,8 @@ GPUs (`src/pipeline/resources.py`, `plan_layout` in `src/reasoner_component/vllm
 
   A model that does not fit the GPUs even with 8 GB of KV cache stops the run before its server starts (e.g.
   `oss_120b` or `glm` on one or two 40 GB A100s). Step 5 prints a warning: its small KV cache may preempt the
-  threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's:
-  `AGENT_BACKEND=api scripts/experiments/run_dra_inference_gpu.sh` asks for one. A GPU that no server or retriever of the run uses
+  threads' requests, more GPUs avoid it. `bm25` needs no GPU. An API agent needs one GPU, the retriever's
+  (`#SBATCH --gpus=1` in `scripts/experiments/run_dra_inference_gpu.sh`). A GPU that no server or retriever of the run uses
   gets a warning (it stays idle).
 - The retriever and rerankers load while the vLLM servers start, unless they share a GPU with a starting server
   (then once it runs). `OSS_API_BASE` / `GLM_API_BASE` (`<AGENT>_API_BASE`) point the agent at a server of yours
@@ -358,9 +359,9 @@ on a model with `vllm` only they run under a server of their own:
 | on an `api` run | the uq model on every GPU, each copy keeping free the retriever's encoder and in-process rerankers (e.g. 20 GB for qwen3_emb_8b), those on the last GPU |
 | on a `vllm` run | the uq model on the fewest GPUs that hold it (one copy), the run's agent server and retriever on the others (2 GPUs or more; 1 stops) |
 
-`scripts/experiments/run_dra_inference_gpu.sh` asks SLURM for this when it submits itself (`UQ_METHOD`, `UQ_MODEL`, `GPUS`). Weights
+`scripts/experiments/run_dra_inference_gpu.sh` takes its GPUs from its `#SBATCH --gpus` line and stops when they are too few. Weights
 come from `$DRA_MODELS_DIR/<org>--<model>/` when pre-staged there, else from the Hugging Face cache.
-`$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server, and the script requests
+`$UQ_VLLM_API_BASE` points the clients at a server of your own: the stage starts no server and needs
 no GPU for it. A base uq model's belief bank key is its `--uq-model` name (e.g. `qwen3.8_27b`), the same on `vllm`
 and `api`, so both backends read the same beliefs; a trained belief model's names the checkpoint its server loads
 (`{model}@{path}`), so a bank is read without the server.
