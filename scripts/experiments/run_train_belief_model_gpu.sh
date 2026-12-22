@@ -5,7 +5,7 @@
 #SBATCH --gpus=2
 #SBATCH --cpus-per-task=16
 #SBATCH --partition=gpu_a100
-#SBATCH --time=6:00:00
+#SBATCH --time=7:00:00
 #SBATCH --mem=240GB
 #SBATCH --output=script_logging/%x_%j.out
 
@@ -13,7 +13,7 @@
 SCRIPT=$(realpath "$0")
 [[ -f scripts/_activate.sh ]] || cd "$(dirname "$SCRIPT")/../.." || exit 1
 
-DATASET=webshaper                 # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; samples_prepare: a comma list (pooled), empty = runs.training_datasets
+DATASET=openresearcher            # infoseek_hard | frames | webshaper | openresearcher | trqa_wiki12_val | trqa_ecommerce_val; samples_prepare: a comma list (pooled), empty = runs.training_datasets
 SUBSET=train                      # train | val, or a comma list run in order; samples_prepare: empty = both
 AGENT_MODEL=oss_20b               # oss_20b | glm | oss_120b, or a comma list (samples_prepare: pooled); empty = every agent of the YAML
 STAGE=teacher                     # teacher | samples_prepare | sft | rl

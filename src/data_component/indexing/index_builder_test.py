@@ -504,3 +504,5 @@ if __name__ == "__main__":
 # python src/data_component/indexing/index_builder_test.py --dataset trqa_test
 # python src/data_component/indexing/index_builder_test.py --dataset ragtime
 # python src/data_component/indexing/index_builder_test.py --dataset infoseek_hard
+
+# python src/data_component/indexing/index_builder_test.py --dataset musique 

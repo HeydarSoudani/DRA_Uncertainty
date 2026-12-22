@@ -46,7 +46,7 @@ set -euo pipefail
 
 PARTITION="${1:-a100}"
 TIME="${TIME:-1:00:00}"
-GPUS="${GPUS:-1}"
+GPUS="${GPUS:-2}"
 
 case "$PARTITION" in
     a100|gpu_a100) PART=gpu_a100; CPUS_PER_GPU=18; MEM_PER_GPU=120 ;;
