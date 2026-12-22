@@ -27,6 +27,8 @@ Used by both trainings (``training_component.belief_model.rl.rollout``,
 
 import asyncio
 import itertools
+import math
+import os
 import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -76,6 +78,13 @@ class _EngineClient:
         self._engine._run(self._engine.llm.finish_weight_update(weight_version))
 
 
+def sync_buffer_bytes(metas) -> int:
+    """The bytes of a weight-transfer chunk: ``SYNC_BUFFER_BYTES``, or the
+    largest tensor of *metas* when it is larger (a tensor is never split;
+    Qwen3.5-4B's embedding table is 1.27 GB)."""
+    return max([SYNC_BUFFER_BYTES, *(math.prod(m.shape) * m.dtype.itemsize for m in metas)])
+
+
 def _local_ipc_sender(client: _EngineClient, source: Any):
     """vLLM's IPC trainer engine for this rank's own engine: vLLM merges the
     IPC handles of every trainer rank for one engine spread over them; here
@@ -91,7 +100,7 @@ def _local_ipc_sender(client: _EngineClient, source: Any):
         def _post_send_sync() -> None:
             torch.cuda.ipc_collect()
 
-    info = IPCTrainerInitInfo(rank=0, packed=True, packed_buffer_size_bytes=SYNC_BUFFER_BYTES)
+    info = IPCTrainerInitInfo(rank=0, packed=True, packed_buffer_size_bytes=sync_buffer_bytes(source.metadata))
     return LocalIPCSender.trainer_init(info, client=client, source=source)
 
 
@@ -132,6 +141,10 @@ class AsyncRolloutEngine:
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="vllm-loop", daemon=True)
         self._thread.start()
+
+        # The CUDA IPC handles of a weight update reach the engine's process pickled: vLLM refuses that
+        # without this flag.  Only this process and its own child engine talk (no network API).
+        os.environ["VLLM_ALLOW_INSECURE_SERIALIZATION"] = "1"
 
         async def create():
             from vllm.engine.arg_utils import AsyncEngineArgs
