@@ -8,8 +8,8 @@
 # Two modes (auto-detected):
 #
 #   1. LAUNCH (run from a login node, outside any allocation):
-#        bash scripts/run_interactive_node_gpu.sh        # h100 (default)
-#        bash scripts/run_interactive_node_gpu.sh a100
+#        bash scripts/run_interactive_node_gpu.sh        # a100 (default)
+#        bash scripts/run_interactive_node_gpu.sh h100
 #      One partition per job: Snellius rejects a shared (non-exclusive) job
 #      submitted to gpu_h100,gpu_a100 together.
 #      Grabs an interactive node (1 GPU by default, GPUS=N for more) and drops
@@ -44,7 +44,7 @@ fi
 # ── LAUNCH mode: on a login node, grab an interactive node ────────────────────
 set -euo pipefail
 
-PARTITION="${1:-h100}"
+PARTITION="${1:-a100}"
 TIME="${TIME:-1:00:00}"
 GPUS="${GPUS:-1}"
 

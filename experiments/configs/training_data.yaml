@@ -46,11 +46,11 @@ data:
   # Split: shares of every query of every dataset, made here so every training pipeline holds out the same
   # queries.  A query keeps its split as the dataset grows; the new ones
   # fill the split furthest below its share.  Recorded in stats.json; other
-  # shares are refused; to change them, remove the 'split' section of
-  # stats.json (the next build re-splits every query).
+  # shares are refused; to change them, give --val-percent (it overwrites this section):
+  # only the queries one split has too many of move to the other.
   split:
-    train: 0.9                        # what a training pipeline trains on, in every phase (belief model training: SFT and RL both)
-    val: 0.1                          # the hold-out every training pipeline validates on, never trained on
+    train: 0.95                       # what a training pipeline trains on, in every phase (belief model training: SFT and RL both)
+    val: 0.05                         # the hold-out every training pipeline validates on, never trained on
 
   # Fact LLM of frames, webshaper and openresearcher (--fact-model): one call per
   # question; frames: the properties the question needs from each gold page (values

@@ -212,11 +212,11 @@ if __name__ == "__main__":
 
 # Training data (the datasets, their train / val split, the generated runs): experiments/training/create_training_data.py
 
-# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset train,val --quiet --limit 70
-# python experiments/training/train_belief_model.py --stage teacher --dataset webshaper --subset val --quiet --limit 50
-# python experiments/training/train_belief_model.py --stage teacher --dataset frames --subset train,val --quiet --limit 50
-# python experiments/training/train_belief_model.py --stage teacher --dataset openresearcher --subset train,val --quiet --limit 50
-# python experiments/training/train_belief_model.py --stage teacher --dataset trqa_wiki12_val --subset train,val --quiet --limit 50
+# python experiments/training/train_belief_model.py --stage teacher --dataset infoseek_hard --subset train --quiet --limit 70
+# python experiments/training/train_belief_model.py --stage teacher --dataset webshaper --subset train --quiet --limit 50
+# python experiments/training/train_belief_model.py --stage teacher --dataset frames --subset train --quiet --limit 50
+# python experiments/training/train_belief_model.py --stage teacher --dataset openresearcher --subset train --quiet --limit 50
+# python experiments/training/train_belief_model.py --stage teacher --dataset trqa_wiki12_val --subset train --quiet --limit 50
 
 # python experiments/training/train_belief_model.py --stage samples_prepare --dataset infoseek_hard,frames,webshaper,openresearcher --agent-model oss_20b
 

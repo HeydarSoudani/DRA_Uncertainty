@@ -144,11 +144,14 @@ def prepare(cfg: BuildConfig, paths: DatasetPaths) -> None:
     run(cfg, paths)
 
 
-def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] = None) -> None:
+def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] = None,
+                    resplit: bool = False) -> None:
     """Stage data_relevance of the dataset of *paths*
     (``pipeline/relevance.py``); incremental: *limit* processes the next N
     prepared questions not processed yet (0: none, the dataset files are
-    rewritten; None: all of them)."""
+    rewritten; None: all of them).  *resplit* (``--val-percent``): move
+    queries between the splits when *cfg*'s shares are not the recorded
+    ones (``pipeline/splits.py``); else other shares are refused."""
     from .pipeline.relevance import build_relevance as run
 
     # LiteLLM and its HTTP client log every call of the writer and the judge at INFO.
@@ -156,4 +159,4 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
         logging.getLogger(name).setLevel(logging.WARNING)
     lock = _lock(paths.raw)  # noqa: F841 - held until exit
     print(f"[stage data_relevance] {paths.dataset}: build folder {paths.raw}, dataset {paths.queries}, {paths.qrels}")
-    run(cfg, paths, limit)
+    run(cfg, paths, limit, resplit)

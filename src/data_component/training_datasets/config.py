@@ -62,12 +62,20 @@ class WebConfig:
 @dataclass
 class SplitConfig:
     """The shares of the full queries of a dataset in the splits ``train``
-    and ``val`` (``pipeline/splits.py``), summing to 1."""
-    train: float = 0.9
-    val: float = 0.1
+    and ``val`` (``pipeline/splits.py``), summing to 1.  ``--val-percent``
+    overwrites them (:meth:`of_val_percent`) and re-splits a dataset split
+    with other ones."""
+    train: float = 0.95
+    val: float = 0.05
 
     def shares(self) -> Dict[str, float]:
         return {name: getattr(self, name) for name in TRAINING_SPLITS}
+
+    @classmethod
+    def of_val_percent(cls, percent: float) -> "SplitConfig":
+        """*percent* % of the queries in ``val``, the others in ``train``."""
+        val = round(percent / 100, 6)
+        return cls(train=round(1 - val, 6), val=val)
 
 
 #: The fact LLM: the teacher belief model of training, a uq model name

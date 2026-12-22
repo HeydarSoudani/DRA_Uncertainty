@@ -12,6 +12,7 @@ teacher).
 
     preflight  the memories of the fact LLM and the judge hold no other
                model or prompts, the split shares are the recorded ones
+               (unless ``--val-percent`` asks for a re-split)
                (the dataset's ``FACTS`` and ``JUDGE`` say which it uses)
     build      the dataset's rows and qrels (``datasets/{dataset}/relevance.py``,
                ``build``: a ``Built``)
@@ -133,13 +134,14 @@ def _summary(paths: DatasetPaths, records: List[dict], n_processed: int, built: 
           + f" -> {paths.qrels}; facts -> {paths.annotations}")
 
 
-def finish(cfg: BuildConfig, paths: DatasetPaths, records: List[dict], processed: List[dict], built: Built) -> None:
+def finish(cfg: BuildConfig, paths: DatasetPaths, records: List[dict], processed: List[dict], built: Built,
+           resplit: bool = False) -> None:
     """The dataset files of *built*: split, queries and qrels, then the
     stats."""
     if built.pending:
         print(f"[relevance] {len(built.pending)} questions {built.pending_reason}: left for the next run")
     annotation_rows.check(built.rows)
-    rows = split_rows(paths, cfg.split, built.rows)
+    rows = split_rows(paths, cfg.split, built.rows, resplit)
     annotation_rows.write(paths.queries, rows)
     atomic_write_text(paths.qrels, "".join(line for row in rows for line in built.qrels[row["id"]]))
     lines = [built.annotations[row["id"]] for row in rows]
@@ -178,7 +180,8 @@ def _phases(cfg: BuildConfig, dataset, paths: DatasetPaths, n_todo: int) -> None
     print(f"[relevance] {name}: {n_todo} new questions; phases: " + " -> ".join(steps))
 
 
-def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] = None) -> None:
+def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] = None,
+                    resplit: bool = False) -> None:
     records = prepared_records(paths)
     dataset = registry.relevance(paths.dataset)
     # The fact LLM's full id; a model without that route stops before any call.
@@ -187,7 +190,8 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
         check_fact_writer(cfg.facts, paths, dataset.FACTS)
     if dataset.JUDGE:
         check_judge(cfg.gold_passages, paths)
-    check_shares(paths, cfg.split)
+    if not resplit:
+        check_shares(paths, cfg.split)
     todo, processed = pick(paths, records, limit)
     _phases(cfg, dataset, paths, len(todo))
     if todo:
@@ -195,4 +199,4 @@ def build_relevance(cfg: BuildConfig, paths: DatasetPaths, limit: Optional[int] 
             require_api_key(fact_model, "the facts of the new questions", "--fact-backend")
         if dataset.JUDGE:
             require_judge_key(cfg.gold_passages, "the gold passages of the new questions")
-    finish(cfg, paths, records, processed, dataset.build(cfg, paths, processed))
+    finish(cfg, paths, records, processed, dataset.build(cfg, paths, processed), resplit)

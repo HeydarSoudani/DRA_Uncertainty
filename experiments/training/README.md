@@ -17,7 +17,7 @@ dra_inference, no stage). The belief model itself (its calls, prompts and
 belief state) is described in `src/uncertainty_quantification/methods/belief_model/README.md`: the belief model is one
 uncertainty quantification method (`--uq-method belief_model` of dra_inference), and the only one training trains.
 
-**Train and val.** Every query of a training dataset is `train` (90%) or `val` (10%), set by `data_relevance`, so every
+**Train and val.** Every query of a training dataset is `train` (95%) or `val` (5%), set by `data_relevance`, so every
 pipeline holds out the same queries. A pipeline trains on `train` in each of its phases: belief model training draws
 both its SFT samples and its RL episodes from it (SFT: the queries the teacher ran on, imitating the teacher's
 transitions; RL: every generated query, fitting the final score to the outcome; the inputs and targets differ, so a
@@ -230,15 +230,30 @@ here, in the data creation, so every training pipeline holds out the same querie
 
 | Split | Queries | Used by (belief model training) |
 |---|---|---|
-| `train` | 90% | SFT samples (the queries stage teacher ran on) and RL episodes (every generated query) |
-| `val` | 10% | sft: validation chains (the epoch merged) and loss; rl: validation; evaluation of the trained models; trained on by neither |
+| `train` | 95% | SFT samples (the queries stage teacher ran on) and RL episodes (every generated query) |
+| `val` | 5% | sft: validation chains (the epoch merged) and loss; rl: validation; evaluation of the trained models; trained on by neither |
 
 A query keeps the split it has in the queries file, so no query moves
 when the dataset grows, and `--limit` on one split never reaches the queries of another. The new queries of a
 run are taken in the order of a hash of their id (not the source order), and each goes to the split furthest below
-its share, so the shares hold at every dataset size (20 queries: 18 train, 2 val; 30: 27, 3). The
-shares and per-split counts are recorded in the `split` section of `stats.json`; other shares are refused (remove
-the `split` section to re-split every query). One stage of a dataset runs at a time (`.build.lock` in its folder).
+its share, so the shares hold at every dataset size (40 queries: 38 train, 2 val). The
+shares and per-split counts are recorded in the `split` section of `stats.json`; other shares are refused.
+
+`--val-percent P` sets the shares (P% in `val`, the others in `train`; it overwrites `data.split`). On a dataset split
+with other shares, only the queries one split has too many of move to the other, picked by the hash of their id, so a
+smaller `val` is part of the old one. To re-split a dataset already built and move its generated runs along (no job of
+the dataset running or waiting; the second command without `--apply` only lists what it would move):
+
+```bash
+python experiments/training/create_training_data.py --stage data_relevance --dataset frames --val-percent 5 --limit 0
+python scripts/move_resplit_runs.py --dataset frames --backup-dir {folder} --apply
+```
+
+`move_resplit_runs.py` moves the files and summary lines of each moved query (trajectory, verdict, uq outputs) to the
+run folder of its new split; then run `dra_inference --stage eval` on both splits (the saved verdicts are reused) and
+stage samples_prepare again. Until then the training stages leave the moved queries out (`split_changed`).
+
+One stage of a dataset runs at a time (`.build.lock` in its folder).
 The datasets built before 2026-12-18 were split train / val (30 / 60 / 10): their sft and rl queries are now
 train, their val queries stayed val (the files as they were: `data_raw/training_datasets_raw/_backup_sft_rl_val_split/`).
 

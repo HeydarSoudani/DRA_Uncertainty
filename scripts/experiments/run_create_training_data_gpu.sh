@@ -18,9 +18,10 @@ SUBSET=train                      # generate: train | val, or a comma list run i
 AGENT_MODEL=oss_20b               # generate: oss_20b | glm | oss_120b, or a comma list; empty = every agent of the YAML
 STAGE=generate                    # data_relevance | generate
 LIMIT=                            # empty = all; data_relevance: next N prepared questions; generate: next N queries not generated yet
+VAL_PERCENT=                      # data_relevance: percent of the queries in val; empty = the YAML (other shares than the dataset was split with: set it, moves queries)
 
 case "$STAGE" in                  # flags per stage (STAGE_FLAGS of create_training_data.py)
-    data_relevance) FLAGS="dataset limit" ;;
+    data_relevance) FLAGS="dataset limit val_percent" ;;
     generate) FLAGS="dataset subset agent_model limit quiet" ;;
     *) echo "STAGE=$STAGE: data_relevance or generate (data_prepare: _cpu.sh)" >&2; exit 1 ;;
 esac

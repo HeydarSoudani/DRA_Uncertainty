@@ -39,6 +39,14 @@ def flag(name: str) -> str:
     return "--" + name.replace("_", "-")
 
 
+def percent_arg(value: str) -> float:
+    """A percent between 0 and 100, both left out (``--val-percent``)."""
+    p = float(value)
+    if not 0 < p < 100:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 100, got {value}")
+    return p
+
+
 def given_flags(args: argparse.Namespace, parser: argparse.ArgumentParser, stage: str,
                 stage_flags: Dict[str, Set[str]], required: Dict[str, Set[str]]) -> Set[str]:
     """The flags given on the command line; stops when *stage* does not
