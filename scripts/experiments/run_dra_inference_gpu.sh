@@ -41,7 +41,11 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         [[ "$UQ_BACKEND" == vllm || ( "$UQ_BACKEND" == auto && "$UQ_MODEL" == qwen3.5_4b* ) ]] && ON_VLLM=1
     fi
     UQ_N=0
-    if (( ON_VLLM )) && [[ -z "${UQ_VLLM_API_BASE:-}" ]]; then UQ_N=1; fi
+    PARTITION=$(sed -n 's/^#SBATCH --partition=\([a-z0-9_,]*\).*/\1/p' "$SCRIPT")
+    if (( ON_VLLM )) && [[ -z "${UQ_VLLM_API_BASE:-}" ]]; then
+        UQ_N=1
+        [[ "$PARTITION" == *a100* && "$UQ_MODEL" == *27b ]] && UQ_N=2    # its context does not fit one 40 GB A100
+    fi
     if [[ "$METHODS" =~ ,($SAMPLING_METHODS), ]]; then
         NEED=1
         [[ "$AGENT_BACKEND" == vllm && ( "$AGENT_MODEL" == glm || "$AGENT_MODEL" == oss_120b ) ]] && NEED=2
@@ -56,7 +60,7 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         *)        echo "STAGE=$STAGE: generate, uq, eval or all" >&2; exit 1 ;;
     esac
     if (( GPUS < MIN )); then
-        echo "#SBATCH --gpus=$GPUS: STAGE=$STAGE UQ_METHOD=$UQ_METHOD AGENT_MODEL=$AGENT_MODEL needs --gpus >= $MIN" >&2; exit 1
+        echo "#SBATCH --gpus=$GPUS --partition=$PARTITION: STAGE=$STAGE UQ_METHOD=$UQ_METHOD AGENT_MODEL=$AGENT_MODEL needs --gpus >= $MIN" >&2; exit 1
     fi
     mkdir -p script_logging
     exec sbatch "$SCRIPT" "$@"

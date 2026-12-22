@@ -83,6 +83,14 @@ QUIET_REPORT_SECONDS = 900.0
 UQ_AUTO_WORKERS_LOCAL = 64
 UQ_AUTO_WORKERS_API = 16
 
+#: The KV cache tokens of the uq model's server per query thread: a copy
+#: whose cache (from its server's log) is smaller than
+#: :data:`UQ_AUTO_WORKERS_LOCAL` of them gets fewer threads, at least
+#: :data:`UQ_MIN_WORKERS_LOCAL`.  Qwen3.8-27B on an H100 has 664k tokens: 64
+#: threads, as measured (2026-12-07); 40 GB A100s hold less.
+UQ_KV_TOKENS_PER_WORKER = 10_000
+UQ_MIN_WORKERS_LOCAL = 8
+
 
 @dataclass
 class MethodWork:
@@ -177,26 +185,34 @@ def run_uq(plan: RunPlan, verbose: bool, kwargs: dict) -> None:
             for work in group:
                 work.method.ctx.gpu_ids = gpus.method_gpus if gpus is not None else None
                 _run_method(plan, work, saved, kwargs["uq_workers"], gpus.dp if gpus is not None else 0,
-                            gpus.stopping if gpus is not None else None)
+                            gpus.stopping if gpus is not None else None,
+                            gpus.kv_tokens if gpus is not None else None)
 
 
-def resolve_uq_workers(requested: int, copies: int, method) -> int:
+def resolve_uq_workers(requested: int, copies: int, method, kv_tokens: Optional[int] = None) -> int:
     """*method*'s query threads from ``--workers`` (0 = auto: a method
     running the run's agent sizes them from the agent side inside its
     ``serve``, ``ResamplingMethod.auto_workers``: the generate stage's auto
     threads of its layout divided by its samples per query; any other
     :data:`UQ_AUTO_WORKERS_LOCAL` per copy of the uq model's local server,
-    *copies*, :data:`UQ_AUTO_WORKERS_API` without one)."""
+    *copies*, fewer when a copy's KV cache, *kv_tokens*, is under
+    :data:`UQ_KV_TOKENS_PER_WORKER` for each; :data:`UQ_AUTO_WORKERS_API`
+    without a local server)."""
     if requested:
         return requested
     if method.runs_agent:
         workers, note = method.auto_workers()
         print(f"[UQ] Auto-selected {workers} query threads ({note})")
         return workers
-    workers = UQ_AUTO_WORKERS_LOCAL * copies if copies else UQ_AUTO_WORKERS_API
-    print(f"[UQ] Auto-selected {workers} query threads"
-          + (f" ({UQ_AUTO_WORKERS_LOCAL} per copy of the uq model's server x {copies})" if copies else ""))
-    return workers
+    if not copies:
+        print(f"[UQ] Auto-selected {UQ_AUTO_WORKERS_API} query threads")
+        return UQ_AUTO_WORKERS_API
+    per_copy = UQ_AUTO_WORKERS_LOCAL
+    if kv_tokens:
+        per_copy = max(UQ_MIN_WORKERS_LOCAL, min(per_copy, kv_tokens // UQ_KV_TOKENS_PER_WORKER))
+    print(f"[UQ] Auto-selected {per_copy * copies} query threads ({per_copy} per copy of the uq model's server x "
+          f"{copies}" + (f", {kv_tokens:,} KV cache tokens per copy" if kv_tokens else "") + ")")
+    return per_copy * copies
 
 
 def _note_running_server(uq_model: str) -> None:
@@ -287,7 +303,7 @@ def uq_run_names(dataset: str, kwargs: dict) -> List[str]:
 
 
 def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers: int, copies: int,
-                stopping: Optional[threading.Event]) -> None:
+                stopping: Optional[threading.Event], kv_tokens: Optional[int] = None) -> None:
     """One method with queries to run (*work*), inside its server context
     (where a sampling method checks that the run's agent can run here,
     before its settings are saved or its files removed): its settings, its
@@ -300,7 +316,7 @@ def _run_method(plan: RunPlan, work: MethodWork, saved: Dict[str, Any], workers:
         _record_settings(run_dir, work)
         if work.done:
             print(f"[UQ] {run}: found {len(work.done)} queries saved: skipping them")
-        method.ctx.workers = resolve_uq_workers(workers, copies, method)
+        method.ctx.workers = resolve_uq_workers(workers, copies, method, kv_tokens)
         method.prepare()
         print(f"\n[UQ] Running {run} on {len(work.todo)} queries, saving to {uq_dir(run_dir, run)}/...")
         n_done = run_uq_method(

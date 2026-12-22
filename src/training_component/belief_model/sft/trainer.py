@@ -78,7 +78,9 @@ from ..samples_prepare.sample_files import read_sft_samples
 from ..shared import validation
 from ..shared.chain import SCORE
 from ..shared.config import SELECT_METRICS, SFT_TASKS, TRAIN, VAL, RunPaths, TrainingConfig
-from training_component.common.student import load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer
+from training_component.common.student import (
+    checkpointing_share, gpu_total_gb, load_adapter, load_student, save_adapter, set_gradient_checkpointing, text_tokenizer,
+)
 from ..shared.prompt import chat_prompt, tokenize_sample
 from training_component.common.train_log import TRAIN_LOG, append_rows, drop_rows_after, log_path
 from ..shared.train_log import (
@@ -361,7 +363,7 @@ def train_run(cfg: TrainingConfig, spec: RunSpec, paths: RunPaths, processor, se
     weights = student_weights(sh.belief_student)
     store = DocumentStore()
     model = load_student(weights)
-    checkpointed = set_gradient_checkpointing(model, sc.gradient_checkpointing)
+    checkpointed = set_gradient_checkpointing(model, checkpointing_share(sc.gradient_checkpointing, gpu_total_gb()))
     model = get_peft_model(model, LoraConfig(
         r=sc.lora_r, lora_alpha=sc.lora_alpha, lora_dropout=sc.lora_dropout, bias="none",
         task_type=TaskType.CAUSAL_LM, target_modules=list(sc.lora_target_modules),

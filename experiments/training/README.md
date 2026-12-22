@@ -153,7 +153,7 @@ the gold passages: the fact LLM (frames: the property of each gold page; webshap
 openresearcher: the facts of the question and the answer with their gold pages;
 `--fact-model`, a `--uq-model` of dra_inference, default `qwen3.8_27b`, on `--fact-backend`: `api` (default; OpenRouter,
 its fp8 hosts) or `vllm` (its server on the job's GPUs, started only when there are facts to write and stopped
-before the judge, so the job needs one H100); called as the uq backbone: reasoning off, the same
+before the judge, so the job needs one H100 or two A100s); called as the uq backbone: reasoning off, the same
 sampling, the uq calls' timeout on vLLM; each saved fact row records its route, and a rerun may switch the
 backend but not the model) and the
 judge of the gold passages (infoseek_hard, frames, webshaper, openresearcher; `--judge-model`, default `openrouter/openai/gpt-4o-mini`).
@@ -652,7 +652,8 @@ the packed loss with one row per sample on a few samples and stops beyond 0.02 n
 patched). `sft.gradient_checkpointing` is the share of the decoder layers whose activations are recomputed in the
 backward pass (0-1, evenly spread; true = 1). Validation (no gradient) runs passes of `shared.max_seq_len` tokens.
 Measured on one H100 (Qwen3.5-4B, LoRA r 64, 16-sample steps, 2026-12-17): every layer checkpointed at 32768
-tokens 6.2k tokens/s, 32 GB (5.5k with the padding mask); half at 16384 (the YAML) 7.1k tokens/s, 76 GB; fewer
+tokens 6.2k tokens/s, 32 GB (5.5k with the padding mask); half at 16384 7.1k tokens/s, 76 GB (the YAML's `null` picks
+half on a GPU of 80 GB or more, every layer on a smaller one such as a 40 GB A100, not measured there); fewer
 checkpointed layers or more tokens per pass run out of memory; packed ~2.1k tokens/s; validation ~20k tokens/s.
 
 **Validation and outputs.** After every epoch the validation loss per task (token mean over its val samples) and

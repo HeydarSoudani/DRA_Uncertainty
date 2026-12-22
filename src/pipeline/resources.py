@@ -71,6 +71,12 @@ GENERATE_AUTO_WORKERS = 32
 GENERATE_REF_KV_GB = 48.0
 GENERATE_MIN_WORKERS = 8
 
+#: The least threads of a copy whose KV cache was read in tokens
+#: (``kv_tokens_per_thread``): below :data:`GENERATE_MIN_WORKERS`, since
+#: threads whose contexts do not fit together evict each other's prefix and
+#: every step reads its whole context again (gpt-oss-20b on a 40 GB A100: 6).
+GENERATE_MIN_KV_WORKERS = 2
+
 
 #: The same for an API agent (no local server), also for an agent server
 #: this run did not start (reused, or yours at ``$<AGENT>_API_BASE``: its
@@ -159,18 +165,19 @@ def auto_workers(layout, gpu_gb: Optional[float], kv_tokens: Optional[int] = Non
     """The generate stage's auto thread count and how it was chosen: per copy
     of an agent server this run started, for an agent with
     ``kv_tokens_per_thread`` its KV cache in tokens (*kv_tokens*, from its
-    server's log) over that (GLM-4.7-Flash: its long contexts fill the cache
-    at 32 threads); else :data:`GENERATE_AUTO_WORKERS` scaled down by its
+    server's log) over that (GLM-4.7-Flash; gpt-oss-20b on a 40 GB A100:
+    their long contexts fill the cache at more), at least
+    :data:`GENERATE_MIN_KV_WORKERS`; else :data:`GENERATE_AUTO_WORKERS` scaled down by its
     planned KV cache (GB) below :data:`GENERATE_REF_KV_GB` (32 when the GPU
-    size or the weights are unknown); either way between
-    :data:`GENERATE_MIN_WORKERS` and :data:`GENERATE_AUTO_WORKERS`.
+    size or the weights are unknown), at least :data:`GENERATE_MIN_WORKERS`;
+    either way at most :data:`GENERATE_AUTO_WORKERS`.
     :data:`API_AUTO_WORKERS` without one."""
     agent = _agent_entry(layout)
     if agent is None or layout.agent_reused:
         return API_AUTO_WORKERS, "no agent server of this run: the API default"
     spec, tp, dp = agent
     if kv_tokens and spec.kv_tokens_per_thread:
-        per_copy = max(GENERATE_MIN_WORKERS, min(GENERATE_AUTO_WORKERS, kv_tokens // spec.kv_tokens_per_thread))
+        per_copy = max(GENERATE_MIN_KV_WORKERS, min(GENERATE_AUTO_WORKERS, kv_tokens // spec.kv_tokens_per_thread))
         return per_copy * dp, (f"{per_copy} per agent copy x {dp}, {kv_tokens:,} KV cache tokens per copy "
                                f"(vLLM) / {spec.kv_tokens_per_thread:,} per thread")
     per_copy, kv = GENERATE_AUTO_WORKERS, None
@@ -600,6 +607,9 @@ class UQGpuPlan:
     # Set once its server is being stopped (SIGTERM; ``VLLMServerManager.stopping``,
     # by :func:`serve_uq_model`): a request to it may fail from then on.
     stopping: Optional[threading.Event] = None
+    # The KV cache of one copy in tokens, from its server's log (None: not
+    # started here, or not logged).
+    kv_tokens: Optional[int] = None
 
 
 def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGpuPlan:
@@ -616,10 +626,12 @@ def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGp
       last GPU;
     * else: the uq model on every GPU, one copy per TP group.
 
-    Stops when no GPU is visible."""
+    Stops when no GPU is visible, or when the GPUs cannot hold the weights
+    and one request of the model's context (Qwen3.8-27B on one 40 GB A100):
+    vLLM would fail after minutes of loading."""
     from dataclasses import replace
 
-    from reasoner_component.vllm_server.process import SHARED_GPU_SHARE, fit_tp, per_gpu_gb, visible_gpus
+    from reasoner_component.vllm_server.process import SHARED_GPU_SHARE, fit_tp, fitting_tp, per_gpu_gb, visible_gpus
     from reasoner_component.vllm_server.registry import require_spec
 
     spec = require_spec(model)
@@ -628,11 +640,25 @@ def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGp
         raise SystemExit(f"the uq stage serves {spec.model} (vllm) on the job's GPUs: none is visible "
                          "(run the uq stage in a GPU job: scripts/experiments/run_dra_inference_gpu.sh)")
     gpu_gb = per_gpu_gb()
+
+    def check_fits(max_tp: int, beside: str = "") -> None:
+        if (spec.context_kv_gb is None or spec.model_gb is None or gpu_gb is None
+                or fitting_tp(spec, gpu_gb, max_tp=max_tp) is not None):
+            return
+        enough = fitting_tp(spec, gpu_gb, max_tp=max(spec.allowed_tp))
+        raise SystemExit(
+            f"the uq model {spec.model} does not fit {max_tp} GPU(s) of {gpu_gb:.0f} GB{beside}: ~{spec.model_gb:.0f} GB "
+            f"of weights, ~{spec.context_kv_gb:.0f} GB of KV cache for one request of its {spec.max_model_len:,}-token "
+            f"context and ~{spec.overhead_gb:.0f} GB per GPU for vLLM. "
+            + (f"It needs {enough} such GPUs{beside}, " if enough else "Use ")
+            + ("or " if enough else "") + "a larger GPU (gpu_h100), or the model on OpenRouter (the api backend)")
+
     if agent_server:
         if len(ids) < 2:
             raise SystemExit(f"a sampling method runs the run's vLLM agent again beside the uq model {spec.model}: "
                              f"each needs GPUs of its own, the job has 1 (ask for 2 or more)")
-        # At most every GPU but one (fit_tp says when the weights may not fit so).
+        # At most every GPU but one.
+        check_fits(len(ids) - 1, " beside the agent's")
         tp = fit_tp(spec, gpu_gb, max_tp=len(ids) - 1)
         print(f"[GPU Plan] uq model   : {spec.label} TP={tp} x DP=1 on GPUs {','.join(ids[:tp])}; "
               f"the agent's server and the retriever on {','.join(ids[tp:])}")
@@ -640,6 +666,7 @@ def plan_uq_gpus(model: str, *, local_gpu_gb: float, agent_server: bool) -> UQGp
     if local_gpu_gb > 0 and gpu_gb:
         util = round(min(spec.gpu_memory_utilization, SHARED_GPU_SHARE - local_gpu_gb / gpu_gb), 2)
         spec = replace(spec, gpu_memory_utilization=util)
+    check_fits(len(ids), f" with {local_gpu_gb:g} GB kept on each" if local_gpu_gb > 0 else "")
     tp = fit_tp(spec, gpu_gb, max_tp=len(ids))
     dp = max(1, len(ids) // tp)
     used = ids[:tp * dp]
@@ -662,6 +689,7 @@ def serve_uq_model(model: str, *, local_gpu_gb: float = 0.0, agent_server: bool 
     gpus.stopping = manager.stopping
     try:
         manager.start_on(gpus.spec, gpus.server_gpus, gpus.tp)
+        gpus.kv_tokens = manager.kv_tokens()
         yield gpus
     finally:
         manager.release_gpus(gpus.server_gpus)

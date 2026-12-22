@@ -12,7 +12,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import torch
 
@@ -53,6 +53,27 @@ def load_student(path: str):
         model = AutoModelForImageTextToText.from_pretrained(path, dtype=torch.bfloat16, attn_implementation=attn)
     model.model.visual.requires_grad_(False)
     return model
+
+
+#: The GPU memory (GB) from which half of the layers may keep their
+#: activations: measured 76 GB (Qwen3.5-4B, 16384 tokens per pass, H100),
+#: 32 GB with every layer checkpointed (32768 tokens per pass).
+HALF_CHECKPOINTED_GPU_GB = 80.0
+
+
+def gpu_total_gb() -> Optional[float]:
+    """The memory (GB) of this process's current GPU; None without one."""
+    return torch.cuda.mem_get_info()[1] / 1e9 if torch.cuda.is_available() else None
+
+
+def checkpointing_share(share: Optional[float], gpu_gb: Optional[float]) -> float:
+    """The share of the decoder layers to checkpoint: *share* when set, else
+    by the GPU's memory *gpu_gb*: half on one of
+    :data:`HALF_CHECKPOINTED_GPU_GB` or more (an H100), every layer on a
+    smaller or unknown one (a 40 GB A100).  The gradients are the same."""
+    if share is not None:
+        return share
+    return 0.5 if gpu_gb is not None and gpu_gb >= HALF_CHECKPOINTED_GPU_GB else 1.0
 
 
 def set_gradient_checkpointing(model, share: float) -> int:

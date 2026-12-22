@@ -442,7 +442,7 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
     """The body of one rank (every rank runs the same iterations; rank 0 writes the run's files)."""
     import torch
 
-    from training_component.common.student import load_processor, quiet_libraries
+    from training_component.common.student import HALF_CHECKPOINTED_GPU_GB, gpu_total_gb, load_processor, quiet_libraries
     from .trainer import BeliefPPOTrainer
 
     quiet_libraries()
@@ -468,6 +468,11 @@ def rank_main(rank: int, world: int, port: int, cfg: TrainingConfig,
 
     store = DocumentStore()
     processor = load_processor(init)
+    gpu_gb = gpu_total_gb()
+    if gpu_gb is not None and gpu_gb < HALF_CHECKPOINTED_GPU_GB:
+        say(f"{TAG} WARNING: a GPU of {gpu_gb:.0f} GB: the engine's share (rl.vllm_gpu_memory_utilization "
+            f"{rc.vllm_gpu_memory_utilization:g}) and rl.max_tokens_per_micro_batch are set for an H100, the update may "
+            "run out of memory (check with experiments/training/rl_gpu_check.py)")
     # The engine first: vLLM takes its share of the GPU before the trainer loads.
     t0 = time.time()
     engine = (engine_factory or _default_engine)(init, cfg)

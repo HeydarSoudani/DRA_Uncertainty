@@ -125,7 +125,7 @@ sft:
   # 7.1k, 76 GB; half at 32768, a quarter at 16384 or 32768, none at 12288 or 16384: out of memory.
   # Validation (no gradient) runs passes of shared.max_seq_len tokens: ~20k tok/s.
   max_tokens_per_micro_batch: 16384   # tokens per forward pass (training); null = shared.max_seq_len
-  gradient_checkpointing: 0.5         # share of the decoder layers recomputed in the backward pass (0-1; true = 1)
+  gradient_checkpointing: null        # share of the decoder layers recomputed in the backward pass (0-1; true = 1); null = by the GPU: 0.5 on 80 GB or more (H100), every layer on a smaller one (40 GB A100: slower, same gradients)
 
 # ── Stage rl: outcome training (Brier loss on the final score's word; policy gradient on the
 #    sampled text, reward = gate x (1 - expected Brier); no transition reward) ─

@@ -2,11 +2,11 @@
 #SBATCH --job-name=train_belief_model
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --gpus=1
+#SBATCH --gpus=2
 #SBATCH --cpus-per-task=16
 #SBATCH --partition=gpu_a100
-#SBATCH --time=7:00:00
-#SBATCH --mem=120GB
+#SBATCH --time=6:00:00
+#SBATCH --mem=240GB
 #SBATCH --output=script_logging/%x_%j.out
 
 
@@ -38,8 +38,12 @@ esac
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     # checks only: the #SBATCH --gpus line must fit the run
     GPUS=$(sed -n 's/^#SBATCH --gpus=\([0-9][0-9]*\).*/\1/p' "$SCRIPT"); GPUS=${GPUS:-0}
-    if (( GPUS < 1 )); then
-        echo "#SBATCH --gpus=$GPUS: STAGE=$STAGE needs --gpus >= 1" >&2; exit 1
+    PARTITION=$(sed -n 's/^#SBATCH --partition=\([a-z0-9_,]*\).*/\1/p' "$SCRIPT")
+    MIN=1
+    # the 27B teacher's context does not fit one 40 GB A100
+    [[ "$PARTITION" == *a100* && "$STAGE" == teacher && "$BELIEF_TEACHER" == *27b ]] && MIN=2
+    if (( GPUS < MIN )); then
+        echo "#SBATCH --gpus=$GPUS --partition=$PARTITION: STAGE=$STAGE BELIEF_TEACHER=$BELIEF_TEACHER needs --gpus >= $MIN" >&2; exit 1
     fi
     mkdir -p script_logging
     exec sbatch "$SCRIPT" "$@"

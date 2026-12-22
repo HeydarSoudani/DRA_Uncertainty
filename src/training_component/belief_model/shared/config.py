@@ -172,8 +172,9 @@ class SFTConfig:
     max_tokens_per_micro_batch: Optional[int] = None
     # The share of the decoder layers whose activations are recomputed in the
     # backward pass (0-1, evenly spread; true = 1, false = 0): less memory,
-    # about a third more compute per checkpointed layer.
-    gradient_checkpointing: float = 1.0
+    # about a third more compute per checkpointed layer.  null: by the GPU's
+    # memory (``common.student.checkpointing_share``).
+    gradient_checkpointing: Optional[float] = 1.0
 
 
 @dataclass
@@ -359,6 +360,8 @@ def load_config(path: Optional[str], overrides: Optional[Dict[str, Any]] = None)
     if not 0 < sc.val_vllm_gpu_memory_utilization < 1:
         raise ValueError("sft.val_vllm_gpu_memory_utilization must be in (0, 1)")
     for section in (sc, cfg.rl):
+        if section is sc and sc.gradient_checkpointing is None:
+            continue    # by the GPU's memory
         section.gradient_checkpointing = _share(section.gradient_checkpointing,
                                                 f"{'sft' if section is sc else 'rl'}.gradient_checkpointing")
     if cfg.samples_prepare.workers < 1:

@@ -33,8 +33,11 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     if [[ "$STAGE" == generate ]]; then
         case "$AGENT_MODEL" in ""|glm|oss_120b) MIN=2 ;; esac
     fi
+    PARTITION=$(sed -n 's/^#SBATCH --partition=\([a-z0-9_,]*\).*/\1/p' "$SCRIPT")
+    # the 27B fact model's context does not fit one 40 GB A100
+    [[ "$PARTITION" == *a100* && "$STAGE" == data_relevance && $MIN == 1 ]] && MIN=2
     if (( GPUS < MIN )); then
-        echo "#SBATCH --gpus=$GPUS: STAGE=$STAGE DATASET=$DATASET AGENT_MODEL=${AGENT_MODEL:-all} needs --gpus >= $MIN" >&2; exit 1
+        echo "#SBATCH --gpus=$GPUS --partition=$PARTITION: STAGE=$STAGE DATASET=$DATASET AGENT_MODEL=${AGENT_MODEL:-all} needs --gpus >= $MIN" >&2; exit 1
     fi
     mkdir -p script_logging
     exec sbatch "$SCRIPT" "$@"

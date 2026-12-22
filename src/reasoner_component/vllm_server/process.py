@@ -107,15 +107,18 @@ def _fits(spec: ServerSpec, tp: int, gpu_gb: float, *, min_kv_gb: Optional[float
     """Whether *tp* GPUs of *gpu_gb* hold *spec*'s weights with headroom at
     its ``gpu_memory_utilization`` (*spec* has ``model_gb``): the weights
     times ``_TP_MEM_SAFETY``, for an agent at least :data:`AGENT_MIN_KV_GB`
+    more, with ``context_kv_gb`` at least that and ``overhead_gb`` per GPU
     more; *min_kv_gb* instead when given."""
-    return tp * gpu_gb * spec.gpu_memory_utilization >= spec.model_gb + _headroom(spec, min_kv_gb)
+    return tp * gpu_gb * spec.gpu_memory_utilization >= spec.model_gb + _headroom(spec, tp, min_kv_gb)
 
 
-def _headroom(spec: ServerSpec, min_kv_gb: Optional[float] = None) -> float:
-    """The GB *spec*'s server needs on top of its weights (:func:`_fits`)."""
+def _headroom(spec: ServerSpec, tp: int, min_kv_gb: Optional[float] = None) -> float:
+    """The GB *spec*'s server at TP *tp* needs on top of its weights (:func:`_fits`)."""
     if min_kv_gb is not None:
         return min_kv_gb
     headroom = spec.model_gb * (_TP_MEM_SAFETY - 1)
+    if spec.context_kv_gb is not None:
+        headroom = max(headroom, spec.context_kv_gb + tp * spec.overhead_gb)
     return max(headroom, AGENT_MIN_KV_GB) if spec.role == "agent" else headroom
 
 
@@ -145,10 +148,10 @@ def fit_tp(spec: ServerSpec, gpu_gb: Optional[float], *, max_tp: int) -> int:
         return tp
 
     usable = gpu_gb * spec.gpu_memory_utilization
-    need = spec.model_gb + _headroom(spec)
     tp = fitting_tp(spec, gpu_gb, max_tp=max_tp)
     if tp is None:
         tp = capped[-1] if capped else allowed[0]
+        need = spec.model_gb + _headroom(spec, tp)
         print(f"[vLLM] {spec.label}: needs ~{need:.0f} GB, a GPU has {usable:.0f} GB usable: TP={tp} (may not fit)")
     else:
         print(f"[vLLM] {spec.label}: ~{spec.model_gb:.0f} GB weights, {usable:.0f} GB usable per GPU: TP={tp}")
@@ -275,9 +278,12 @@ def plan_layout(specs: Sequence[ServerSpec], total_gpus: int, gpu_gb: Optional[f
                  f"retriever{kv}): TP={tp} x DP={dp}"]
         if min_kv_gb is not None:
             kv_gb = tp * gpu_gb * util - agent.model_gb
+            # More GPUs help only an agent that can spread over them (gpt-oss-20b has TP 1 only).
+            wider = any(t > tp and _fits(lowered, t, gpu_gb) for t in agent.allowed_tp)
             lines.append(f"[vLLM] WARNING: {agent.label} keeps only ~{kv_gb:.0f} GB of KV cache per copy for "
-                         f"the generate threads' long contexts (requests may be preempted); a job with more GPUs "
-                         f"gives it {AGENT_MIN_KV_GB:.0f} GB or more")
+                         f"the generate threads' long contexts: "
+                         + (f"a job with more GPUs gives it {AGENT_MIN_KV_GB:.0f} GB or more" if wider else
+                            "fewer threads per copy; only larger GPUs give it more"))
         return layout((lowered, tp, dp), shared=True), (tp, dp), lines
 
     def chosen(found: Tuple[GPULayout, Tuple[int, int], List[str]]) -> GPULayout:
@@ -715,6 +721,11 @@ class VLLMServerManager:
         """Wait for every server of the manager (:meth:`VLLMServer.wait_healthy`)."""
         for server in self._servers:
             server.wait_healthy(timeout)
+
+    def kv_tokens(self) -> Optional[int]:
+        """The KV cache of one copy of the manager's first server, in tokens
+        (:meth:`VLLMServer.kv_cache_tokens`): the uq stage's, which has one."""
+        return self._servers[0].kv_cache_tokens() if self._servers else None
 
     def agent_kv_tokens(self) -> Optional[int]:
         """The KV cache of one copy of the agent's server this manager

@@ -120,6 +120,13 @@ class ServerSpec:
     # cache in GB.  Set for an agent whose contexts were measured to fill
     # the cache at the default thread count.
     kv_tokens_per_thread: Optional[int] = None
+    # The KV cache (GB per copy) of one request at ``max_model_len``: vLLM
+    # stops at its start with less.  The TP is fitted to hold it with
+    # ``overhead_gb`` (process.fitting_tp); None: only the usual headroom.
+    context_kv_gb: Optional[float] = None
+    # The GB per GPU a server takes beside its weights and KV cache
+    # (activations, CUDA graphs); read with ``context_kv_gb`` only.
+    overhead_gb: float = 2.0
 
     @property
     def name(self) -> str:
@@ -180,7 +187,7 @@ def _uq_model(model: str, label: str, extra_args: Tuple[str, ...] = (), **kw) ->
 
 
 _BASE_BELIEF = _uq_model("Qwen/Qwen3.5-4B", "uq model Qwen3.5-4B", max_model_len=65536, dtype="bfloat16",
-                         model_gb=9.0, allowed_tp=(1,))
+                         model_gb=9.0, allowed_tp=(1,), context_kv_gb=2.0)
 
 
 # The search agents' servers serve the generate stage's query threads
@@ -217,7 +224,12 @@ _SPECS: Tuple[ServerSpec, ...] = (
     # ── Agents ────────────────────────────────────────────────────────────────
     _agent("openai/gpt-oss-20b", "GPT-OSS-20B", max_model_len=131072, max_num_seqs=AGENT_MAX_NUM_SEQS,
            enable_prefix_caching=True, model_gb=13.0, allowed_tp=(1,), tool_parser="openai",
-           tool_strict_level="parameter"),                                 # mxfp4
+           tool_strict_level="parameter",                                  # mxfp4
+           # Measured 2026-12-22 (1 A100 40 GB, 421k KV tokens, frames train):
+           # 9 threads (47k tokens each) filled the cache and evicted each
+           # other's prefixes: ~20 generated tok/s, ~200 while it was under
+           # 25% full.  65k: 6 threads there, still 32 on an H100 (2M+ tokens).
+           kv_tokens_per_thread=65_000),
     _agent("openai/gpt-oss-120b", "GPT-OSS-120B", tp_size=2, max_model_len=131072,
            max_num_seqs=AGENT_MAX_NUM_SEQS, enable_prefix_caching=True,
            model_gb=63.0, tool_parser="openai", tool_strict_level="parameter"),   # mxfp4 MoE
@@ -278,14 +290,16 @@ _SPECS: Tuple[ServerSpec, ...] = (
     # max_model_len are saved with a context-window error and no score.
     _BASE_BELIEF,
     _uq_model("Qwen/Qwen3.5-9B", "uq model Qwen3.5-9B", max_model_len=131072, dtype="bfloat16",
-              model_gb=19.0, allowed_tp=(1, 2)),
+              model_gb=19.0, allowed_tp=(1, 2), context_kv_gb=4.0),
     # FP8, the precision of its OpenRouter hosts; 24 heads / 4 kv heads.
     # Its native context (max_position_embeddings 262144): at 131072, 18 of
     # 64 browsecomp_plus trajectories (oss-20b, 512-token passages, up to
     # ~141k tokens) did not fit the trajectory baselines' prompts (p_true,
-    # verb_1s), mostly failed ones (2026-12-07).
+    # verb_1s), mostly failed ones (2026-12-07).  One such context is 16 GB
+    # of KV cache (64 KB per token: 16 full-attention layers), so a 40 GB
+    # A100 cannot serve it at TP 1.
     _uq_model("Qwen/Qwen3.6-27B-FP8", "uq model Qwen3.6-27B-FP8", max_model_len=262144, max_num_seqs=64,
-              model_gb=30.0, allowed_tp=(1, 2, 4)),
+              model_gb=30.0, allowed_tp=(1, 2, 4), context_kv_gb=16.0),
     # The default uq model: Qwen3.6-27B's architecture (hybrid Gated DeltaNet,
     # 24 heads / 4 kv heads, native context 262144), so its settings; FP8 as
     # its pinned OpenRouter hosts.  Natively multimodal: text only
@@ -302,8 +316,10 @@ _SPECS: Tuple[ServerSpec, ...] = (
     #   verb_1s 1.40x, belief_model about 1.4x (2 draft tokens).  4 draft
     #   tokens were slower than 3.  The KV cache shrinks (854k to 664k
     #   tokens), more than the uq stage's queries need.
+    # overhead_gb: what those 664k tokens (and the drafting layer's) leave of
+    # the 84 GB beside the weights.
     _uq_model("Qwen/Qwen3.8-27B-FP8", "uq model Qwen3.8-27B-FP8", max_model_len=262144, max_num_seqs=64,
-              model_gb=30.0, allowed_tp=(1, 2, 4),
+              model_gb=30.0, allowed_tp=(1, 2, 4), context_kv_gb=17.0, overhead_gb=11.0,
               extra_args=("--max-num-batched-tokens", "32768",
                           "--speculative-config", '{"method": "mtp", "num_speculative_tokens": 3}')),
 )
